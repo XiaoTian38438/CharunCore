@@ -35,6 +35,18 @@ public final class EndCityPieces {
             this.genDepth = genDepth;
         }
 
+        /** 模板名（诊断/测试用；字段本身是包私有）。 */
+        public String templateName() { return templateName; }
+
+        /** 该件的旋转（诊断/测试用）。 */
+        public Rotation rotation() { return rot; }
+
+        /** 该件的纯向量原点 ox（诊断/测试用）。 */
+        public int originX() { return ox; }
+
+        /** 该件的纯向量原点 oz（诊断/测试用）。 */
+        public int originZ() { return oz; }
+
         @Override public BoundingBox box() {
             StructureTemplate t = template(templateName);
             int ax = 0, az = 0, bx = 0, bz = 0;
@@ -53,8 +65,9 @@ public final class EndCityPieces {
             if (t == null) return;
             // Bug27: srShift 返回 2 元素 [dx,dz] —— 曾读 shift[2] 必抛 AIOOBE 且把 dz 误加到 Y,
             // 与末地城 start 相交的区块全部生成失败(空洞)。与静态 placeInChunk 同款正确用法。
+            // 【#49】必须是 **减** —— 见 srShift 的说明。
             int[] shift = srShift(t, rot);
-            t.placeInWorld(level, ox + shift[0], oy, oz + shift[1],
+            t.placeInWorld(level, ox - shift[0], oy, oz - shift[1],
                 rot, Mirror.NONE, !overwriteAir);
         }
     }
@@ -215,8 +228,11 @@ public final class EndCityPieces {
     /** 原版 startHouseTower。 */
     public static List<CityPiece> generate(long structureSeed, int startX, int startY, int startZ) {
         LegacyRandomSource rnd = new LegacyRandomSource(structureSeed);
+        return generate(rnd, Rotation.random(rnd), startX, startY, startZ);
+    }
+
+    public static List<CityPiece> generate(RandomSource rnd, Rotation rot, int startX, int startY, int startZ) {
         EndCityPieces city = new EndCityPieces(rnd);
-        Rotation rot = Rotation.random(rnd);
 
         CityPiece root = new CityPiece("base_floor", startX, startY, startZ, rot, true, 0);
         city.pieces.add(root);
@@ -262,12 +278,42 @@ public final class EndCityPieces {
             StructureTemplate t = template(p.templateName);
             if (t == null) continue;
             int[] shift = srShift(t, p.rot);
-            t.placeInWorld(level, p.ox + shift[0], p.oy, p.oz + shift[1],
+            // 【#49】必须是 **减** —— 见 srShift 的说明。
+            t.placeInWorld(level, p.ox - shift[0], p.oy, p.oz - shift[1],
                 p.rot, Mirror.NONE, !p.overwriteAir);
         }
     }
 
-    /** 尺寸相对变换相对纯向量变换的角偏移：SR(x) = pure(x) + shift。 */
+    /**
+     * 尺寸相对变换相对纯向量变换的角偏移：{@code SR(x) = pure(x) + shift}。
+     *
+     * <h2>【#49 修复】调用处必须用 **减**，不是加</h2>
+     * 本引擎有两套旋转约定：
+     * <ul>
+     *   <li><b>纯向量（pure）</b>：{@link #pureRotate} 绕原点旋转 —— CW90 {@code (x,z)->(-z,x)}、
+     *       CW180 {@code ->(-x,-z)}、CCW90 {@code ->(z,-x)}。这与反编译原版
+     *       {@code StructureTemplate.transform(pos, mirror, rotation, pivot=ZERO)}
+     *       （{@code fjq.a(is,eev,egm,is)}）逐值一致。</li>
+     *   <li><b>尺寸相对（SR）</b>：{@code StructureTemplate.transformPosition} 把方块绕**模板盒子中心**
+     *       旋转，结果始终落在 {@code [0, 旋转后尺寸)} 内 —— CW90 {@code (x,z)->(sizeZ-1-z, x)} 等。</li>
+     * </ul>
+     * 本类的件原点 {@code ox/oz} 是**纯向量原点**（子件由 {@code parent.ox + pureRotate(offset)} 得出，
+     * 与反编译原版 {@code EndCityPieces.addPiece} 的
+     * {@code parent.template.calculateConnectedPosition(parent.placeSettings, offset, child.placeSettings, ZERO)}
+     * 等价 —— 因 pivot=ZERO 时 {@code transform(ZERO, ...) = ZERO}，故 {@code connectedPos = pureRotate(offset)}），
+     * {@link CityPiece#box()} 也按纯向量约定计算。而 {@code placeInWorld} 内部走 SR 变换，
+     * 因此需要把纯向量原点换算成 SR 原点：
+     * <pre>
+     *   world(local p) = pureOrigin + pure(p) = srOrigin + SR(p) = srOrigin + pure(p) + shift
+     *   ⇒ srOrigin = pureOrigin − shift        ★ 减
+     * </pre>
+     *
+     * <p>旧实现写成 {@code ox + shift[0]}（加），于是每个**旋转过**的件整体偏移 {@code 2 × shift}
+     * —— 实测 seed=9000001 的 {@code tower_base}(CCW90, 7×7×7, shift=[0,6])：
+     * 声明 box {@code X[1..7] Z[-7..-1]}，实际落位 {@code X[1..7] Z[5..11]} = 声明 + 2×shift。
+     * 全量统计：**74.2% 的分件（477/643）声明盒与实际落位不一致**，
+     * **11/12 座末地城的实际落位连通块 > 1**（塔身与手臂断开，实测 33/12/20/3 块）。
+     */
     private static int[] srShift(StructureTemplate t, Rotation rot) {
         return switch (rot) {
             case CLOCKWISE_90 -> new int[]{t.sizeZ - 1, 0};

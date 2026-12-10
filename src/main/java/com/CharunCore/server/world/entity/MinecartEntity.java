@@ -29,6 +29,9 @@ public class MinecartEntity extends Entity {
     public boolean dead = false;
     /** Bug24: 推力冷却(刻) —— 玩家持续贴着矿车时每 5 刻才施加一次推力, 防推力与回中力逐刻对抗抖动。 */
     public int pushCooldown = 0;
+    /** 【红测】复现 #24 修复前"先回中心再出发"的沿轨移动（会在中心附近来回抖）。 */
+    public static boolean LEGACY_MINECART_MOVE =
+        Boolean.getBoolean("charun.legacyMinecartMove");
 
     public MinecartEntity(int id, String variant, double x, double y, double z) {
         super(id, 0, x, y, z);
@@ -37,9 +40,12 @@ public class MinecartEntity extends Entity {
         this.width = 0.98;
         this.height = 0.7;
         this.noPhysics = true;        // 自行处理轨道/重力物理
-        if ("chest_minecart".equals(variant) || "hopper_minecart".equals(variant)) {
+        if ("chest_minecart".equals(variant)) {
             invIds = new int[27];
             invCounts = new int[27];
+        } else if ("hopper_minecart".equals(variant)) {
+            invIds = new int[5];      // 原版漏斗矿车只有 5 格
+            invCounts = new int[5];
         }
     }
 
@@ -76,11 +82,78 @@ public class MinecartEntity extends Entity {
         }
     }
 
+    /**
+     * 漏斗矿车吸取掉落物: 水平 1.5 格、竖直 -0.5..+2 格范围内的物品实体被吸入 27 格库存。
+     * 原版漏斗矿车每刻可吸一次(比漏斗快得多), 是大型农场"轨道抽物品"的基础。
+     */
+    /** 漏斗矿车卸货冷却(刻): 原版与漏斗同为 8 刻节拍。 */
+    private int unloadCooldown = 0;
+
+    /**
+     * 把车内物品推进"正下方的容器"(原版 MinecartHopper 的 push 方向)。
+     * 这就是刷怪塔/农田末端"矿车收集 → 卸进箱子"的那一步。
+     */
+    private void pushDownToContainer() {
+        if (unloadCooldown > 0) { unloadCooldown--; return; }
+        if (invIds == null || invCounts == null) return;
+        for (int i = 0; i < invIds.length; i++) {
+            if (invIds[i] <= 0 || invCounts[i] <= 0) continue;
+            com.CharunCore.server.world.ContainerStore.Pos below =
+                new com.CharunCore.server.world.ContainerStore.Pos(dim,
+                    (int) Math.floor(x), (int) Math.floor(y) - 1, (int) Math.floor(z));
+            if (com.CharunCore.server.world.ContainerStore.insertOneAt(below, invIds[i], null, -1)) {
+                invCounts[i]--;
+                if (invCounts[i] <= 0) invIds[i] = 0;
+            }
+            unloadCooldown = 8;
+            return;
+        }
+        unloadCooldown = 8;
+    }
+
+    private void collectNearbyItems() {
+        if (invIds == null || invCounts == null) return;
+        for (Entity e : EntityManager.getAllEntities()) {
+            if (!(e instanceof ItemEntity item)) continue;
+            if (item.dim != dim || item.pickupDelay > 0) continue;
+            double dx = item.x - x, dz = item.z - z, dy = item.y - y;
+            if (Math.abs(dx) > 1.5 || Math.abs(dz) > 1.5 || dy < -0.5 || dy > 2.0) continue;
+            int max = com.CharunCore.server.utils.BlockManager
+                .getStackSize(com.CharunCore.server.utils.BlockManager
+                    .itemIdToName(item.itemId));
+            int slot = -1;
+            for (int i = 0; i < invIds.length; i++) {
+                if (invIds[i] == item.itemId && invCounts[i] < max) { slot = i; break; }
+            }
+            if (slot < 0) {
+                for (int i = 0; i < invIds.length; i++) {
+                    if (invIds[i] <= 0) { slot = i; break; }
+                }
+            }
+            if (slot < 0) return;                      // 车已满
+            if (invIds[slot] <= 0) { invIds[slot] = item.itemId; invCounts[slot] = 0; }
+            int add = Math.min(item.count, max - invCounts[slot]);
+            if (add <= 0) continue;
+            invCounts[slot] += add;
+            item.count -= add;
+            if (item.count <= 0) EntityManager.removeEntity(item.id);
+            return;                                    // 每刻只吸一次(与原版节流一致)
+        }
+    }
+
     @Override
     public void tick() {
         if (dead) return;
         if (fireTicks > 0) fireTicks--;
         if (pushCooldown > 0) pushCooldown--;
+
+        // 漏斗矿车: 吸货 + 卸货(轨道物流/农场收集线的核心)。
+        // 原版 MinecartHopper: 吸取上方/周围的掉落物, 并在"下方是容器"时按 8 刻节拍把货推下去
+        // —— 缺了卸货, 矿车吸满 5 格后整条收集线就堵死(农场产出全堆在车里)。
+        if ("hopper_minecart".equals(variant)) {
+            collectNearbyItems();
+            pushDownToContainer();
+        }
 
         // TNT 矿车：踩在通电激活轨 -> 引爆
         if ("tnt_minecart".equals(variant)) {
@@ -194,23 +267,79 @@ public class MinecartEntity extends Entity {
         if (speed > 0.6) speed = 0.6;
         if (speed < -0.6) speed = -0.6;
 
-        // 移动：先对准当前方块中心，再到下一中心
-        double cx = rx + 0.5, cz = rz + 0.5;
-        double offX = x - cx, offZ = z - cz;
-        double off = Math.abs(offX) + Math.abs(offZ);
-        double step = Math.abs(speed);
-        if (off > 0.02 && step > 0) {
-            if (Math.abs(offX) >= Math.abs(offZ) && dirX != 0) {
-                double s = Math.signum(-offX) * Math.min(step, Math.abs(offX));
-                x += s;
-            } else if (dirZ != 0) {
-                double s = Math.signum(-offZ) * Math.min(step, Math.abs(offZ));
-                z += s;
+        if (LEGACY_MINECART_MOVE) {
+            // 【红测】复现 #24 修复前的"先回中心再出发"逻辑
+            double lcx = rx + 0.5, lcz = rz + 0.5;
+            double offX = x - lcx, offZ = z - lcz;
+            double off = Math.abs(offX) + Math.abs(offZ);
+            double lstep = Math.abs(speed);
+            if (off > 0.02 && lstep > 0) {
+                if (Math.abs(offX) >= Math.abs(offZ) && dirX != 0) {
+                    x += Math.signum(-offX) * Math.min(lstep, Math.abs(offX));
+                } else if (dirZ != 0) {
+                    z += Math.signum(-offZ) * Math.min(lstep, Math.abs(offZ));
+                }
+                y = ry + 0.0625;
+            } else {
+                x = lcx; z = lcz; y = ry + 0.0625;
+                int entryX = -dirX, entryZ = -dirZ;
+                boolean entryOk = false;
+                for (int[] p : ports) {
+                    if (p[0] == entryX && p[1] == entryZ) { entryOk = true; break; }
+                }
+                if (entryOk) {
+                    for (int[] p : ports) {
+                        if (!(p[0] == entryX && p[1] == entryZ)) { dirX = p[0]; dirZ = p[1]; break; }
+                    }
+                } else {
+                    dirX = ports[0][0]; dirZ = ports[0][1];
+                }
+                int nry2 = ry;
+                int[] up2 = upDirOf(shape);
+                if (up2 != null && up2[0] == dirX && up2[1] == dirZ) nry2 = ry + 1;
+                int nrx = rx + dirX, nrz = rz + dirZ;
+                int nst = WorldManager.getBlockState(dim, nrx, nry2, nrz);
+                String nname = BlockStateHelper.getName(nst);
+                if (isRail(nname)) {
+                    double tx = nrx + 0.5, tz = nrz + 0.5, ty = nry2 + 0.0625;
+                    double ddx = tx - x, ddz = tz - z;
+                    double dist = Math.hypot(ddx, ddz);
+                    if (dist > 1e-6) {
+                        if (lstep >= dist) { x = tx; z = tz; y = ty; }
+                        else {
+                            x += ddx / dist * lstep;
+                            z += ddz / dist * lstep;
+                            y += (ty - y) * (lstep / dist);
+                        }
+                    }
+                } else {
+                    speed = 0;
+                }
             }
-            y = ry + 0.0625;
-        } else {
-            // 在中心：选出口方向并朝下一中心移动
-            x = cx; z = cz; y = ry + 0.0625;
+            this.yaw = (float) Math.toDegrees(Math.atan2(-dirX, dirZ));
+            updateRider();
+            return;
+        }
+
+        // ── 移动（#24 修复）──
+        // ★★★ 旧实现是"先把车吸回当前格中心、再从中心朝下一格出发"，于是每 tick：
+        //   ① 在中心 ⇒ `x = cx` 并前进 step；② 下一 tick `off = step > 0.02` ⇒ **又朝中心走回来**
+        //   ⇒ 在中心附近来回抖、永远出不了这一格（用户报的"试图移动时高频抖动 / 开不动"）。
+        // 正确做法：**始终朝「当前格中心 + dir」前进**，只在接近中心时才允许转向（不提前切角）。
+        double cx = rx + 0.5, cz = rz + 0.5;
+        double step = Math.abs(speed);
+        // ★ "中心是否已过去"：把 (中心 - 位置) 投影到行进方向。
+        //   不能用 `off <= 0.05` —— 速度 0.3 时一步 0.3 格，会**跨过**中心（1.35 → 1.61），
+        //   永远满足不了 0.05 ⇒ 弯道永远不转（第一版就踩了这个坑）。
+        double ahead = (cx - x) * dirX + (cz - z) * dirZ;
+
+        int[] up = upDirOf(shape);
+        int nry = (up != null && up[0] == dirX && up[1] == dirZ) ? ry + 1 : ry;
+
+        if (ahead <= 1e-6 && step > 0) {
+            // 到达/越过中心：决定出口方向（弯道翻转入射方向）。
+            // ★ 这里**不吸附**到中心：车可能已越过中心，吸附会把它往回拉（又变成抖动）。
+            //   转向逻辑对合法轨道是幂等的（重复执行结果不变），所以每 tick 重跑安全。
             int entryX = -dirX, entryZ = -dirZ;
             boolean entryOk = false;
             for (int[] p : ports) {
@@ -223,41 +352,37 @@ public class MinecartEntity extends Entity {
             } else {
                 dirX = ports[0][0]; dirZ = ports[0][1];
             }
-            // 上坡高度
-            int nry = ry;
-            int[] up = upDirOf(shape);
-            if (up != null && up[0] == dirX && up[1] == dirZ) nry = ry + 1;
+            up = upDirOf(shape);
+            nry = (up != null && up[0] == dirX && up[1] == dirZ) ? ry + 1 : ry;
+            // 前方必须是"能进得去"的轨道，否则停住（原版撞到轨尽头也会停）
             int nrx = rx + dirX, nrz = rz + dirZ;
             int nst = WorldManager.getBlockState(dim, nrx, nry, nrz);
             String nname = BlockStateHelper.getName(nst);
+            boolean canEnter = false;
             if (isRail(nname)) {
-                String nshape = BlockStateHelper.getProp(nst, "shape");
-                int[][] nports = portsOf(nshape);
-                boolean canEnter = false;
+                int[][] nports = portsOf(BlockStateHelper.getProp(nst, "shape"));
                 for (int[] p : nports) {
                     if (p[0] == -dirX && p[1] == -dirZ) { canEnter = true; break; }
                 }
-                double tx = nrx + 0.5, tz = nrz + 0.5, ty = nry + 0.0625;
-                double ddx = tx - x, ddz = tz - z;
-                double dist = Math.hypot(ddx, ddz);
-                if (canEnter && dist > 1e-6) {
-                    if (step >= dist) { x = tx; z = tz; y = ty; }
-                    else {
-                        x += ddx / dist * step;
-                        z += ddz / dist * step;
-                        // Bug24: 坡道按行进比例渐变抬升(曾直接 y=ty 每格瞬移 1 格 -> 视觉高频抖动)
-                        y += (ty - y) * (step / dist);
-                    }
-                } else {
-                    speed = 0;
-                }
-            } else {
-                speed = 0;
+            }
+            if (!canEnter) speed = 0;
+        }
+
+        if (Math.abs(speed) > 0) {
+            double tx = cx + dirX, tz = cz + dirZ, ty = nry + 0.0625;
+            double ddx = tx - x, ddz = tz - z;
+            double dist = Math.hypot(ddx, ddz);
+            if (dist > 1e-6) {
+                double move = Math.min(step, dist);
+                x += ddx / dist * move;
+                z += ddz / dist * move;
+                // 坡道按行进比例渐变抬升（曾每格瞬移 1 格 → 视觉抖动）
+                y += (ty - y) * (move / dist);
             }
         }
+
         // 朝向：使模型对准行进方向（与项目 (-sin,cos) 习惯一致）
         this.yaw = (float) Math.toDegrees(Math.atan2(-dirX, dirZ));
-
         updateRider();
     }
 
@@ -368,6 +493,18 @@ public class MinecartEntity extends Entity {
             ItemEntity drop = new ItemEntity(EntityManager.allocateId(), x, y + 0.3, z, itemId, 1);
             drop.dim = dim;
             EntityManager.addEntity(drop);
+        }
+        // 车厢内的储存必须一起掉出(箱子/漏斗矿车被打破时), 否则漏斗矿车吸进来的物品直接消失
+        if (invIds != null && invCounts != null) {
+            for (int i = 0; i < invIds.length; i++) {
+                if (invIds[i] <= 0 || invCounts[i] <= 0) continue;
+                ItemEntity stow = new ItemEntity(EntityManager.allocateId(),
+                    x, y + 0.3, z, invIds[i], invCounts[i]);
+                stow.dim = dim;
+                EntityManager.addEntity(stow);
+                invIds[i] = 0;
+                invCounts[i] = 0;
+            }
         }
     }
 

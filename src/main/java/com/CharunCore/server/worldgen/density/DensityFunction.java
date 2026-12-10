@@ -105,7 +105,16 @@ public interface DensityFunction {
 
         public static PositionalRandomFactory sharedFactory() {
             if (SHARED_FACTORY == null) {
-                SHARED_FACTORY = new XoroshiroRandomSource(WORLD_SEED_LO).forkPositional();
+                // ★★★【#124 修复】懒加载路径必须和 `setWorldSeed` **用同一套种子升级**。
+                //   旧实现直接 `new XoroshiroRandomSource(WORLD_SEED_LO)`（**64 位**），
+                //   而 `setWorldSeed` 走 `RandomSupport.upgradeSeedTo128bit(seedLo)`（**128 位**）
+                //   ⇒ 只要有任何代码在 `setWorldSeed` 之前碰过噪声（例如无头用例先跑一次区块生成、
+                //   或某个注册表静态初始化触发 `NoiseHolder`），整个噪声体系就会用**错的种子**，
+                //   而且之后 `setWorldSeed` 虽然会重建，但**已经建好的 NormalNoise 实例不会更新**。
+                //   症状：`aquiferparity` 单独跑 PASS、全量跑 FAIL（顺序依赖）。
+                RandomSupport.Seed128bit upgraded =
+                    RandomSupport.upgradeSeedTo128bit(WORLD_SEED_LO);
+                SHARED_FACTORY = new XoroshiroRandomSource(upgraded).forkPositional();
             }
             return SHARED_FACTORY;
         }

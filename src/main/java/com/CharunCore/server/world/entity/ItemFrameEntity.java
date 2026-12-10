@@ -1,5 +1,6 @@
 package com.CharunCore.server.world.entity;
 
+import com.CharunCore.server.network.NetworkHandler;
 import com.CharunCore.server.utils.BlockManager;
 import com.CharunCore.server.utils.BlockStateHelper;
 import com.CharunCore.server.world.WorldManager;
@@ -23,6 +24,24 @@ public class ItemFrameEntity extends Entity {
     public int frameRotation = 0;
     public boolean fixed = false;
 
+    // ── 内含物品的完整组件(与 ItemEntity 同构) ──────────────────────
+    // 原来只有 id+count: 放进框的附魔书没有光效、改名物品没有名字、
+    // 成书连页内容都不发给客户端; 且实体 NBT 持久化同样只存 id+count,
+    // 区块重载后全部变白板(末地船挂鞘翅不受影响 —— 鞘翅无组件)。
+    public int itemDamage = 0;
+    public java.util.Map<Integer, Integer> itemEnchants = null;
+    public String itemPotion = null;
+    public String itemCustomName = null;
+    public int trimMaterial = -1;
+    public int trimPattern = -1;
+    public String itemLore = null;
+    public boolean itemUnbreakable = false;
+    public int itemGlint = 0;
+    /** 书页: 每页一个字符串(不拼接); 成书另有 itemBookTitle/itemBookAuthor。 */
+    public String[] itemPages = null;
+    public String itemBookTitle = null;
+    public String itemBookAuthor = null;
+
     public ItemFrameEntity(int id, double x, double y, double z, int facing) {
         super(id, 73, x, y, z);
         this.facing = facing;
@@ -43,12 +62,57 @@ public class ItemFrameEntity extends Entity {
     }
 
     public void setItem(int itemId, int count) {
+        setItem(itemId, count, null);
+    }
+
+    /** 放入物品并携带完整组件(右键放入/结构生成共用)。 */
+    public void setItem(int itemId, int count, NetworkHandler.ItemMeta meta) {
         this.itemId = itemId;
         this.itemCount = count;
+        if (itemId <= 0 || count <= 0 || meta == null) {
+            clearItemComps();
+        } else {
+            applyItemMeta(meta);
+        }
         syncItemMetadata();
     }
 
-    /** 向跟踪玩家广播 Item 元数据 (0x61, index 8, Slot) */
+    /** 把内部 ItemMeta 的全部组件拷到框内物品上。 */
+    public void applyItemMeta(NetworkHandler.ItemMeta m) {
+        if (m == null || m.isEmpty()) { clearItemComps(); return; }
+        itemDamage = m.damage();
+        itemEnchants = m.enchants().isEmpty() ? null : new java.util.HashMap<>(m.enchants());
+        itemPotion = m.potion();
+        itemCustomName = m.customName();
+        trimMaterial = m.trimMaterial();
+        trimPattern = m.trimPattern();
+        itemLore = m.lore();
+        itemUnbreakable = m.unbreakable();
+        itemGlint = m.glint();
+        itemPages = m.pages() == null ? null : m.pages().toArray(new String[0]);
+        itemBookTitle = m.bookTitle();
+        itemBookAuthor = m.bookAuthor();
+    }
+
+    /** 框内物品 → 内部 ItemMeta(元数据下发/掉落/落盘共用)。 */
+    public NetworkHandler.ItemMeta itemMeta() {
+        NetworkHandler.ItemMeta m = NetworkHandler.ItemMeta.of(
+            itemEnchants, itemPotion, itemCustomName, itemDamage,
+            trimMaterial, trimPattern, itemLore, itemUnbreakable, itemGlint);
+        return (itemPages != null || itemBookTitle != null)
+            ? m.withBook(itemPages == null ? null : java.util.Arrays.asList(itemPages),
+                itemBookTitle, itemBookAuthor)
+            : m;
+    }
+
+    private void clearItemComps() {
+        itemDamage = 0; itemEnchants = null; itemPotion = null; itemCustomName = null;
+        trimMaterial = -1; trimPattern = -1; itemLore = null;
+        itemUnbreakable = false; itemGlint = 0;
+        itemPages = null; itemBookTitle = null; itemBookAuthor = null;
+    }
+
+    /** 向跟踪玩家广播 Item 元数据 (0x61, index 9, Slot —— 索引 8 是 DATA_DIRECTION)。 */
     public void syncItemMetadata() {
         EntityManager.broadcastMetadata(this);
     }
@@ -59,10 +123,10 @@ public class ItemFrameEntity extends Entity {
         if (itemId > 0) return;
     }
 
-    /** 打掉展示框: 掉落内含物品 + 框自身 */
+    /** 打掉展示框: 掉落内含物品(带完整组件) + 框自身 */
     public void dropWithFrame() {
         if (itemId > 0) {
-            EntityManager.spawnItemDrop(x, y, z, itemId, itemCount);
+            EntityManager.spawnItemDrop(x, y, z, itemId, itemCount, itemMeta());
         }
         EntityManager.spawnItemDrop(x, y, z, BlockManager.getItemIdByName("item_frame"), 1);
         remove();

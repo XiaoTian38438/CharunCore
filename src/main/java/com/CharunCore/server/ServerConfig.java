@@ -54,8 +54,12 @@ public final class ServerConfig {
         save(props);
     }
 
-    private static void save(Properties props) {
-        props.setProperty("server-port", String.valueOf(serverPort));
+    /** /defaultgamemode 与 /whitelist on|off 等命令改了静态字段后需要立刻落盘, 否则重启丢失。 */
+    public static void persist() {
+        save(new Properties());
+    }
+
+    private static void save(Properties props) {        props.setProperty("server-port", String.valueOf(serverPort));
         props.setProperty("online-mode", String.valueOf(onlineMode));
         props.setProperty("uuid-fix", String.valueOf(uuidFix));
         props.setProperty("network-compression-threshold", String.valueOf(compressionThreshold));

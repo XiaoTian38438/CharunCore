@@ -15,7 +15,16 @@ public class BlockManager {
     private static final Map<Integer, Integer> blockIdToState   = new HashMap<>();
     private static final Map<String, Integer>  nameToState      = new HashMap<>();
     private static final Map<Integer, String>  itemIdToName     = new HashMap<>();
+    private static final Map<String, Integer>  itemByName       = new HashMap<>();
     private static final Map<String, Integer>  ITEM_STACK       = new HashMap<>();
+    /**
+     * 【#63】逐物品最大耐久（jar 导出 `block/vanilla_item_meta.txt`），按 **item id** 索引。
+     * {@code -1} = 表未列出 ⇒ 回退旧的前缀启发式；{@code 0} = 明确无耐久。
+     * 原版 84 个可损坏物品：工具/武器/盔甲/弓弩/三叉戟/盾/鞘翅/打火石/剪刀/鱼竿/刷子/
+     * 萝卜钓竿/诡异菌钓竿/狼铠/锤。**盔甲耐久与工具不同**（铁头盔 165 vs 铁镐 250），
+     * 所以不能用前缀猜 —— 旧实现正是这么错的（#63）。
+     */
+    private static int[] ITEM_MAX_DAMAGE = null;
     private static final Map<String, java.util.Set<Integer>> blockHarvestTools = new HashMap<>();
     private static final Map<String, Integer> enchantNameToId  = new HashMap<>();
     private static final Map<Integer, String> enchantIdToName  = new HashMap<>();
@@ -71,8 +80,16 @@ public class BlockManager {
             JsonObject blocks = root.getAsJsonObject("blocks");
             for (String k : blocks.keySet()) {
                 String name = k.startsWith("minecraft:") ? k.substring(10) : k;
-                COLLISION_SHAPES.put(name, blocks.get(k).getAsInt());
+                JsonElement v = blocks.get(k);
+                // 同一方块的不同方块状态可能有多个碰撞形状(数组), getAsInt() 会在
+                // "Array must have size 1, but has size 16" 处抛异常 -> 整张表都没载入,
+                // hasCollision() 对所有方块恒为 false。取首个形状即可满足判定用途。
+                int shapeId = v.isJsonArray()
+                    ? (v.getAsJsonArray().size() > 0 ? v.getAsJsonArray().get(0).getAsInt() : 0)
+                    : v.getAsInt();
+                COLLISION_SHAPES.put(name, shapeId);
             }
+            System.out.println("[数据] 已加载 " + COLLISION_SHAPES.size() + " 个方块碰撞形状");
         } catch (Exception e) {
             System.err.println("[数据] blockCollisionShapes.json 加载失败: " + e.getMessage());
         }
@@ -85,22 +102,82 @@ public class BlockManager {
         return id != null && id != 0;
     }
 
-    /** 从 json/1.21.11/blocks.json 载入全部方块原版硬度 (花/火把/拉杆等 hardness=0 → 可徒手秒破)。 */
+    /**
+     * 碰撞形状表是否已载入。
+     *
+     * <p>【#12】{@code hasCollision} 现在被用作"方块是否阻挡移动"的**权威判据**
+     * （原版 {@code WalkNodeEvaluator.isBlocked} 用的就是碰撞箱是否为空）。
+     * 但若 {@code blockCollisionShapes.json} 载入失败，整张表为空 →
+     * {@code hasCollision} 对一切方块恒返回 false → 所有实体都会穿过地面掉下去。
+     * 因此调用方必须先问这个开关，未载入时回退到 {@code isSolidOpaque} 的近似判定。
+     */
+    public static boolean collisionShapesLoaded() {
+        return !COLLISION_SHAPES.isEmpty();
+    }
+
+    /**
+     * 从 json/1.21.11/blocks.json 载入原版硬度、掉落物与不可破坏表。
+     * drops 字段是原版战利品表的首个掉落物品 id(如 stone->cobblestone、deepslate->cobbled_deepslate),
+     * 用它替代原先的硬编码映射可自动覆盖上千个方块。
+     */
     private static void loadHardness() {
         try (FileReader r = new FileReader(Paths.get("json", "1.21.11", "blocks.json").toString())) {
             JsonArray array = JsonParser.parseReader(r).getAsJsonArray();
             int n = 0;
             for (JsonElement el : array) {
                 JsonObject obj = el.getAsJsonObject();
-                if (!obj.has("hardness")) continue;
-                float h = obj.get("hardness").getAsFloat();
-                blockHardness.put(obj.get("name").getAsString(), h);
-                n++;
+                String name = obj.get("name").getAsString();
+                if (obj.has("hardness")) {
+                    blockHardness.put(name, obj.get("hardness").getAsFloat());
+                    n++;
+                }
+                if (obj.has("resistance")) {
+                    blockResistance.put(name, obj.get("resistance").getAsFloat());
+                }
+                // hardness=-1 或 diggable=false → 生存模式绝对挖不掉(基岩/传送门/命令方块等)
+                boolean unbreak = obj.has("hardness") && obj.get("hardness").getAsFloat() < 0.0f
+                    || obj.has("diggable") && !obj.get("diggable").getAsBoolean();
+                if (unbreak) UNBREAKABLE.add(name);
+                // drops 字段是原版主掉落物品 id 数组(单元素): stone->cobblestone 等
+                if (obj.has("drops") && obj.get("drops").isJsonArray()) {
+                    JsonArray drops = obj.getAsJsonArray("drops");
+                    for (JsonElement de : drops) {
+                        if (!de.isJsonPrimitive()) continue;
+                        String item = itemIdToName.getOrDefault(de.getAsInt(), null);
+                        if (item != null && !item.equals("unknown")) {
+                            blockDropItem.put(name, item);
+                            break;
+                        }
+                    }
+                }
             }
-            System.out.println("[数据] 已从 blocks.json 载入 " + n + " 个方块硬度");
+            // blocks.json 的 drops 对床/浮冰/蓝冰/雪片层等给出空表, 但原版确实掉落自身
+            for (String color : new String[]{"white","orange","magenta","light_blue","yellow","lime","pink",
+                    "gray","light_gray","cyan","purple","blue","brown","green","red","black"}) {
+                blockDropItem.put(color + "_bed", color + "_bed");
+            }
+            blockDropItem.putIfAbsent("snow", "snowball");
+            blockDropItem.put("packed_ice", "packed_ice");
+            blockDropItem.put("blue_ice", "blue_ice");
+            System.out.println("[数据] 已从 blocks.json 载入 " + n + " 个方块硬度, "
+                + blockDropItem.size() + " 个掉落物映射, " + UNBREAKABLE.size() + " 个不可破坏方块");
         } catch (Exception e) {
             System.err.println("[数据] blocks.json 硬度加载失败(沿用内置表): " + e.getMessage());
         }
+    }
+
+    /** 生存模式下无法被破坏的方块(原版 hardness=-1)。创造模式仍可破坏。 */
+    private static final java.util.Set<String> UNBREAKABLE = new java.util.HashSet<>();
+    /** 方块名 -> 原版主掉落物品名。缺键表示该方块不掉落任何东西。 */
+    private static final Map<String, String> blockDropItem = new HashMap<>();
+
+    public static boolean isUnbreakable(String blockName) {
+        return blockName != null && UNBREAKABLE.contains(blockName);
+    }
+
+    /** 原版主掉落物品名; 返回 null 表示不掉落。 */
+    public static String getBlockDropItem(String blockName) {
+        return blockName == null ? null : blockDropItem.get(blockName);
     }
 
     private static void loadBlocks() {
@@ -181,6 +258,9 @@ public class BlockManager {
         if (n.contains("shovel")) return "shovel";
         if (n.contains("hoe")) return "hoe";
         if (n.contains("shears")) return "shears";
+        // ★【#84b】漏了剑 ⇒ `canHarvest("cobweb", sword)` 恒 false，蛛网按"不对工具"算 5 倍。
+        //   原版蛛网的 `harvestTools` 就是 7 把剑 + 剪刀。
+        if (n.contains("sword")) return "sword";
         return null;
     }
 
@@ -212,6 +292,22 @@ public class BlockManager {
 
     // ── 挖掘速度 / 反作弊 ──────────────────────────────────────────────────
     private static final Map<String, Float> blockHardness = new HashMap<>();
+
+    /**
+     * 方块名 → **爆炸抗性**（原版 {@code Block.getExplosionResistance()}）。
+     *
+     * <p>★★★【2026-10-28 修复】此前 {@code ExplosionEngine.blastResistance} 是**硬编码
+     * switch + default 1.0f**，而原版 1166 个方块里 **1062 个（91.1%）抗爆值 ≠ 1.0**：
+     * <pre>
+     *   command_block / structure_block / end_gateway / light  原版 3.6e6（爆炸免疫）→ 我方 1.0（被炸掉）
+     *   bricks / stone_bricks / iron_bars                      原版 6.0           → 我方 1.0（过度破坏）
+     *   oak_sapling / 各种花                                   原版 0.0           → 我方 1.0（破坏不足）
+     * </pre>
+     * 实测分布：**过度破坏 589 个 / 破坏不足 426 个**。
+     * 数据源 {@code json/1.21.11/blocks.json} 的 {@code resistance} 字段，
+     * 已与 jar 的 {@code getExplosionResistance()} 逐条对拍 **1166/1166 = 100%** 一致。
+     */
+    private static final Map<String, Float> blockResistance = new HashMap<>();
     static {
         // 常见方块硬度 (原版值, 单位: 秒·速度因子)。未知方块默认 0.5。
         blockHardness.put("air", 0.0f);
@@ -306,6 +402,27 @@ public class BlockManager {
         return blockHardness.getOrDefault(blockName, 0.5f);
     }
 
+    /**
+     * 爆炸抗性（原版 {@code Block.getExplosionResistance()}）。
+     *
+     * <p>表未载入时回退到 1.0（原版多数普通方块的量级），**绝不返回 0**
+     * —— 那会让一切方块被最弱的爆炸无条件抹掉。
+     *
+     * @param blockName 方块名（可带 {@code minecraft:} 前缀）
+     * @return 抗爆值；{@code null} 名返回 1.0
+     */
+    public static float getExplosionResistance(String blockName) {
+        if (blockName == null) return 1.0f;
+        String n = blockName.startsWith("minecraft:") ? blockName.substring(10) : blockName;
+        Float v = blockResistance.get(n);
+        return v == null ? 1.0f : v;
+    }
+
+    /** 抗爆表条目数（0 = JSON 未载入，{@link #getExplosionResistance} 全部走回退值）。 */
+    public static int explosionResistanceTableSize() {
+        return blockResistance.size();
+    }
+
     /** 最佳工具速度 (netherite 9.0) — 用于反作弊下界估算, 合法玩家永远 >= 此值。 */
     public static float bestToolSpeed() {
         return 9.0f;
@@ -316,20 +433,23 @@ public class BlockManager {
      * 用于服务端反作弊: 合法玩家实际耗时 >= 此值, 改包瞬破会被拒绝。
      */
     public static float getBreakSecondsBestCase(String blockName) {
+        if (isUnbreakable(blockName)) return Float.MAX_VALUE;
         float h = getBlockHardness(blockName);
         if (h <= 0.0f) return 0.0f;
         return (h * 1.5f) / bestToolSpeed();
     }
 
-    /** 工具速度 (原版 Tier 速度)。 */
+    /** 工具速度 (原版 Tier 速度: gold 12.0 最快但挖掘等级 0, netherite 9.0)。 */
     public static float toolSpeed(int heldItemId) {
         String name = itemIdToName(heldItemId);
         if (name == null) return 1.0f;
+        if (name.startsWith("golden_")) return 12.0f;
         if (name.startsWith("netherite_")) return 9.0f;
         if (name.startsWith("diamond_")) return 8.0f;
         if (name.startsWith("iron_")) return 6.0f;
         if (name.startsWith("stone_")) return 4.0f;
-        if (name.startsWith("wooden_") || name.startsWith("golden_")) return 2.0f;
+        if (name.startsWith("copper_")) return 3.0f;
+        if (name.startsWith("wooden_")) return 2.0f;
         return 1.0f;
     }
 
@@ -337,15 +457,200 @@ public class BlockManager {
      * 手持指定物品挖穿该方块的估算秒数 (原版公式: 对工具 hardness*1.5/speed, 不对工具 hardness*5/hand)。
      * 用于生存挖掘裂纹阶段同步 —— 曾用 best-case 导致观战者裂纹中途消失。
      */
+    /** 【#84】方块音效表（`block/vanilla_block_sound.txt`）：名字 → `{break, step, place}`。 */
+    private static Map<String, String[]> BLOCK_SOUND = null;
+
+    private static Map<String, String[]> blockSoundTable() {
+        if (BLOCK_SOUND != null) return BLOCK_SOUND;
+        Map<String, String[]> m = new HashMap<>();
+        java.io.File f = new java.io.File("block/vanilla_block_sound.txt");
+        if (!f.isFile()) f = new java.io.File("../block/vanilla_block_sound.txt");
+        if (!f.isFile()) {
+            BLOCK_SOUND = m;
+            return BLOCK_SOUND;
+        }
+        int rows = 0;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(
+                java.nio.file.Files.newInputStream(f.toPath()),
+                java.nio.charset.StandardCharsets.UTF_8))) {
+            String ln;
+            while ((ln = r.readLine()) != null) {
+                String[] q = ln.trim().split("\\s+");
+                if (q.length < 6 || !"S".equals(q[0])) continue;
+                // 列序：break step place hit fall；`intentionally_empty` 的方块没有音效
+                // ★ 实际值是裸的 `intentionally_empty`（没有 `block.` 前缀和 `.break` 后缀），
+                //   第一版按后缀过滤 ⇒ 水/岩浆会被当成 `minecraft:intentionally_empty` 发出去。
+                if ("intentionally_empty".equals(q[2])) continue;
+                // 列序：break step place **hit fall** —— 五种全存（#125：原先只存前三种，
+                // `hit`/`fall` 直接丢掉，落地/挖掘音效无从取用）。
+                m.put(q[1], new String[]{q[2], q[3], q[4], q[5], q[6]});
+                rows++;
+            }
+        } catch (Exception e) {
+            System.err.println("[警告] 无法加载 vanilla_block_sound.txt: " + e.getMessage());
+            m.clear();
+        }
+        BLOCK_SOUND = m;
+        if (rows > 0) System.out.println("[数据] 方块音效表 " + rows + " 项");
+        return BLOCK_SOUND;
+    }
+
+    /**
+     * 【#84】方块音效 id（原版 `SoundType`，逐方块数据）。
+     *
+     * @param kind {@code break} / {@code step} / {@code place} / {@code hit} / {@code fall}
+     * @return 完整声音 id（如 `minecraft:block.stone.break`）；无音效返回 null
+     */
+    /** 【#84 红测开关】复现旧行为：完全没有方块音效。 */
+    private static final boolean LEGACY_BLOCK_SOUND = Boolean.getBoolean("charun.legacyBlockSound");
+
+    public static String blockSound(String blockName, String kind) {
+        if (LEGACY_BLOCK_SOUND || blockName == null) return null;
+        String n = blockName.startsWith("minecraft:") ? blockName.substring(10) : blockName;
+        String[] row = blockSoundTable().get(n);
+        if (row == null) return null;
+        String id = switch (kind) {
+            case "step" -> row[1];
+            case "place" -> row[2];
+            case "hit" -> row[3];
+            case "fall" -> row[4];
+            default -> row[0];
+        };
+        if (id == null || id.isEmpty()) return null;
+        return id.startsWith("minecraft:") ? id : "minecraft:" + id;
+    }
+
     public static float getBreakSeconds(String blockName, int heldItemId) {
+        return getBreakSeconds(blockName, heldItemId, 0);
+    }
+
+    /**
+     * 【#82】带**效率附魔**的挖掘秒数。
+     *
+     * <p>★★★ 原版 `Player.getDestroyProgress`：
+     * <pre>
+     *   f = stack.getDestroySpeed(state);          // 正确工具=等级速度，否则 **1.0**
+     *   if (f &gt; 1.0F) f += efficiency² + 1;        // 效率附魔只在 f&gt;1 时加成
+     *   progress/tick = f / hardness / (canHarvest ? 30 : 100);
+     * </pre>
+     * ⇒ 秒 = `hardness × (canHarvest ? 1.5 : 5) / f`。
+     *
+     * <p>★★★【#82】旧实现用 `tool.equals(getRequiredTool(blockName))` 判"对工具"——
+     * **只看类别不看等级**。木镐挖钻石矿（原版等级不够 ⇒ 不掉落且按 5 倍算）被当成"对工具"，
+     * 秒数从 **15.0 变成 2.25**（差 6.7 倍）；石镐挖黑曜石同理（250 → 18.75）。
+     */
+    public static float getBreakSeconds(String blockName, int heldItemId, int efficiency) {
+        if (isUnbreakable(blockName)) return Float.MAX_VALUE;
         float h = getBlockHardness(blockName);
         if (h <= 0.0f) return 0.0f;
-        String tool = getToolType(heldItemId);
-        if (tool.equals(getRequiredTool(blockName))) {
-            return (h * 1.5f) / toolSpeed(heldItemId);
+        if (LEGACY_BREAKTIME) {
+            String tool = getToolType(heldItemId);
+            if (tool.equals(getRequiredTool(blockName))) {
+                return (h * 1.5f) / toolSpeed(heldItemId);
+            }
+            return h * 5.0f;
         }
-        return h * 5.0f;
+        // MARK_BREAKTIME
+        // ★★★ 类别 + **等级**都要对：`canHarvest` 里已有 `heldTier >= requiredTier` 比对。
+        boolean correct = canHarvest(blockName, heldItemId);
+        float f = correct ? toolSpeed(heldItemId) : 1.0f;
+        // MARK_BREAK_ENV
+        // ★【#84b】原版 `SwordItem.getDestroySpeed`：**蛛网 15.0**、`#sword_efficient`（树叶/藤蔓/
+        //   南瓜/西瓜/可可/缠怨藤…）**1.5**，其余 1.0。项目 `toolSpeed` 对剑一律 1.0 ⇒
+        //   空手挖蛛网 0.75 秒、剑也是 0.75 秒（原版剑 **0.05 秒**，快 15 倍）。
+        if (!LEGACY_BREAK_ENV && isSword(heldItemId)) {
+            String bare = stripNs(blockName);
+            if ("cobweb".equals(bare)) {
+                f = 15.0f;
+            } else if (inTagCached("sword_efficient", bare)) {
+                f = 1.5f;
+            }
+        }
+        if (f > 1.0f && efficiency > 0) f += (float) (efficiency * efficiency + 1);
+        return h * (correct ? 1.5f : 5.0f) / f;
     }
+
+    /**
+     * 【#84b】带**环境惩罚**的挖掘秒数。
+     *
+     * <p>原版 `Player.getDestroySpeed` 末尾：
+     * <pre>
+     *   if (isEyeInFluid(WATER) &amp;&amp; !hasAquaAffinity) f /= 5.0F;   // 水下（无水下速掘）
+     *   if (!onGround) f /= 5.0F;                                  // 悬空
+     * </pre>
+     * 两者可叠加（水下悬空 = /25）。
+     */
+    public static float getBreakSeconds(String blockName, int heldItemId, int efficiency,
+                                        boolean inWater, boolean onGround, boolean aquaAffinity) {
+        float sec = getBreakSeconds(blockName, heldItemId, efficiency);
+        if (sec >= Float.MAX_VALUE) return sec;
+        // ★ 只留一份实现：环境系数统一走 `environmentFactor`（红测开关才翻转得动）
+        float f = environmentFactor(inWater, onGround, aquaAffinity);
+        return f >= 1.0f ? sec : sec / f;
+    }
+
+    /** 环境惩罚倍率（纯函数，测试用）：返回 `f` 的系数，`<1` 表示变慢。 */
+    public static float environmentFactor(boolean inWater, boolean onGround, boolean aquaAffinity) {
+        if (LEGACY_BREAK_ENV) return 1.0f;
+        float f = 1.0f;
+        if (inWater && !aquaAffinity) f *= 0.2f;
+        if (!onGround) f *= 0.2f;
+        return f;
+    }
+
+    /** 【#84b 红测开关】复现旧行为：无环境惩罚、剑无特殊速度。 */
+    private static final boolean LEGACY_BREAK_ENV = Boolean.getBoolean("charun.legacyBreakEnv");
+
+    private static boolean isSword(int itemId) {
+        String n = itemIdToName(itemId);
+        return n != null && n.endsWith("_sword");
+    }
+
+    private static String stripNs(String n) {
+        if (n == null) return "";
+        return n.startsWith("minecraft:") ? n.substring("minecraft:".length()) : n;
+    }
+
+    /** 方块 tag 缓存（`json/minecraft/tags/block/<tag>.json`，支持 `#other` 递归）。 */
+    private static final Map<String, java.util.Set<String>> BLOCK_TAGS = new HashMap<>();
+
+    /** 【#90】方块是否属于某 tag（`json/minecraft/tags/block/<tag>.json`，支持 `#other` 递归）。 */
+    public static boolean inTagCached(String tag, String blockName) {
+        java.util.Set<String> set = BLOCK_TAGS.get(tag);
+        if (set == null) {
+            set = new java.util.HashSet<>();
+            expandBlockTag(tag, set, 0);
+            BLOCK_TAGS.put(tag, set);
+        }
+        return set.contains(blockName);
+    }
+
+    private static void expandBlockTag(String tag, java.util.Set<String> out, int depth) {
+        if (depth > 4) return;
+        java.io.File f = new java.io.File("json/minecraft/tags/block/" + tag + ".json");
+        if (!f.isFile()) f = new java.io.File("../json/minecraft/tags/block/" + tag + ".json");
+        if (!f.isFile()) return;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(
+                java.nio.file.Files.newInputStream(f.toPath()),
+                java.nio.charset.StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String ln;
+            while ((ln = r.readLine()) != null) sb.append(ln);
+            com.google.gson.JsonObject o =
+                    com.google.gson.JsonParser.parseString(sb.toString()).getAsJsonObject();
+            if (!o.has("values")) return;
+            for (com.google.gson.JsonElement el : o.getAsJsonArray("values")) {
+                String v = el.getAsString();
+                if (v.startsWith("#")) expandBlockTag(stripNs(v.substring(1)), out, depth + 1);
+                else out.add(stripNs(v));
+            }
+        } catch (Exception ignored) {
+            // tag 读不出来当空表
+        }
+    }
+
+    /** 【#82 红测开关】回退旧逻辑（只看工具类别，且忽略效率附魔）。 */
+    private static final boolean LEGACY_BREAKTIME = Boolean.getBoolean("charun.legacyBreakTime");
 
     /** 判断手持物品是否为某种工具 (pickaxe/axe/shovel), 用于"对工具"判定。 */
     public static String getToolType(int heldItemId) {
@@ -403,6 +708,7 @@ public class BlockManager {
                 int    id   = obj.get("id").getAsInt();
                 String name = obj.get("name").getAsString();
                 itemIdToName.put(id, name);
+                itemByName.put(name, id);
             }
             System.out.println("[数据] 已加载 " + itemIdToName.size() + " 个物品定义");
         } catch (Exception e) {
@@ -435,6 +741,110 @@ public class BlockManager {
         String n = itemName.startsWith("minecraft:") ? itemName.substring(10) : itemName;
         Integer v = ITEM_STACK.get(n);
         return v != null ? v : 64;
+    }
+
+    /** 【#63】惰性加载 `block/vanilla_item_meta.txt`（`I <id> <name> <stack> <maxDamage> ...`）。 */
+    private static int[] itemMaxDamageTable() {
+        if (ITEM_MAX_DAMAGE != null) return ITEM_MAX_DAMAGE;
+        if (Boolean.getBoolean("charun.legacyItemDurability")) {
+            ITEM_MAX_DAMAGE = new int[0];      // 空表 ⇒ 全部回退前缀启发式
+            return ITEM_MAX_DAMAGE;
+        }
+        java.io.File f = new java.io.File("block/vanilla_item_meta.txt");
+        if (!f.isFile()) f = new java.io.File("../block/vanilla_item_meta.txt");
+        if (!f.isFile()) {
+            ITEM_MAX_DAMAGE = new int[0];
+            return ITEM_MAX_DAMAGE;
+        }
+        int[] tmp = new int[256];
+        int max = -1;
+        int rows = 0;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(f),
+                        java.nio.charset.StandardCharsets.UTF_8))) {
+            String ln;
+            while ((ln = r.readLine()) != null) {
+                String[] p = ln.trim().split("\\s+");
+                if (p.length < 5 || !"I".equals(p[0])) continue;
+                int id, dmg;
+                try {
+                    id = Integer.parseInt(p[1]);
+                    dmg = Integer.parseInt(p[4]);
+                } catch (NumberFormatException ex) {
+                    continue;
+                }
+                if (id < 0) continue;
+                if (id >= tmp.length) {
+                    int cap = tmp.length;
+                    while (cap <= id) cap <<= 1;
+                    tmp = java.util.Arrays.copyOf(tmp, cap);   // copyOf 自动补 0，别再加 fill
+                }
+                tmp[id] = dmg + 1;             // +1 ⇒ 0 保留给"表未列出"
+                if (id > max) max = id;
+                rows++;
+            }
+        } catch (Exception e) {
+            System.err.println("[警告] 无法加载 vanilla_item_meta.txt: " + e.getMessage());
+            ITEM_MAX_DAMAGE = new int[0];
+            return ITEM_MAX_DAMAGE;
+        }
+        if (max < 0 || rows == 0) {
+            ITEM_MAX_DAMAGE = new int[0];
+            return ITEM_MAX_DAMAGE;
+        }
+        ITEM_MAX_DAMAGE = java.util.Arrays.copyOf(tmp, max + 1);
+        return ITEM_MAX_DAMAGE;
+    }
+
+    /**
+     * 【#63】原版 `ItemStack.getMaxDamage()` 的逐物品值；{@code 0} = 该物品无耐久。
+     * 表缺失或未列出该物品时回退 {@code legacyDurability(name)}（旧前缀启发式）。
+     */
+    public static int getMaxDurability(int itemId) {
+        int[] t = itemMaxDamageTable();
+        if (itemId >= 0 && itemId < t.length && t[itemId] > 0) return t[itemId] - 1;
+        if (t.length > 0) return 0;            // 表在、但该 id 未列出 ⇒ 明确无耐久
+        return -1;                             // 表缺失 ⇒ 调用方回退旧逻辑
+    }
+
+    public static int getMaxDurability(String itemName) {
+        if (itemName == null) return 0;
+        String n = itemName.startsWith("minecraft:") ? itemName.substring(10) : itemName;
+        Integer id = itemByName.get(n);
+        if (id == null) return 0;
+        int v = getMaxDurability(id);
+        if (v >= 0) return v;
+        return legacyDurability(n);
+    }
+
+    /** 旧实现（前缀启发式）：仅在 `-Dcharun.legacyItemDurability=true` 或表缺失时使用。 */
+    public static int legacyDurability(String item) {
+        if (item == null) return 0;
+        String n = item.startsWith("minecraft:") ? item.substring(10) : item;
+        if (n.startsWith("wooden_")) return 59;
+        if (n.startsWith("stone_")) return 131;
+        if (n.startsWith("iron_")) return 250;
+        if (n.startsWith("golden_")) return 32;
+        if (n.startsWith("diamond_")) return 1561;
+        if (n.startsWith("netherite_")) return 2031;
+        return switch (n) {
+            case "bow" -> 384;
+            case "crossbow" -> 465;
+            case "trident" -> 250;
+            case "shield" -> 336;
+            case "fishing_rod" -> 64;
+            case "flint_and_steel" -> 64;
+            case "shears" -> 238;
+            case "elytra" -> 432;
+            case "leather_helmet", "leather_boots" -> 55;
+            case "leather_chestplate" -> 80;
+            case "leather_leggings" -> 75;
+            case "chainmail_helmet", "chainmail_boots" -> 165;
+            case "chainmail_chestplate" -> 240;
+            case "chainmail_leggings" -> 225;
+            case "turtle_helmet" -> 275;
+            default -> 0;
+        };
     }
 
     public static int getStackSize(int itemId) {
@@ -479,5 +889,41 @@ public class BlockManager {
 
     public static java.util.Set<String> getAllItemNames() {
         return new java.util.HashSet<>(itemIdToName.values());
+    }
+
+    /**
+     * 护甲值(原版 ArmorItem.getDefenseAmount)。
+     * <p>原为 NetworkHandler.armorPointsOf 私有方法, 提到这里作为唯一来源:
+     * 玩家护甲结算与生物装备护甲(Bug38)都必须用同一张表, 否则玩家与怪物数值会分叉。
+     */
+    public static int armorPointsOf(String n) {
+        return switch (n) {
+            case "leather_helmet", "leather_boots", "golden_boots", "chainmail_boots" -> 1;
+            case "leather_leggings" -> 2;
+            case "leather_chestplate", "golden_leggings" -> 3;
+            case "chainmail_helmet", "iron_helmet", "golden_helmet",
+                 "iron_boots", "turtle_helmet" -> 2;
+            case "diamond_helmet", "netherite_helmet",
+                 "diamond_boots", "netherite_boots" -> 3;
+            case "chainmail_leggings" -> 4;
+            case "chainmail_chestplate", "golden_chestplate", "iron_leggings" -> 5;
+            case "iron_chestplate", "diamond_leggings", "netherite_leggings" -> 6;
+            case "diamond_chestplate", "netherite_chestplate" -> 8;
+            default -> 0;
+        };
+    }
+
+    /** 护甲韧性值(原版 ArmorItem.getToughness)。 */
+    public static int armorToughnessOf(String n) {
+        if (n.startsWith("diamond_")) return 2;
+        if (n.startsWith("netherite_")) return 3;
+        if (n.startsWith("turtle_")) return 2;
+        return 0;
+    }
+
+    /** 按物品 id 取护甲值(未知物品返回 0)。 */
+    public static int armorPointsOfId(int itemId) {
+        if (itemId <= 0) return 0;
+        return armorPointsOf(itemIdToName(itemId));
     }
 }

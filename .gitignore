@@ -43,7 +43,7 @@ logs/
 picture/
 ops.json
 banned-players.json
-world/
+/world/
 plugins/
 libs/
 cp_win.txt
@@ -51,3 +51,24 @@ runcp.txt
 javac_args.txt
 tmp-truth/
 scripts/*.class
+### 本地构建/测试产物（2026-12-10 整理）###
+.farmtest-wd/
+.workbuddy-ai/
+.workbuddy/
+launcher/classes/
+dist/
+audit.log
+*.jfr
+tmp_is.txt
+cond_diff.txt
+cond_set.txt
+.idea/
+srcs.txt
+srcs_unix.txt
+proj_cond.log
+truth.log
+van_cond.txt
+vcd.log
+tmp_*.py
+tmp_is/
+tmp_mc/

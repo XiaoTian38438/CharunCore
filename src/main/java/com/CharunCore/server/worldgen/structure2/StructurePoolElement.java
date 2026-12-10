@@ -7,7 +7,7 @@ import java.util.Collections;
 import java.util.List;
 
 public abstract class StructurePoolElement {
-    protected final Projection projection;
+    protected Projection projection;
 
     public static final StructurePoolElement EMPTY_SINGLETON = new StructurePoolElement(Projection.RIGID) {
         @Override
@@ -38,6 +38,11 @@ public abstract class StructurePoolElement {
 
     public Projection getProjection() { return projection; }
 
+    public StructurePoolElement setProjection(Projection projection) {
+        if (projection != null) this.projection = projection;
+        return this;
+    }
+
     public abstract List<JigsawBlockInfo> getShuffledJigsawBlocks(
         StructureTemplateManager manager, int posX, int posY, int posZ,
         Rotation rotation, RandomSource random);
@@ -47,6 +52,12 @@ public abstract class StructurePoolElement {
 
     public abstract void place(WorldGenLevel level, StructureTemplateManager manager,
         int posX, int posY, int posZ, Rotation rotation, Mirror mirror);
+
+    public void placeClipped(WorldGenLevel level, StructureTemplateManager manager,
+            int posX, int posY, int posZ, Rotation rotation, Mirror mirror,
+            int clipMinX, int clipMaxX, int clipMinZ, int clipMaxZ) {
+        place(level, manager, posX, posY, posZ, rotation, mirror);
+    }
 
     public int getGroundLevelDelta() { return 1; }
 }

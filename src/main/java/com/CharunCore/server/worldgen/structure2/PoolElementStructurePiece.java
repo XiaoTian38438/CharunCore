@@ -51,4 +51,14 @@ public class PoolElementStructurePiece {
     public void place(WorldGenLevel level, StructureTemplateManager manager) {
         element.place(level, manager, positionX, positionY, positionZ, rotation, Mirror.NONE);
     }
+
+    /**
+     * 按区块裁剪的放置：只写落在 [clipMinX..clipMaxX] x [clipMinZ..clipMaxZ] 内的方块。
+     * 非单模板元素（过程化/空元素）没有模板可裁剪，回退到整体放置。
+     */
+    public void placeClipped(WorldGenLevel level, StructureTemplateManager manager,
+                             int clipMinX, int clipMaxX, int clipMinZ, int clipMaxZ) {
+        element.placeClipped(level, manager, positionX, positionY, positionZ, rotation, Mirror.NONE,
+            clipMinX, clipMaxX, clipMinZ, clipMaxZ);
+    }
 }

@@ -43,9 +43,63 @@ public final class LightEngine {
                 opacity[stateId] = pair[1];
             }
         }
+        // ★★★【2026-10-28 修复】原版的不透明度是**逐 state** 的
+        //   （`BlockState.getLightBlock()` = `solidRender ? 15 : (propagatesSkylightDown ? 0 : 1)`），
+        //   而 `blocks.json` 的 `filterLight` 只是**默认态**的值 —— 实测该值与原版默认态
+        //   **1166/1166 = 100% 一致**，但套到全部 state 上就有两类偏差（逐 state 实测）：
+        //     · 10191 个 state（34.35%）属「原版 lb≥1、我方按 0」，其中 **10128（99.4%）
+        //       是 `waterlogged=true` 的 state** —— 含水的台阶/墙/楼梯/栅栏：原版因为
+        //       里面有水而 lb=1（水挡光 1 级），我方按方块级 filterLight=0 ⇒
+        //       **含水方块让光完全不衰减**（水屋顶/水楼梯遮不住光）；
+        //     · 203 个 state（0.68%）属「我方挡光、原版透明」：`piston`/`sticky_piston`
+        //       的伸出态（op=15 但原版 lb=0）、珊瑚/海泡菜/潮涌核心（op=1 lb=0）、
+        //       `sculk_vein`/`resin_clump`（63 个 state 各）。
+        //   ⇒ 一律以逐 state 表为准。
+        //   ⇒ 用原版 jar 导出的逐 state 表覆盖（`tmp-truth/harness/BlockLightBlock.java`
+        //     生成 `block/vanilla_light_block.txt`，格式 `L <stateId> <lightBlock> ...`）。
+        //   表缺失时回退到 `filterLight`（旧行为），诊断开关 `-Dcharun.jsonLightTable=true` 可强制回退。
+        int overridden = 0;
+        if (!Boolean.getBoolean("charun.jsonLightTable")) {
+            overridden = loadVanillaLightBlock(opacity);
+        }
         EMISSION = emission;
         OPACITY = opacity;
-        System.out.println("[光照] 亮度表已加载: " + byName.size() + " 方块, stateId 上限 " + maxState);
+        System.out.println("[光照] 亮度表已加载: " + byName.size() + " 方块, stateId 上限 " + maxState
+            + (overridden > 0 ? ", 逐 state 不透明度覆盖 " + overridden + " 项（原版 jar 表）"
+                              : "（⚠ 未找到逐 state 表，回退 filterLight）"));
+    }
+
+    /**
+     * 用原版 jar 导出的**逐 state 不透明度表**覆盖 {@code opacity[]}。
+     *
+     * @return 实际覆盖的 state 数；文件不存在返回 0
+     */
+    private static int loadVanillaLightBlock(int[] opacity) {
+        java.io.File f = new java.io.File("block/vanilla_light_block.txt");
+        if (!f.isFile()) return 0;
+        int n = 0;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(f),
+                    java.nio.charset.StandardCharsets.UTF_8))) {
+            String ln;
+            while ((ln = r.readLine()) != null) {
+                if (!ln.startsWith("L ")) continue;
+                int sp1 = ln.indexOf(' ', 2);
+                if (sp1 < 0) continue;
+                int sp2 = ln.indexOf(' ', sp1 + 1);
+                if (sp2 < 0) continue;
+                int id = Integer.parseInt(ln.substring(2, sp1));
+                int lb = Integer.parseInt(ln.substring(sp1 + 1, sp2));
+                if (id >= 0 && id < opacity.length && lb >= 0 && opacity[id] != lb) {
+                    opacity[id] = lb;
+                    n++;
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[光照] 逐 state 不透明度表加载失败: " + e.getMessage());
+            return 0;
+        }
+        return n;
     }
 
     public static int emission(int stateId) {

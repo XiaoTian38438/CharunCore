@@ -29,6 +29,9 @@ public final class BlockPredicates {
     }
 
     private static final Map<String, Set<String>> BLOCK_TAG_CACHE = new ConcurrentHashMap<>();
+
+    /** 【诊断】`would_survive`（植被家族）**失败**时"下方方块"的直方图（恒开）。 */
+    public static final Map<String, Long> WS_FAIL = new ConcurrentHashMap<>();
     static final String TAG_DIR = "json/minecraft/tags/block/";
 
     private BlockPredicates() {}
@@ -124,13 +127,81 @@ public final class BlockPredicates {
                 };
             }
             case "would_survive": {
-                // 近似：目标格可进入（air/replaceable）且下方为固体顶面
+                // ★★★ 忠实移植（原版 `WouldSurvivePredicate` = `ewl`，1.21.11）：
+                //   `boolean test(WorldGenLevel l, BlockPos p) { return state.canSurvive(l, p.offset(offset)); }`
+                //   调用链：`eoh.a(dwr,is)` → `dzq.canSurvive(state, level, pos)`
+                //   → `VegetationBlock.a(state, level, pos)`（`ejg`）：
+                //        `BlockPos below = pos.below();
+                //         return b(level.getBlockState(below), level, below);`
+                //   → `VegetationBlock.b(soil, level, soilPos)`（字节码确认）：
+                //        `return soil.is(bdp.ae /* #dirt */) || soil.is(dzs.cZ /* farmland */);`
+                //   ⇒ **判据是「下方方块 ∈ #dirt ∪ {farmland}」**，与「目标格是否可进入」**无关**！
+                //   ★ 旧的"近似"实现（可进入 + 下方固体顶面）过宽：石头上/沙子上/雪上也能通过，
+                //     这正是树被接受过多（≈59% vs 真值 ≈50%）的直接原因之一。
+                //   offset 默认 Vec3i.ZERO，故就是**当前位置的下方**。
                 JsonObject st = o.has("state") ? o.getAsJsonObject("state") : null;
                 int stateId = st != null ? StateProviders.stateFromJson(st) : 0;
-                boolean plantLike = plantLike(name(stateId));
-                return (l, x, y, z) -> canEnter(l.getBlock(x, y, z))
-                    && hasSolidTop(l, x, y - 1, z)
-                    && (!plantLike || stateId != 0);
+                String stateName = name(stateId);
+                // `would_survive` 只对实现了 `canSurvive` 的方块有意义；数据里唯一用途是
+                // `spruce_sapling`（及其它树苗）⇒ 走 `VegetationBlock` 语义。
+                // ★★★【2026-10-24 忠实移植】`sugar_cane` 有自己的 `canSurvive`，
+                //   **不是** `VegetationBlock` 的 `#dirt ∪ {farmland}` 土壤规则。
+                //   原版 `SugarCaneBlock`（混淆 `eif`，CFR 反编译逐行确认）：
+                //   ```java
+                //   protected boolean canSurvive(BlockState st, LevelReader lv, BlockPos p) {
+                //       BlockState below = lv.getBlockState(p.below());
+                //       if (below.is(this)) return true;                       // 叠在甘蔗上
+                //       if (below.is(BlockTags.DIRT) || below.is(BlockTags.SAND)) {
+                //           BlockPos bp = p.below();
+                //           for (Direction d : Direction.Plane.HORIZONTAL) {    // 4 个水平方向
+                //               BlockState nb = lv.getBlockState(bp.relative(d));
+                //               if (lv.getFluidState(bp.relative(d)).is(Fluids.WATER)
+                //                   || nb.is(Blocks.FROSTED_ICE)) return true;    // 邻格是水/霜冰
+                //           }
+                //       }
+                //       return false;
+                //   }
+                //   ```
+                //   映射核实：`bdp.ae` = #dirt、`bdp.F` = #sand、`dzs.lE` = frosted_ice。
+                //   ⇒ 甘蔗必须长在 **#dirt/#sand（或另一株甘蔗）** 上，且**正下方那一层的
+                //   水平邻格**要有水或霜冰。旧实现套用树苗的 `#dirt` 规则且不查水，
+                //   虽然能挡住"下方是空气"这一种，但对沙地/霜冰判错。
+                if (stateName != null && stateName.equals("sugar_cane")) {
+                    Set<String> dirt = blockTag("dirt");
+                    Set<String> sand = blockTag("sand");
+                    return (l, x, y, z) -> {
+                        String below = name(l.getBlock(x, y - 1, z));
+                        if (below == null) return false;
+                        if (below.equals("sugar_cane")) return true;
+                        if (!dirt.contains(below) && !sand.contains(below)) return false;
+                        // 4 个水平方向，检查 **pos.below() 那一层** 的邻格
+                        int[][] dirs = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+                        for (int[] d : dirs) {
+                            String nb = name(l.getBlock(x + d[0], y - 1, z + d[2]));
+                            if (nb == null) continue;
+                            if (nb.equals("water") || nb.equals("flowing_water")
+                                || nb.equals("bubble_column") || nb.equals("frosted_ice")) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+                }
+                boolean vegetation = stateName != null
+                    && (stateName.endsWith("_sapling") || stateName.endsWith("_propagule")
+                        || stateName.endsWith("_fungus") || plantLike(stateName));
+                if (vegetation) {
+                    // 土壤判据：#dirt ∪ {farmland}（`ejg.b`）。下方为 `#dirt` 时**不看** pos 本身。
+                    Set<String> dirt = blockTag("dirt");
+                    return (l, x, y, z) -> {
+                        String n = name(l.getBlock(x, y - 1, z));
+                        boolean ok = n != null && (dirt.contains(n) || n.equals("farmland"));
+                        if (!ok) WS_FAIL.merge("below=" + (n == null ? "<null>" : n), 1L, Long::sum);
+                        return ok;
+                    };
+                }
+                // 其余方块（无自定义 canSurvive）：原版 `BlockBehaviour` 默认返回 true。
+                return (l, x, y, z) -> true;
             }
             case "replaceable":
             case "replaceable_matching": {
@@ -215,6 +286,86 @@ public final class BlockPredicates {
     /** 近似 canSurvive 的支撑判定：下方为固体完整方块。 */
     public static boolean hasSolidTop(WorldGenLevel l, int x, int y, int z) {
         return BlockStateHelper.isSolidOpaque(l.getBlock(x, y, z));
+    }
+
+    /**
+     * ★★★【#134】原版 `VegetationBlock.mayPlaceOn` 的**忠实移植**：下方 ∈ `#dirt ∪ {farmland}`。
+     *
+     * <p>字节码取证（1.21.11）：`ejg.b(eoh soil, dvt, is)` =
+     * <pre>return soil.a(bdp.ae [BlockTags.DIRT]) || soil.a(dzs.cZ [Blocks.FARMLAND]);</pre>
+     * `BushBlock`(`eaa`) / `DoublePlantBlock`(`ecb`) / `FlowerBlock`(`ecy`) 都继承这条规则，
+     * `SimpleBlockFeature` 落块前调用的正是 `state.canSurvive(level,pos)` ⇒ 就是这条。
+     *
+     * <p>★ 旧的 {@link #hasSolidTop}（任意固体顶面）**过宽**：石头上、沙子上、雪块上都能通过。
+     * 实测 `beach` 群系真值 **0** 株 `short_grass`，我方 **26** 株（全落在沙上）。
+     */
+    public static boolean hasDirtSoil(WorldGenLevel l, int x, int y, int z) {
+        String bn = name(l.getBlock(x, y - 1, z));
+        if (bn == null) return false;
+        return bn.equals("farmland") || blockTag("dirt").contains(bn);
+    }
+
+    /**
+     * ★★★【#134】哪些方块的原版 `canSurvive` 是 `#dirt ∪ {farmland}`。
+     *
+     * <p>**只登记 VegetationBlock 家族**（字节码确认继承链 `eaa`/`ecb`/`ecy`/`ego` → `ejg`）：
+     * 草/蕨/双高植物/花/树苗/灌木。**不含**蘑菇（`MushroomBlock` 覆写为 `#mushroom_grow_block`）、
+     * 仙人掌（`#sand`）、枯木（`#dead_bush_may_place_on`）、甘蔗（自带规则）、
+     * 下界根须/菌索（`#nylium` 系）、睡莲/孢子花/地衣/藤蔓（附着类）。
+     */
+    public static boolean needsDirtSoil(String n) {
+        if (n == null) return false;
+        return switch (n) {
+            case "short_grass", "tall_grass", "fern", "large_fern",
+                 "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet",
+                 "red_tulip", "orange_tulip", "white_tulip", "pink_tulip",
+                 "oxeye_daisy", "cornflower", "lily_of_the_valley", "torchflower",
+                 "wither_rose", "open_eyeblossom", "closed_eyeblossom",
+                 "bush", "firefly_bush", "wildflowers", "pink_petals", "leaf_litter",
+                 "sweet_berry_bush",
+                 "oak_sapling", "spruce_sapling", "birch_sapling", "jungle_sapling",
+                 "acacia_sapling", "cherry_sapling", "dark_oak_sapling", "pale_oak_sapling" -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * 方块是否需要"下方为固体"才能存在 —— 原版 {@code BlockState.canSurvive(level,pos)} 的近似。
+     *
+     * <p>★ 2026-10-24：`simple_block` 原来用的是 {@link #plantLike}，而它<b>不含蘑菇/花/作物</b>
+     * （那些方块不是 replaceable，也匹配不到任何后缀规则）⇒ 特征把蘑菇、花直接放进半空。
+     * 实测下界 `red_mushroom_nether`（rarity 1/2 + tries=96）每区块产出 51~65 个红蘑菇，
+     * 真值 4 个区块一共只有 7 个；`patch_fire` 也超量 10 倍。
+     *
+     * <p>这里改为**显式列举**（枚举了全部 `simple_block` 实际放置的 23 种方块 + 常见作物），
+     * 并显式排除"附着/悬挂"类（睡莲浮在水面、孢子花挂天花板、藤蔓/发光地衣贴面）。
+     */
+    public static boolean needsSupportBelow(String n) {
+        if (n == null) return false;
+        // 悬挂/附着/浮水类: 不要求下方固体
+        if (n.equals("lily_pad") || n.equals("spore_blossom")
+            || n.equals("glow_lichen") || n.contains("vine")
+            || n.contains("hanging") || n.equals("sea_pickle")
+            || n.contains("coral_fan")) {
+            return false;
+        }
+        if (plantLike(n)) return true;
+        return switch (n) {
+            case "blue_orchid", "brown_mushroom", "red_mushroom", "bush", "closed_eyeblossom",
+                 "open_eyeblossom", "crimson_roots", "warped_roots", "nether_sprouts",
+                 "dead_bush", "firefly_bush", "large_fern", "lilac", "lily_of_the_valley",
+                 "peony", "rose_bush", "sunflower", "short_grass", "tall_grass", "fern",
+                 "sweet_berry_bush", "melon", "pumpkin", "cactus",
+                 "wheat", "carrots", "potatoes", "beetroots", "torchflower_crop",
+                 "pitcher_crop", "pumpkin_stem", "melon_stem",
+                 "dandelion", "poppy", "azure_bluet", "allium", "oxeye_daisy",
+                 "cornflower", "wither_rose", "torchflower",
+                 "red_tulip", "orange_tulip", "white_tulip", "pink_tulip",
+                 "fire", "soul_fire" -> true;
+            default -> n.endsWith("_flower") || n.endsWith("_mushroom")
+                || n.endsWith("_roots") || n.endsWith("_sprouts")
+                || n.endsWith("_sapling") || n.endsWith("_fungus");
+        };
     }
 
     public static boolean plantLike(String n) {

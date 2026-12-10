@@ -62,6 +62,29 @@ public class SmeltingSystem {
         smeltingRecipes.put("potato", new SmeltResult("baked_potato", 0.35f));
         smeltingRecipes.put("chorus_fruit", new SmeltResult("popped_chorus_fruit", 0.1f));
 
+        // 原木烧炭: 早期最稳的火把燃料(曾完全缺失 -> 只能靠挖到煤矿石才能做火把)
+        for (String log : new String[]{"oak","spruce","birch","jungle","acacia","dark_oak",
+                "mangrove","cherry","pale_oak"}) {
+            smeltingRecipes.put(log + "_log", new SmeltResult("charcoal", 0.15f));
+            smeltingRecipes.put(log + "_wood", new SmeltResult("charcoal", 0.15f));
+            smeltingRecipes.put("stripped_" + log + "_log", new SmeltResult("charcoal", 0.15f));
+            smeltingRecipes.put("stripped_" + log + "_wood", new SmeltResult("charcoal", 0.15f));
+        }
+        // 平滑/裂纹系列与烧结陶瓦(原版同类熔炼产物)
+        smeltingRecipes.put("sandstone", new SmeltResult("smooth_sandstone", 0.1f));
+        smeltingRecipes.put("red_sandstone", new SmeltResult("smooth_red_sandstone", 0.1f));
+        smeltingRecipes.put("quartz_block", new SmeltResult("smooth_quartz", 0.1f));
+        smeltingRecipes.put("stone_bricks", new SmeltResult("cracked_stone_bricks", 0.1f));
+        smeltingRecipes.put("deepslate_bricks", new SmeltResult("cracked_deepslate_bricks", 0.1f));
+        smeltingRecipes.put("deepslate_tiles", new SmeltResult("cracked_deepslate_tiles", 0.1f));
+        smeltingRecipes.put("mud_bricks", new SmeltResult("cracked_mud_bricks", 0.1f));
+        smeltingRecipes.put("mud", new SmeltResult("packed_mud", 0.0f));
+        smeltingRecipes.put("wheat", new SmeltResult("bread", 0.35f));
+        for (String c : new String[]{"white","orange","magenta","light_blue","yellow","lime",
+                "pink","gray","light_gray","cyan","purple","blue","brown","green","red","black"}) {
+            smeltingRecipes.put(c + "_terracotta", new SmeltResult(c + "_glazed_terracotta", 0.1f));
+        }
+
         for (Map.Entry<String, SmeltResult> entry : smeltingRecipes.entrySet()) {
             String input = entry.getKey();
             if (isOre(input) || isRawMetal(input) || input.equals("ancient_debris")) {
@@ -208,7 +231,37 @@ public class SmeltingSystem {
             case "fishing_rod" -> 300;
             case "wooden_sword", "wooden_pickaxe", "wooden_axe", "wooden_shovel", "wooden_hoe" -> 200;
             case "wooden_helmet", "wooden_chestplate", "wooden_leggings", "wooden_boots" -> 200;
-            default -> 0;
+            default -> woodFuelTime(itemName);
         };
+    }
+
+    private static final String[] WOOD_TYPES = {"oak", "spruce", "birch", "jungle", "acacia",
+        "dark_oak", "mangrove", "cherry", "pale_oak", "bamboo", "crimson", "warped"};
+
+    /**
+     * 木质燃料规则表。原版烧炼时间按"材料类别"系统性给出, 逐个枚举会漏掉
+     * 新木种(cherry/mangrove/pale_oak/bamboo/crimson/warped)的台阶/楼梯/栅栏门等。
+     * 未匹配到返回 0(不是燃料)。
+     */
+    public static int woodFuelTime(String itemName) {
+        if (itemName == null) return 0;
+        for (String wood : WOOD_TYPES) {
+            if (!itemName.startsWith(wood + "_") && !itemName.contains("_" + wood)) continue;
+            if (itemName.endsWith("_planks")) return 300;
+            if (itemName.endsWith("_slab")) return 150;
+            if (itemName.endsWith("_stairs")) return 300;
+            if (itemName.endsWith("_fence") || itemName.endsWith("_fence_gate")) return 300;
+            if (itemName.endsWith("_door")) return 200;
+            if (itemName.endsWith("_trapdoor")) return 300;
+            if (itemName.endsWith("_pressure_plate")) return 300;
+            if (itemName.endsWith("_button")) return 100;
+            if (itemName.endsWith("_sign") || itemName.endsWith("_hanging_sign")) return 300;
+            if (itemName.endsWith("_boat") || itemName.endsWith("_chest_boat")) return 300;
+            if (itemName.endsWith("_log") || itemName.endsWith("_wood")
+                    || itemName.endsWith("_stem") || itemName.endsWith("_hyphae")
+                    || itemName.equals("bamboo_block")) return 300;
+            if (itemName.endsWith("_sapling")) return 100;
+        }
+        return 0;
     }
 }

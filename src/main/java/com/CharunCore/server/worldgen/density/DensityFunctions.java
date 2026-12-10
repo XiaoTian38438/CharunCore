@@ -27,24 +27,24 @@ public final class DensityFunctions {
     }
 
     public static DensityFunction noise(NormalNoise.NoiseParameters params) {
-        return new Noise(new DensityFunction.NoiseHolder("", params), 1.0, 0.0);
+        return new Noise(new DensityFunction.NoiseHolder("", params), 1.0, 1.0);
     }
 
     public static DensityFunction noise(String key, NormalNoise.NoiseParameters params) {
-        return new Noise(new DensityFunction.NoiseHolder(key, params), 1.0, 0.0);
+        return new Noise(new DensityFunction.NoiseHolder(key, params), 1.0, 1.0);
     }
 
-    /** 2-arg 原版签名：xzScale 和 yScale 都是 scaleFactor */
-    public static DensityFunction noise(String key, NormalNoise.NoiseParameters params, double xzFactor) {
-        return new Noise(new DensityFunction.NoiseHolder(key, params), xzFactor, 0.0);
+    /** 原版 1 个 scale 的重载：xz 固定 1.0，参数是 y_scale（cave_layer=8.0 / cave_cheese=0.667）。 */
+    public static DensityFunction noise(String key, NormalNoise.NoiseParameters params, double yFactor) {
+        return new Noise(new DensityFunction.NoiseHolder(key, params), 1.0, yFactor);
     }
 
     public static DensityFunction noise(String key, NormalNoise.NoiseParameters params, double xzFactor, double yFactor) {
         return new Noise(new DensityFunction.NoiseHolder(key, params), xzFactor, yFactor);
     }
 
-    public static DensityFunction noise(NormalNoise.NoiseParameters params, double xzFactor) {
-        return new Noise(new DensityFunction.NoiseHolder("", params), xzFactor, 0.0);
+    public static DensityFunction noise(NormalNoise.NoiseParameters params, double yFactor) {
+        return new Noise(new DensityFunction.NoiseHolder("", params), 1.0, yFactor);
     }
 
     public static DensityFunction noise(NormalNoise.NoiseParameters params, double xzFactor, double yFactor) {

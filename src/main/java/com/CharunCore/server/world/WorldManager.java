@@ -24,10 +24,56 @@ public class WorldManager {
      * 直接丢弃并从当前生成器重新生成, 而不是把损坏地形发给客户端。
      * 每次地形/特征逻辑有重大修改时 +1, 旧世界会自动渐进式自愈, 无需手动删 world/。
      */
-    public static final int CHUNK_GEN_VERSION = 2;
+    public static final int CHUNK_GEN_VERSION = 3;
     private static final int MAX_CACHED_CHUNKS = 4096;
     private static final Map<Long, Chunk> chunkCache = new ConcurrentHashMap<>();
     private static final Map<DimensionType, Map<Long, Chunk>> dimChunks = new ConcurrentHashMap<>();
+
+    /**
+     * /forceload 常驻区块集合(按维度分组的 chunk key)。
+     * 生电农场的基础前提: 玩家离开后区块仍留在内存里、仍参与随机刻,
+     * 否则作物农场/熔炉线/刷怪塔在玩家走开时就整体停摆。
+     */
+    private static final Map<DimensionType, java.util.Set<Long>> forceLoaded = new ConcurrentHashMap<>();
+
+    /** 登记并立即把区块载入内存(强制加载的意义在于"就在那里")。 */
+    public static void addForceLoad(DimensionType dim, int cx, int cz) {
+        long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
+        forceLoaded.computeIfAbsent(dim, d -> ConcurrentHashMap.newKeySet()).add(key);
+        getChunk(dim, cx, cz);
+    }
+
+    public static boolean removeForceLoad(DimensionType dim, int cx, int cz) {
+        long key = ((long) cx << 32) | (cz & 0xFFFFFFFFL);
+        java.util.Set<Long> set = forceLoaded.get(dim);
+        return set != null && set.remove(key);
+    }
+
+    public static void clearForceLoads(DimensionType dim) {
+        java.util.Set<Long> set = forceLoaded.get(dim);
+        if (set != null) set.clear();
+    }
+
+    public static boolean isForceLoaded(DimensionType dim, long chunkKey) {
+        java.util.Set<Long> set = forceLoaded.get(dim);
+        return set != null && set.contains(chunkKey);
+    }
+
+    /** 某维度当前常驻的 chunk key 快照(供 /forceload list 与随机刻遍历)。 */
+    public static java.util.List<long[]> forceLoadedList(DimensionType dim) {
+        java.util.List<long[]> out = new java.util.ArrayList<>();
+        java.util.Set<Long> set = forceLoaded.get(dim);
+        if (set == null) return out;
+        for (Long key : new java.util.ArrayList<>(set)) {
+            out.add(new long[]{(int) (key >> 32), (int) (long) (key & 0xFFFFFFFFL)});
+        }
+        return out;
+    }
+
+    public static int forceLoadedCount(DimensionType dim) {
+        java.util.Set<Long> set = forceLoaded.get(dim);
+        return set == null ? 0 : set.size();
+    }
     private static long WORLD_SEED = 1234567L;
     private static DensityRouterChunkGenerator overworldGenerator;
     private static DensityRouterChunkGenerator netherGenerator;
@@ -75,6 +121,39 @@ public class WorldManager {
     public static void setSpawnPoint(int x, int y, int z) {
         spawnPoint[0] = x + 0.5; spawnPoint[1] = y; spawnPoint[2] = z + 0.5;
         spawnResolved = true;
+        saveSpawnToFile();
+    }
+
+    /**
+     * /setworldspawn 的持久化。原版写进 level.dat 的 WorldBlock.SpawnX/Y/Z;
+     * 这里用 sidecar 文件, 避免为了三个整数重写整个 level.dat(用户存档的核心文件)。
+     */
+    private static final java.nio.file.Path SPAWN_FILE = java.nio.file.Path.of("world/spawn.json");
+
+    private static void saveSpawnToFile() {
+        try {
+            java.nio.file.Files.writeString(SPAWN_FILE, com.google.gson.JsonParser.parseString(
+                new com.google.gson.Gson().toJson(new int[]{
+                    (int) Math.floor(spawnPoint[0]), (int) Math.floor(spawnPoint[1]),
+                    (int) Math.floor(spawnPoint[2])})).toString());
+        } catch (Exception e) {
+            System.err.println("[世界] 写入 spawn.json 失败: " + e.getMessage());
+        }
+    }
+
+    private static boolean loadSpawnFromFile() {
+        try {
+            if (!java.nio.file.Files.exists(SPAWN_FILE)) return false;
+            int[] v = new com.google.gson.Gson().fromJson(
+                java.nio.file.Files.readString(SPAWN_FILE), int[].class);
+            if (v == null || v.length < 3) return false;
+            spawnPoint[0] = v[0] + 0.5; spawnPoint[1] = v[1]; spawnPoint[2] = v[2] + 0.5;
+            spawnResolved = true;
+            System.out.println("[世界] 已恢复 /setworldspawn 的出生点: (" + v[0] + ", " + v[1] + ", " + v[2] + ")");
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static volatile boolean spawnResolved = false;
@@ -95,6 +174,7 @@ public class WorldManager {
      */
     public static synchronized double[] resolveWorldSpawn() {
         if (spawnResolved) return spawnPoint;
+        if (loadSpawnFromFile()) return spawnPoint;   // /setworldspawn 过的服务器重启后保持
         long t0 = System.currentTimeMillis();
         int[] found = null;
         outer:
@@ -271,8 +351,10 @@ public class WorldManager {
                                     chunk.setBlock(rx, (sectionY << 4) + ry, rz, defaultState);
                     } else {
                         int[] paletteStates = new int[palette.size()];
+                        boolean sectionHasBed = false;
                         for (int i = 0; i < palette.size(); i++) {
                             String name = palette.get(i).getString("Name").replace("minecraft:", "");
+                            if (name.endsWith("_bed")) sectionHasBed = true;
                             if (palette.get(i).containsKey("Properties")) {
                                 java.util.Map<String, String> props = new java.util.HashMap<>();
                                 NbtMap propsNbt = palette.get(i).getCompound("Properties");
@@ -299,7 +381,19 @@ public class WorldManager {
                                 if (idx >= 0 && idx < paletteStates.length) {
                                     // i = ry * 256 + rz * 16 + rx
                                     int rx = i & 15, ry = (i >> 8) & 15, rz = (i >> 4) & 15;
-                                    chunk.setBlock(rx, (sectionY << 4) + ry, rz, paletteStates[idx]);
+                                    int st = paletteStates[idx];
+                                    int wy = (sectionY << 4) + ry;
+                                    chunk.setBlock(rx, wy, rz, st);
+                                    if (!LEGACY_BED_BE && sectionHasBed && isBedLike(BlockStateHelper.getName(st))) {
+                                        if (chunk.getBlockEntity(rx, wy, rz) == null) {
+                                            chunk.putBlockEntityRaw(rx, wy, rz, NbtMap.builder()
+                                                .putString("id", "minecraft:bed")
+                                                .putInt("x", x * 16 + rx)
+                                                .putInt("y", wy)
+                                                .putInt("z", z * 16 + rz)
+                                                .build());
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -337,6 +431,22 @@ public class WorldManager {
                         }
                     }
                 }
+            }
+        }
+
+        if (nbt.containsKey("charun_structures")) {
+            for (org.cloudburstmc.nbt.NbtMap sn : nbt.getList("charun_structures", NbtType.COMPOUND)) {
+                String sid = sn.getString("id", "");
+                int[] bb = sn.getIntArray("bb");
+                if (sid.isEmpty() || bb == null || bb.length < 6) continue;
+                int[] pFlat = sn.getIntArray("pieces");
+                java.util.List<int[]> pBoxes = new java.util.ArrayList<>();
+                if (pFlat != null && pFlat.length >= 6) {
+                    for (int i = 0; i + 5 < pFlat.length; i += 6) {
+                        pBoxes.add(new int[]{pFlat[i], pFlat[i + 1], pFlat[i + 2], pFlat[i + 3], pFlat[i + 4], pFlat[i + 5]});
+                    }
+                }
+                chunk.addStructureSpan(new Chunk.StructureSpan(sid, bb[0], bb[1], bb[2], bb[3], bb[4], bb[5], pBoxes));
             }
         }
 
@@ -424,6 +534,7 @@ public class WorldManager {
                 Chunk loaded = convertNbtToChunk(x, z, mcaNbt, dim);
                 if (loaded != null) { loaded.dim = dim; store.put(key, loaded); 
                     RedstoneEngine.onChunkLoaded(dim, x, z); // #34 加载后重评估红石
+                    ContainerStore.onChunkLoaded(dim, x, z); // #8 区块加载即登记酿造台
                     return; 
                 }
             }
@@ -473,44 +584,63 @@ public class WorldManager {
         }
         RedstoneEngine.onBlockChanged(dim, x, y, z);
         LightEngine.onBlockChanged(dim, x, y, z, oldState, stateId);
+        // 【生电 F1】同维度版: 容器方块增删同步 ContainerStore 登记表
+        onContainerBlockChanged(dim, x, y, z, oldName2,
+                BlockStateHelper.getName(stateId), stateId);
+        // 【#184】无维度重的旧入口也要更连接（它被大量老代码直接调用）。
+        BlockConnect.afterChange(dim, x, y, z, oldState, stateId);
     }
+
+    private static volatile boolean autosave = true;
+
+    public static boolean isAutosave() { return autosave; }
+
+    /** /save-on|off: 只关周期自动保存, 不关卸载保存(后者关了会直接丢区块数据)。 */
+    public static void setAutosave(boolean on) { autosave = on; }
 
     static {
         ioExecutor.scheduleAtFixedRate(() -> {
-            // ---- 保存脏区块到磁盘 ----
-            if (!dirtyChunks.isEmpty()) {
-                java.util.Set<Long> toSave = new java.util.HashSet<>(dirtyChunks);
-                dirtyChunks.clear();
-                for (Long key : toSave) {
-                    Chunk chunk = chunkCache.get(key);
-                    if (chunk != null) {
-                        try { saveChunkToDisk(chunk); } catch (Exception e) {
-                            System.err.println("[Anvil] 保存失败: " + e.getMessage());
-                        }
-                    }
-                }
-            }
-            if (!dirtyDimChunks.isEmpty()) {
-                for (var dimEntry : dirtyDimChunks.entrySet()) {
-                    DimensionType d = dimEntry.getKey();
-                    java.util.Set<Long> set = dimEntry.getValue();
-                    java.util.Set<Long> toSave = new java.util.HashSet<>(set);
-                    set.clear();
-                    Map<Long, Chunk> store = storeFor(d);
-                    for (Long key : toSave) {
-                        Chunk chunk = store.get(key);
-                        if (chunk != null) {
-                            try { saveChunkToDisk(chunk, d); } catch (Exception e) {
-                                System.err.println("[Anvil] 维度保存失败: " + e.getMessage());
-                            }
-                        }
-                    }
-                }
-            }
+            // ---- 保存脏区块到磁盘 (/save-off 时暂停, 但卸载路径仍会保存, 否则会丢数据) ----
+            if (autosave) flushDirtyChunks();
 
             // ---- 卸载远离所有玩家的区块（防止 OOM）----
             unloadDistantChunks();
         }, 30, 30, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    /** /save-all: 立即把所有脏区块落盘, 返回写盘的区块数。 */
+    public static int flushDirtyChunks() {
+        int n = 0;
+        if (!dirtyChunks.isEmpty()) {
+            java.util.Set<Long> toSave = new java.util.HashSet<>(dirtyChunks);
+            dirtyChunks.clear();
+            for (Long key : toSave) {
+                Chunk chunk = chunkCache.get(key);
+                if (chunk != null) {
+                    try { saveChunkToDisk(chunk); n++; } catch (Exception e) {
+                        System.err.println("[Anvil] 保存失败: " + e.getMessage());
+                    }
+                }
+            }
+        }
+        if (!dirtyDimChunks.isEmpty()) {
+            for (var dimEntry : dirtyDimChunks.entrySet()) {
+                DimensionType d = dimEntry.getKey();
+                java.util.Set<Long> set = dimEntry.getValue();
+                java.util.Set<Long> toSave = new java.util.HashSet<>(set);
+                set.clear();
+                Map<Long, Chunk> store = storeFor(d);
+                for (Long key : toSave) {
+                    Chunk chunk = store.get(key);
+                    if (chunk != null) {
+                        try { saveChunkToDisk(chunk, d); n++; } catch (Exception e) {
+                            System.err.println("[Anvil] 维度保存失败: " + e.getMessage());
+                        }
+                    }
+                }
+            }
+        }
+        return n;
     }
 
     /**
@@ -523,8 +653,8 @@ public class WorldManager {
         java.util.Map<DimensionType, java.util.Set<long[]>> playerCenters = new java.util.HashMap<>();
         for (var handler : NetworkHandler.players.values()) {
             if (handler.ctx == null || !handler.ctx.channel().isActive()) continue;
-            int pcx = ((int) handler.x) >> 4;
-            int pcz = ((int) handler.z) >> 4;
+            int pcx = ((int) Math.floor(handler.x)) >> 4;
+            int pcz = ((int) Math.floor(handler.z)) >> 4;
             playerCenters.computeIfAbsent(handler.currentDim, d -> new java.util.HashSet<>())
                        .add(new long[]{pcx, pcz});
         }
@@ -547,6 +677,8 @@ public class WorldManager {
 
             java.util.List<Long> toUnload = new java.util.ArrayList<>();
             for (Long key : store.keySet()) {
+                // /forceload 常驻区块永不卸载
+                if (isForceLoaded(dim, key)) continue;
                 int cx = (int)(key >> 32);
                 int cz = (int)(long)(key & 0xFFFFFFFFL);
 
@@ -569,17 +701,19 @@ public class WorldManager {
 
             if (toUnload.isEmpty()) continue;
 
-            // 先保存即将卸载的脏区块
+            // 卸载前落盘: 脏区块 + 含实体的区块。
+            // 实体在区块间来回移动并不会把区块标脏, 只存脏区块会把生物/掉落物/展示框
+            // 停在旧快照上(或整块丢失), 所以这里必须按"是否有持久实体"补一次保存。
             java.util.Set<Long> dirtyInDim = dirtyDimChunks.get(dim);
-            if (dirtyInDim != null) {
-                for (Long key : toUnload) {
-                    if (dirtyInDim.remove(key)) {
-                        Chunk c = store.get(key);
-                        if (c != null) {
-                            try { saveChunkToDisk(c, dim); } catch (Exception ignored) {}
-                        }
-                    }
-                }
+            for (Long key : toUnload) {
+                boolean dirty = dirtyInDim != null && dirtyInDim.remove(key);
+                Chunk c = store.get(key);
+                if (c == null) continue;
+                boolean hasEntities = com.CharunCore.server.world.entity.EntityManager
+                    .hasPersistentEntitiesInChunk(dim, (int) (long) (key >> 32),
+                        (int) (long) (key & 0xFFFFFFFFL));
+                if (!dirty && !hasEntities) continue;
+                try { saveChunkToDisk(c, dim); } catch (Exception ignored) {}
             }
 
             // 从主存储中移除
@@ -617,6 +751,19 @@ public class WorldManager {
     }
 
     /**
+     * 【测试/诊断】清空全部区块缓存（含各维度分表）。
+     *
+     * <p>用途：无头农场测试在**用例之间**回收内存 —— 每个用例都会把测试场地周围的
+     * 区块生成并驻留，多个用例叠加后内存持续增长，最终把 JVM 撑爆
+     * （表现为整批测试在末影人塔段被 SIGTERM）。清空后各用例会按需重新生成。
+     * 保留 {@code forceLoaded}（那是 /forceload 的游戏语义，不属于测试缓存）。
+     */
+    public static void purgeAllChunks() {
+        chunkCache.clear();
+        dimChunks.clear();
+    }
+
+    /**
      * 【BUG7 彻底修复】线程局部标记：世界 tick 线程(WorldTickScheduler)在每 tick 内做任何区块读写
      * 时都不允许触发"同步生成"。一旦标记，getChunk/getBlockState/setBlock 一律退化为缓存只读
      * (未加载区块返回 null/air / 跳过写入)，从而让世界 tick 无论何时都不会因生成新区块而卡死，
@@ -627,6 +774,15 @@ public class WorldManager {
     public static void markTickThread() { TICK_THREAD.set(Boolean.TRUE); }
     public static void unmarkTickThread() { TICK_THREAD.set(Boolean.FALSE); }
     private static boolean isTickThread() { return TICK_THREAD.get() == Boolean.TRUE; }
+
+    /**
+     * 是否正处于"世界 tick 线程"上下文（即区块读写被限制为缓存只读）。
+     *
+     * <p>供需要在 tick 线程内**临时**放开限制做一次同步加载的调用方使用
+     * （例如 #38 的传送落点探测：必须先确保目标区块已加载，否则读到的全是 air）。
+     * 调用方用完必须恢复标记，否则会破坏 BUG7 的"tick 内绝不生成区块"约束。
+     */
+    public static boolean isOnTickThread() { return isTickThread(); }
 
     public static Chunk getChunk(DimensionType dim, int x, int z) {
         if (isTickThread()) return getChunkCached(dim, x, z); // 世界 tick 内绝不生成新区块
@@ -657,12 +813,17 @@ public class WorldManager {
                     loaded.dim = dim;
                     store.put(key, loaded);
                     SpawnerSystem.registerChunk(dim, loaded, x, z);
+                    // 区块双检锁内恢复实体 —— 只可能执行一次, 不会重复生成生物
+                    com.CharunCore.server.world.entity.EntityManager
+                        .restoreEntitiesFromNbt(dim, mcaNbt);
                     // Bug57: 磁盘区块的 feature 已随落盘持久化, 标记完成 —— 否则
                     // getChunk 快速路径会重跑 generate() 重放 feature
                     // (末地水晶一柱双颗/树与花重复)。
                     getGenerator(dim).markFeaturesDone(key);
                     // #34: 区块加载后重评估红石(灯/线/开关), 修复持久化状态与信号源不一致
                     RedstoneEngine.onChunkLoaded(dim, x, z);
+                    ContainerStore.onChunkLoaded(dim, x, z); // #8 区块加载即登记酿造台
+                    ContainerStore.onChunkLoaded(dim, x, z); // #8 区块加载即登记酿造台
                     com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
                             new com.CharunCore.server.plugin.event.events.ChunkLoadEvent(x, z, dim.key));
                     return loaded;
@@ -721,8 +882,9 @@ public class WorldManager {
         // 区块可由 ioExecutor 异步预加载, 写入本就该落到已加载的区块上。
         if (isTickThread() && getChunkCached(dim, chunkX, chunkZ) == null) return;
         Chunk chunk = getChunk(dim, chunkX, chunkZ);
-        int oldState = chunk.getBlock(x & 15, y, z & 15);
-        chunk.setBlock(x & 15, y, z & 15, stateId);
+        final Chunk targetChunk = chunk;
+        int oldState = targetChunk.getBlock(x & 15, y, z & 15);
+        targetChunk.setBlock(x & 15, y, z & 15, stateId);
         long key = ((long) chunkX << 32) | (chunkZ & 0xFFFFFFFFL);
         dirtyDimChunks.computeIfAbsent(dim, d -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(key);
         if ("spawner".equals(BlockStateHelper.getName(stateId))) {
@@ -730,6 +892,19 @@ public class WorldManager {
         }
         // 水/岩浆接触火 -> 熄灭相邻火方块(原版行为, 水桶泼火/水流灭火)。
         String placedName = BlockStateHelper.getName(stateId);
+        String oldName = BlockStateHelper.getName(oldState);
+        if (stateId == 0 && oldState != 0) {
+            targetChunk.removeBlockEntity(x & 15, y, z & 15);
+        } else if (!LEGACY_BED_BE && isBedLike(placedName)) {
+            if (targetChunk.getBlockEntity(x & 15, y, z & 15) == null) {
+                targetChunk.putBlockEntityRaw(x & 15, y, z & 15, NbtMap.builder()
+                    .putString("id", "minecraft:bed")
+                    .putInt("x", x).putInt("y", y).putInt("z", z)
+                    .build());
+            }
+        } else if (isBedLike(oldName) && !isBedLike(placedName)) {
+            targetChunk.removeBlockEntity(x & 15, y, z & 15);
+        }
         if ("water".equals(placedName) || "lava".equals(placedName)) {
             int[][] nbs = {{x+1,y,z},{x-1,y,z},{x,y+1,z},{x,y-1,z},{x,y,z+1},{x,y,z-1}};
             for (int[] nb : nbs) {
@@ -743,18 +918,100 @@ public class WorldManager {
                 }
             }
         }
+        // 【生电 F7】新放下的流体自身必须调度一次流体刻, 否则它永远不会开始流动。
+        // 原实现只对"邻居"调度(neighborChanged) —— 于是 /setblock、活塞推水、结构模板
+        // 放下的水源都是"死水", 只有玩家用水桶那条路径会调 spreadSource。
+        if ("water".equals(placedName) || "lava".equals(placedName)) {
+            FluidEngine.scheduleFluidTick(dim, x, y, z, stateId);
+        }
         // B1: 方块变化后, 让相邻水/岩浆重新蔓延 + 红石通知 (按维度调度)
         FluidEngine.neighborChanged(dim, x, y, z);
         // #49: 放置方块覆盖流体时, 清除该格流体并让周围流动流体重新评估(无滋养则干涸)。
-        String oldName = BlockStateHelper.getName(oldState);
         if ("water".equals(oldName) || "lava".equals(oldName)) {
             FluidEngine.onBlockPlacedIntoFluid(dim, x, y, z);
         }
         RedstoneEngine.onBlockChanged(dim, x, y, z);
         LightEngine.onBlockChanged(dim, x, y, z, oldState, stateId);
+        // 【生电 F3】床是村民的 POI(HOME): 增删后必须让 VillageSystem 的床索引失效,
+        // 否则刚搭好床的刷铁塔/繁殖机仍按旧索引判定"没有空床", 村民不睡 -> 不产铁傀儡。
+        if (isBedLike(oldName) || isBedLike(placedName)) {
+            VillageSystem.invalidateBeds(dim, x, y, z);
+        }
+        // 【生电 F1】带自动逻辑的容器必须在其方块一出现就注册进 ContainerStore。
+        // 曾只有"玩家右键打开 UI"和"区块从磁盘回读"两条路径会注册 —— 于是刚放下的
+        // 漏斗/熔炉/酿造台/营火在有人打开它(或重启)之前永远不 tick: 超熔不烧、
+        // 物品分类机不吸物品、漏斗矿车装料线不走。这是生电的致命伤。
+        onContainerBlockChanged(dim, x, y, z, oldName, placedName, stateId);
         // Bug37: 支撑方块被移除后, 六邻居中失去支撑的非完整方块破碎为掉落物(原版 neighborChanged)。
         if (stateId == 0) {
             SupportEngine.checkNeighbors(dim, x, y, z);
+            // 【生电 F12】方块被移除后立即调度上方重力方块下落(原版 onRemove -> scheduleFall)。
+            // 曾只在"玩家挖方块"那条路径触发 -> 活塞推走沙子底座、爆炸炸掉底座时,
+            // 沙子要等随机刻(平均 ~68 秒)才落, 刷沙机等一切依赖"即时下落"的机器全部失效。
+            RandomTickEngine.notifyGravityAbove(dim, x, y, z);
+        }
+        // 【#184】栅栏/石墙/玻璃板/铁栏杆的 north/south/east/west(+up) 自动连接。
+        // 放在最后：先让支撑/流体/红石把"因果"处理完，再按**最终**邻接关系定形状。
+        BlockConnect.afterChange(dim, x, y, z, oldState, stateId);
+    }
+
+    /**
+     * 【#184】只写方块数据、不发任何"因果"通知（流体/红石/光照/支撑全跳过）。
+     * 供 {@link BlockConnect} 改连接形状用 —— 形状变化不需要再走一遍邻居因果，
+     * 否则一条栅栏落地会触发 4 次完整的邻居通知链。
+     */
+    public static boolean setBlockRaw(DimensionType dim, int x, int y, int z, int stateId) {
+        int chunkX = x >> 4, chunkZ = z >> 4;
+        Chunk chunk = getChunkCached(dim, chunkX, chunkZ);
+        if (chunk == null) {
+            // ★【#194】不能"静默失败"：调用方（BlockConnect）拿不到返回值就会照常广播，
+            //   于是**客户端看到新形状、服务端还是旧形状** —— 实机就是"连接看着对、
+            //   有些面不出来、重进后又变样"。非 tick 线程允许同步载入/生成，tick 线程则放弃。
+            if (isTickThread()) return false;
+            chunk = getChunk(dim, chunkX, chunkZ);
+            if (chunk == null) return false;
+        }
+        chunk.setBlock(x & 15, y, z & 15, stateId);
+        long key = ((long) chunkX << 32) | (chunkZ & 0xFFFFFFFFL);
+        dirtyDimChunks.computeIfAbsent(dim,
+            d -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(key);
+        return true;
+    }
+
+    /** 红测开关：{@code -Dcharun.legacyBedBe=true} 恢复"不自动补建 minecraft:bed 方块实体"的旧行为。 */
+    public static boolean LEGACY_BED_BE = Boolean.getBoolean("charun.legacyBedBe");
+
+    private static boolean isBedLike(String n) {
+        return n != null && n.endsWith("_bed");
+    }
+
+    /**
+     * 【生电 F1】容器方块增删时同步 ContainerStore 的登记表。
+     * 放置 -> 立即登记(开始 tick); 破坏 -> 立即注销(避免幽灵 tick 与重启后复活)。
+     */
+    private static void onContainerBlockChanged(DimensionType dim, int x, int y, int z,
+                                                String oldName, String newName, int stateId) {
+        if (stateId == 0) {
+            if (oldName == null) return;
+            ContainerStore.Pos p = new ContainerStore.Pos(dim, x, y, z);
+            switch (oldName) {
+                case "furnace", "blast_furnace", "smoker" -> ContainerStore.removeFurnace(p);
+                case "hopper" -> ContainerStore.removeHopper(p);
+                case "brewing_stand" -> ContainerStore.removeBrewing(p);
+                case "campfire", "soul_campfire" -> ContainerStore.removeCampfire(p);
+                case "chest", "trapped_chest", "barrel" -> ContainerStore.removeChest(p);
+                default -> { }
+            }
+            return;
+        }
+        if (newName == null || newName.equals(oldName)) return;
+        ContainerStore.Pos p = new ContainerStore.Pos(dim, x, y, z);
+        switch (newName) {
+            case "furnace", "blast_furnace", "smoker" -> ContainerStore.furnace(p, newName);
+            case "hopper" -> ContainerStore.hopper(p);
+            case "brewing_stand" -> ContainerStore.brewing(p);
+            case "campfire", "soul_campfire" -> ContainerStore.campfire(p);
+            default -> { }
         }
     }
 
@@ -775,6 +1032,27 @@ public class WorldManager {
         org.cloudburstmc.nbt.NbtMapBuilder vb = org.cloudburstmc.nbt.NbtMap.builder();
         vb.putAll(nbt);
         vb.putInt("CharunCore_gen_version", CHUNK_GEN_VERSION);
+        // 实体随所属区块落盘(原版 "entities" 列表): 生物/掉落物/展示框/矿车
+        vb.putList("entities", NbtType.COMPOUND,
+            com.CharunCore.server.world.entity.EntityManager
+                .serializeEntitiesInChunk(dim, chunk.getX(), chunk.getZ()));
+        java.util.List<Chunk.StructureSpan> spans = chunk.getStructureSpans();
+        if (!spans.isEmpty()) {
+            java.util.List<org.cloudburstmc.nbt.NbtMap> sList = new java.util.ArrayList<>(spans.size());
+            for (Chunk.StructureSpan sp : spans) {
+                java.util.List<int[]> pb = sp.pieceBoxes();
+                int[] flat = new int[pb.size() * 6];
+                for (int i = 0; i < pb.size(); i++) {
+                    System.arraycopy(pb.get(i), 0, flat, i * 6, 6);
+                }
+                sList.add(org.cloudburstmc.nbt.NbtMap.builder()
+                    .putString("id", sp.structId())
+                    .putIntArray("bb", new int[]{sp.minX(), sp.minY(), sp.minZ(), sp.maxX(), sp.maxY(), sp.maxZ()})
+                    .putIntArray("pieces", flat)
+                    .build());
+            }
+            vb.putList("charun_structures", NbtType.COMPOUND, sList);
+        }
         AnvilManager.saveChunkNbt(new File(dim.getRegionDir()), chunk.getX(), chunk.getZ(), vb.build());
     }
 }

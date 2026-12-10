@@ -14,8 +14,28 @@ public final class EndIslandDensityFunction implements DensityFunction {
         this.islandNoise = new SimplexNoise(legacyRandomSource);
     }
 
+    /**
+     * 【诊断】compute 调用计数。用于确认该 End 专用函数是否被其他维度误调
+     * （见 {@code worldgen/EndLeakProbe}）。默认关闭, 关闭时零开销。
+     */
+    public static boolean COUNT = false;
+    public static final java.util.concurrent.atomic.AtomicLong CALLS =
+        new java.util.concurrent.atomic.AtomicLong();
+    /** 【诊断】为 true 时一次性打印首个调用栈, 用于定位泄漏路径。 */
+    public static volatile boolean DUMP_STACK_ONCE = false;
+    private static final java.util.concurrent.atomic.AtomicBoolean DUMPED =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    public static void resetDump() { DUMPED.set(false); }
+
     @Override
     public double compute(FunctionContext ctx) {
+        if (COUNT) {
+            CALLS.incrementAndGet();
+            if (DUMP_STACK_ONCE && DUMPED.compareAndSet(false, true)) {
+                System.err.println("[EndLeak] 首次 endIslands.compute 调用栈:");
+                new Throwable().printStackTrace();
+            }
+        }
         return (getHeightValue(islandNoise, ctx.blockX() / 8, ctx.blockZ() / 8) - 8.0) / 128.0;
     }
 
@@ -25,7 +45,7 @@ public final class EndIslandDensityFunction implements DensityFunction {
     }
 
     @Override
-    public EndIslandDensityFunction mapAll(Visitor visitor) { return this; }
+    public DensityFunction mapAll(Visitor visitor) { return visitor.apply(this); }
     @Override
     public double minValue() { return -0.84375; }
     @Override

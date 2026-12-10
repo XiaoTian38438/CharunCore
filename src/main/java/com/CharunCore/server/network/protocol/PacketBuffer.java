@@ -14,6 +14,9 @@ public class PacketBuffer {
 
     public PacketBuffer(ByteBuf buffer) { this.buffer = buffer; }
 
+    /** 尚未读取的字节数（用于往返编码/解码校验）。 */
+    public int readableBytes() { return buffer.readableBytes(); }
+
     // ─────────────────────────────────────────────────────────────────────────
     // NBT WRITING
     // ─────────────────────────────────────────────────────────────────────────
@@ -217,12 +220,74 @@ public class PacketBuffer {
     }
 
     private static double lpSanitize(double d) {
-        if (Double.isNaN(d)) return 0.0;
+        if (!Double.isFinite(d)) return 0.0;
         return Math.max(-1.7179869183E10, Math.min(1.7179869183E10, d));
     }
 
     private static long lpPack(double d) {
         return Math.round((d * 0.5 + 0.5) * 32766.0);
+    }
+
+    // ── 书本组件（edit_book 用）───────────────────────────────────────────
+    // 组件 id 由 `ki`(DataComponents) 静态字段声明顺序枚举得到，并用已知锚点校验：
+    //   damage=3 / custom_name=6 / enchantments=13 / stored_enchantments=41 /
+    //   potion_contents=49 / trim=54  —— 全部与项目既有值吻合。
+    /** 52 = minecraft:writable_book_pages（`dpk`）。 */
+    public static final int COMP_WRITABLE_BOOK_PAGES = 52;
+    /** 53 = minecraft:written_book_content（`dpl`）。 */
+    public static final int COMP_WRITTEN_BOOK_CONTENT = 53;
+
+    /**
+     * 写 `Filterable<String>`：raw 值 + (boolean + 可选 filtered 值)。
+     *
+     * <p>`axx`(Filterable) 的流编码 = {@code aao.a(codec, raw, codec.apply(optional), filtered, ctor)}
+     * —— 即先写 raw，再写一个 Optional。
+     */
+    private void writeFilterableString(String raw, String filtered) {
+        writeString(raw == null ? "" : raw);
+        if (filtered == null || filtered.isEmpty()) {
+            writeBoolean(false);
+        } else {
+            writeBoolean(true);
+            writeString(filtered);
+        }
+    }
+
+    /**
+     * `writable_book_pages`(id 52) 的载荷：
+     * <pre>varint 页数 + 每页 Filterable&lt;String&gt;</pre>
+     * 页数上限 100、每页上限 1024 字符（`dpk` 的 `aam.b(1024).a(aam.c(100))`）。
+     */
+    public void writeWritableBookPages(java.util.List<String> pages) {
+        if (pages == null || pages.isEmpty()) { writeVarInt(0); return; }
+        int n = Math.min(pages.size(), 100);
+        writeVarInt(n);
+        for (int i = 0; i < n; i++) {
+            String pg = pages.get(i);
+            writeFilterableString(pg == null ? "" : pg, null);
+        }
+    }
+
+    /**
+     * `written_book_content`(id 53) 的载荷（`dpl.j`）：
+     * <pre>Filterable&lt;String&gt; title, String author, varint generation,
+     * varint 页数 + 每页(Filterable&lt;Component&gt;), boolean resolved</pre>
+     */
+    public void writeWrittenBookContent(String title, String author, int generation,
+                                        java.util.List<String> pages, boolean resolved) {
+        writeFilterableString(title == null ? "" : title, null);   // title（≤32）
+        writeString(author == null ? "" : author);                  // author
+        writeVarInt(generation);                                    // generation
+        int n = pages == null ? 0 : Math.min(pages.size(), 100);
+        writeVarInt(n);
+        for (int i = 0; i < n; i++) {
+            String pg = pages.get(i);
+            // 每页是一个 Component（NBT），Filterable = component + boolean + optional component
+            writeAnonymousNbt(org.cloudburstmc.nbt.NbtMap.builder()
+                .putString("text", pg == null ? "" : pg).build());
+            writeBoolean(false);                                    // 无 filtered 变体
+        }
+        writeBoolean(resolved);                                      // resolved
     }
 
     public void writeVelocity(double vX, double vY, double vZ) {
@@ -262,7 +327,7 @@ public class PacketBuffer {
     }
 
     private static double sanitizeLp(double d) {
-        return Double.isNaN(d) ? 0.0 : Math.max(-1.7179869183E10, Math.min(1.7179869183E10, d));
+        return !Double.isFinite(d) ? 0.0 : Math.max(-1.7179869183E10, Math.min(1.7179869183E10, d));
     }
 
     private static long packLp(double d) {
@@ -317,6 +382,32 @@ public class PacketBuffer {
     public int readUnsignedShort() { return buffer.readUnsignedShort(); }
     public long readLong() { return buffer.readLong(); }
 
+
+    /** VarLong 写入（原版 `FriendlyByteBuf.writeVarLong`）：0 ⇒ 1 字节，最大 10 字节。 */
+    public void writeVarLong(long value) {
+        while ((value & -128L) != 0L) {
+            buffer.writeByte((int) (value & 127L) | 128);
+            value >>>= 7;
+        }
+        buffer.writeByte((int) value);
+    }
+
+    /** VarLong 读取（原版 `FriendlyByteBuf.readVarLong`）。 */
+    public long readVarLong() {
+        long result = 0L;
+        int shift = 0;
+        byte b;
+        do {
+            b = buffer.readByte();
+            result |= (long) (b & 127) << shift;
+            shift += 7;
+        } while (shift < 64 && (b & 128) != 0);
+        return result;
+    }
+    public float readFloat() { return buffer.readFloat(); }
+    public double readDouble() { return buffer.readDouble(); }
+    public boolean readBoolean() { return buffer.readBoolean(); }
+
     public void writeString(String s) {
         byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
         writeVarInt(bytes.length); buffer.writeBytes(bytes);
@@ -345,5 +436,20 @@ public class PacketBuffer {
     public void writeBoolean(boolean b) { buffer.writeByte(b ? 1 : 0); }
     public void writeByte(int b) { buffer.writeByte(b); }
     public void writeRawBytes(byte[] bytes) { buffer.writeBytes(bytes); }
+
+    /** 读定长原始字节（往返解码用例用：原版 `writeByteArray` = VarInt 长度 + 裸字节）。 */
+    public byte[] readRawBytes(int len) {
+        byte[] b = new byte[len];
+        buffer.readBytes(b);
+        return b;
+    }
+
+    /** 读 BitSet（原版 `FriendlyByteBuf.writeBitSet` = VarInt long 数 + 若干 long）。 */
+    public long[] readBitSet() {
+        int n = readVarInt();
+        long[] out = new long[n];
+        for (int i = 0; i < n; i++) out[i] = readLong();
+        return out;
+    }
     public ByteBuf getBuffer() { return buffer; }
 }

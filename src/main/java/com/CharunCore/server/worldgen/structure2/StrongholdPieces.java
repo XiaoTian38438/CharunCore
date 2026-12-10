@@ -112,12 +112,28 @@ public final class StrongholdPieces {
 
         int worldY(int y) { return box.minY + y; }
 
+        private static final boolean LEGACY_PIECE_WORLD_Z =
+            Boolean.getBoolean("charun.legacyPieceWorldZ");
+
         int worldZ(int x, int z) {
+            if (LEGACY_PIECE_WORLD_Z) {
+                return switch (dir) {
+                    case 'N' -> box.maxZ - z;
+                    case 'S', 'W', 'E' -> box.minZ + z;
+                    default -> box.minZ + z;
+                };
+            }
             return switch (dir) {
                 case 'N' -> box.maxZ - z;
-                case 'S', 'W', 'E' -> box.minZ + z;
+                case 'W', 'E' -> box.minZ + x;
                 default -> box.minZ + z;
             };
+        }
+
+        void placeChestLocal(WorldGenLevel level, int x, int y, int z, String lootTable) {
+            int wx = worldX(x, z), wy = worldY(y), wz = worldZ(x, z);
+            if (!clipInside(wx, wy, wz)) return;
+            createChest(level, wx, wy, wz, lootTable, dir);
         }
 
         boolean clipInside(int wx, int wy, int wz) {
@@ -128,7 +144,7 @@ public final class StrongholdPieces {
         void place(WorldGenLevel level, int state, int x, int y, int z) {
             int wx = worldX(x, z), wy = worldY(y), wz = worldZ(x, z);
             if (!clipInside(wx, wy, wz)) return;
-            level.setBlock(wx, wy, wz, state);
+            level.setBlock(wx, wy, wz, BlockTransform.transformForPieceDir(state, dir));
         }
 
         void generateBox(WorldGenLevel level, int x1, int y1, int z1, int x2, int y2, int z2,
@@ -671,7 +687,7 @@ public final class StrongholdPieces {
                     place(l, ladder, 9, 1, 3);
                     place(l, ladder, 9, 2, 3);
                     place(l, ladder, 9, 3, 3);
-                    createChest(l, 3, 4, 8, "minecraft:chests/stronghold_crossing");
+                    placeChestLocal(l, 3, 4, 8, "minecraft:chests/stronghold_crossing");
                 }
                 default -> {}
             }
@@ -853,7 +869,7 @@ public final class StrongholdPieces {
             int cx = worldX(3, 3), cy = worldY(2), cz = worldZ(3, 3);
             if (!hasPlacedChest && clipInside(cx, cy, cz)) {
                 hasPlacedChest = true;
-                createChest(l, cx, cy, cz, "minecraft:chests/stronghold_corridor");
+                createChest(l, cx, cy, cz, "minecraft:chests/stronghold_corridor", dir);
             }
         }
     }
@@ -953,16 +969,15 @@ public final class StrongholdPieces {
                 place(l, torch, 7, 8, 6);
                 place(l, torch, 7, 8, 8);
             }
-            createChest(l, 3, 3, 5, "minecraft:chests/stronghold_library");
+            placeChestLocal(l, 3, 3, 5, "minecraft:chests/stronghold_library");
             if (isTall) {
                 place(l, AIR, 12, 9, 1);
-                createChest(l, 12, 8, 1, "minecraft:chests/stronghold_library");
+                placeChestLocal(l, 12, 8, 1, "minecraft:chests/stronghold_library");
             }
         }
     }
 
     static class PortalRoom extends Piece {
-        private boolean hasPlacedSpawner;
 
         PortalRoom(char dir, BoundingBox box, int depth) {
             super(dir, box, depth);
@@ -1037,8 +1052,11 @@ public final class StrongholdPieces {
                         place(l, END_PORTAL, x, 3, z);
             }
             int sx = worldX(5, 6), sy = worldY(3), sz = worldZ(5, 6);
-            if (!hasPlacedSpawner && clipInside(sx, sy, sz)) {
-                hasPlacedSpawner = true;
+            // 【#31 修复】同 NetherFortressPieces.MonsterThrone：去掉 `hasPlacedSpawner`
+            // "只放一次"守卫。本引擎每个相交区块各 build() 一次，而写入只接受当前区块 3x3
+            // 窗口，守卫会把首次（可能写不进去的）调用永久置位 → 要塞传送门房的蠹虫刷怪笼
+            // 永远不出现。坐标由件几何唯一确定，重复写入幂等。
+            if (clipInside(sx, sy, sz)) {
                 l.setBlock(sx, sy, sz, BlockStateHelper.getDefault("spawner"));
                 l.setBlockEntity(sx, sy, sz, spawnerNbt());
             }
@@ -1122,8 +1140,8 @@ public final class StrongholdPieces {
             .build();
     }
 
-    private static void createChest(WorldGenLevel level, int x, int y, int z, String lootTable) {
-        int chest = BlockStateHelper.getDefault("chest");
+    private static void createChest(WorldGenLevel level, int x, int y, int z, String lootTable, char dir) {
+        int chest = BlockTransform.transformForPieceDir(BlockStateHelper.getDefault("chest"), dir);
         if (chest <= 0) return;
         level.setBlock(x, y, z, chest);
         level.setBlockEntity(x, y, z, org.cloudburstmc.nbt.NbtMap.builder()
@@ -1153,6 +1171,31 @@ public final class StrongholdPieces {
                 Piece piece = pending.remove(rnd.nextInt(pending.size()));
                 piece.addChildren(start, pieces, rnd);
             }
+            last = pieces;
+            if (start.portalRoomPiece != null && pieces.size() > 1) break;
+        }
+        return last;
+    }
+
+    /** 对齐原版 StrongholdStructure：每轮 setLargeFeatureSeed(levelSeed + attempt, cx, cz) + moveBelowSeaLevel。 */
+    public static List<Piece> generateFromLevelSeed(long levelSeed, int chunkX, int chunkZ) {
+        com.CharunCore.server.world.gen.WorldgenRandom rnd =
+                new com.CharunCore.server.world.gen.WorldgenRandom(new LegacyRandomSource(0L));
+        int startX = (chunkX << 4) + 2;
+        int startZ = (chunkZ << 4) + 2;
+        List<Piece> last = null;
+        for (int attempt = 0; attempt < 50; attempt++) {
+            rnd.setLargeFeatureSeed(levelSeed + attempt, chunkX, chunkZ);
+            StartPiece start = new StartPiece(rnd, startX, MAGIC_START_Y, startZ);
+            List<Piece> pieces = new ArrayList<>();
+            pieces.add(start);
+            start.addChildren(start, pieces, rnd);
+            List<Piece> pending = start.pendingChildren;
+            while (!pending.isEmpty()) {
+                Piece piece = pending.remove(rnd.nextInt(pending.size()));
+                piece.addChildren(start, pieces, rnd);
+            }
+            moveBelowSeaLevel(pieces, rnd, 63, -64, 10);
             last = pieces;
             if (start.portalRoomPiece != null && pieces.size() > 1) break;
         }

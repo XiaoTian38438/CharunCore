@@ -15,6 +15,7 @@ import org.cloudburstmc.nbt.NbtType;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 非拼图结构的放置器。jigsaw 结构由 JigsawPlacement 处理, 这里处理其余类型:
@@ -31,12 +32,25 @@ public final class NonJigsawPlacer {
     // 调试开关：打印未覆盖的非拼图结构类型（P1-7 结构注册核对用）。
     private static final boolean DEBUG_UNHANDLED = false;
 
+    // 【修复 #33】原为 "mapping/remapped_server_1.21.11.jar.src/data/minecraft/structure/"
+    // —— 该目录在本仓库里**只有 net/ 反编译源、没有 data/**，即 pickVariant() 恒返回 null。
+    // 后果：所有"模板散布型"程序化结构（沉船 / 海底废墟 / 废弃传送门 / 化石 / 雪屋）
+    // 在**自然生成**路径上也是静默不落位（不是 /place 独有的问题）。
+    // 真实模板在 json/minecraft/structure/（1202 个 .nbt，与数据驱动的 structure_set 同源）。
     private static final String STRUCT_ROOT =
-        "mapping/remapped_server_1.21.11.jar.src/data/minecraft/structure/";
+        "json/minecraft/structure/";
+    private static final ThreadLocal<Integer> LAST_PIECE_COUNT = ThreadLocal.withInitial(() -> 1);
+
+    public static int consumeLastPieceCount() {
+        int c = LAST_PIECE_COUNT.get();
+        LAST_PIECE_COUNT.set(1);
+        return c;
+    }
 
     public static void place(WorldGenLevel level, String id, String type,
                              int chunkX, int chunkZ, int centerX, int centerZ,
                              int surfaceY, RandomSource random) {
+        LAST_PIECE_COUNT.set(1);
         switch (type) {
             case "buried_treasure" ->
                 placeBuriedTreasure(level, centerX, centerZ, surfaceY, random);
@@ -45,8 +59,7 @@ public final class NonJigsawPlacer {
             case "stronghold" -> placeStronghold(level, centerX, centerZ, surfaceY, random);
             case "shipwreck" -> placeScatterTemplate(level, pickVariant("shipwreck", random),
                 centerX, centerZ, level.getSeaLevel() - 3, random);
-            case "ocean_ruin" -> placeScatterTemplate(level, pickVariant("underwater_ruin", random),
-                centerX, centerZ, surfaceY - 1, random);
+            case "ocean_ruin" -> placeOceanRuin(level, id, centerX, centerZ, surfaceY, random);
             case "ruined_portal" -> placeScatterTemplate(level, pickVariant("ruined_portal", random),
                 centerX, centerZ, surfaceY - 1, random);
             case "igloo" -> placeIgloo(level, centerX, centerZ, surfaceY, random);
@@ -92,23 +105,87 @@ public final class NonJigsawPlacer {
         return dir + "/" + name;
     }
 
+    private static void placeOceanRuin(WorldGenLevel level, String id, int centerX, int centerZ,
+                                       int surfaceY, RandomSource random) {
+        boolean warm = id != null && id.contains("warm");
+        if (Boolean.getBoolean("charun.legacyOceanRuin")) {
+            placeScatterTemplate(level, pickVariant("underwater_ruin", random),
+                centerX, centerZ, surfaceY - 1, random);
+            return;
+        }
+        String[] warmSmall = {"warm_1", "warm_2", "warm_3", "warm_4", "warm_5", "warm_6", "warm_7", "warm_8"};
+        String[] warmBig = {"big_warm_4", "big_warm_5", "big_warm_6", "big_warm_7"};
+        String[] coldSmall = {"brick_1", "brick_2", "brick_3", "brick_4", "brick_5", "brick_6", "brick_7", "brick_8",
+            "mossy_1", "mossy_2", "mossy_3", "mossy_4", "mossy_5", "mossy_6", "mossy_7", "mossy_8",
+            "cracked_1", "cracked_2", "cracked_3", "cracked_4", "cracked_5", "cracked_6", "cracked_7", "cracked_8"};
+        String[] coldBig = {"big_brick_1", "big_brick_2", "big_brick_3", "big_brick_8",
+            "big_mossy_1", "big_mossy_2", "big_mossy_3", "big_mossy_8",
+            "big_cracked_1", "big_cracked_2", "big_cracked_3", "big_cracked_8"};
+        boolean isLarge = random.nextFloat() <= 0.3f;
+        String[] mainPool = warm ? (isLarge ? warmBig : warmSmall) : (isLarge ? coldBig : coldSmall);
+        String mainVar = "underwater_ruin/" + mainPool[random.nextInt(mainPool.length)];
+        placeScatterTemplate(level, mainVar, centerX, centerZ, surfaceY - 1, random);
+        int count = 1;
+        if (random.nextFloat() < 0.9f) {
+            String[] subPool = warm ? warmSmall : coldSmall;
+            int n = 4 + random.nextInt(5); // 4..8 surrounding small ruins within ±10
+            for (int i = 0; i < n; i++) {
+                int ox = centerX + random.nextInt(19) - 9;
+                int oz = centerZ + random.nextInt(19) - 9;
+                String subVar = "underwater_ruin/" + subPool[random.nextInt(subPool.length)];
+                placeScatterTemplate(level, subVar, ox, oz, surfaceY - 1, random);
+                count++;
+            }
+        }
+        LAST_PIECE_COUNT.set(count);
+    }
+
     private static void placeIgloo(WorldGenLevel level, int centerX, int centerZ,
                                    int surfaceY, RandomSource random) {
         Rotation rot = Rotation.random(random);
-        StructureTemplate bottom = StructureTemplate.load("igloo/bottom");
-        if (bottom == null) return;
-        int oy = surfaceY - bottom.sizeY + 1;
-        bottom.placeInWorld(level, centerX, oy, centerZ, rot, Mirror.NONE);
-        StructureTemplate middle = StructureTemplate.load("igloo/middle");
-        int midH = 3;
-        if (middle != null) {
-            middle.placeInWorld(level, centerX, oy + bottom.sizeY, centerZ, rot, Mirror.NONE);
-            midH = middle.sizeY;
+        if (Boolean.getBoolean("charun.legacyIgloo")) {
+            StructureTemplate bottom = StructureTemplate.load("igloo/bottom");
+            if (bottom == null) return;
+            int oy = surfaceY - bottom.sizeY + 1;
+            bottom.placeInWorld(level, centerX, oy, centerZ, rot, Mirror.NONE);
+            StructureTemplate middle = StructureTemplate.load("igloo/middle");
+            int midH = 3;
+            if (middle != null) {
+                middle.placeInWorld(level, centerX, oy + bottom.sizeY, centerZ, rot, Mirror.NONE);
+                midH = middle.sizeY;
+            }
+            StructureTemplate top = StructureTemplate.load("igloo/top");
+            if (top != null) {
+                top.placeInWorld(level, centerX, oy + bottom.sizeY + midH, centerZ, rot, Mirror.NONE);
+            }
+            return;
         }
         StructureTemplate top = StructureTemplate.load("igloo/top");
-        if (top != null) {
-            top.placeInWorld(level, centerX, oy + bottom.sizeY + midH, centerZ, rot, Mirror.NONE);
+        if (top == null) return;
+        top.placeInWorld(level, centerX, surfaceY, centerZ, rot, Mirror.NONE);
+        int pieces = 1;
+        if (random.nextDouble() < 0.5) {
+            int segs = 1 + random.nextInt(3);
+            StructureTemplate middle = StructureTemplate.load("igloo/middle");
+            int midH = middle != null ? middle.sizeY : 3;
+            int curY = surfaceY;
+            if (middle != null) {
+                for (int s = 0; s < segs; s++) {
+                    curY -= midH;
+                    middle.placeInWorld(level, centerX, curY, centerZ, rot, Mirror.NONE);
+                    pieces++;
+                }
+            }
+            StructureTemplate bottom = StructureTemplate.load("igloo/bottom");
+            if (bottom != null) {
+                curY -= bottom.sizeY;
+                if (curY >= level.getMinY() + 2) {
+                    bottom.placeInWorld(level, centerX, curY, centerZ, rot, Mirror.NONE);
+                    pieces++;
+                }
+            }
         }
+        LAST_PIECE_COUNT.set(pieces);
     }
 
     private static void placeFossil(WorldGenLevel level, int centerX, int centerZ,
@@ -751,20 +828,21 @@ public final class NonJigsawPlacer {
         int chestId = BlockStateHelper.getDefault("chest");
         if (chestId == 0) return;
         level.setBlock(x, y, z, chestId);
-        List<LootTableLoader.LootEntry> loot = LootTableLoader.generateLoot(lootTable, seed);
+        // 【修复 #32】槽位由 LootTableLoader 按原版语义**随机且不重复**分配，
+        // 不再从头 slot=0,1,2,… 连续摆放。
+        Map<Integer, LootTableLoader.LootEntry> loot =
+            LootTableLoader.generateLootSlots(lootTable, seed, 27);
         List<NbtMap> items = new ArrayList<>();
-        int slot = 0;
-        for (LootTableLoader.LootEntry e : loot) {
-            if (slot >= 27) break;
+        for (Map.Entry<Integer, LootTableLoader.LootEntry> ent : loot.entrySet()) {
+            LootTableLoader.LootEntry e = ent.getValue();
             int iid = BlockManager.getItemIdByName(e.itemName);
             if (iid <= 0) continue;
             items.add(NbtMap.builder()
-                .putByte("Slot", (byte) slot)
+                .putByte("Slot", (byte) (int) ent.getKey())
                 .putString("id", e.itemName.startsWith("minecraft:")
                     ? e.itemName : "minecraft:" + e.itemName)
                 .putByte("Count", (byte) Math.min(127, e.count))
                 .build());
-            slot++;
         }
         NbtMap be = NbtMap.builder()
             .putString("id", "minecraft:chest")

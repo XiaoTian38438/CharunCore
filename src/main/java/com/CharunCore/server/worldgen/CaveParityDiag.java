@@ -17,16 +17,19 @@ public final class CaveParityDiag {
     public static void main(String[] args) {
         BlockStateHelper.init();
         long seed = 1234567L;
+        // 可选参数: 采样半径(默认 8 -> 256 区块)。小半径用于快速迭代, 因为两侧都按同一批区块统计。
+        int radius = args.length > 0 ? Integer.parseInt(args[0]) : 8;
         File truth = new File("C:/Users/tian_/Desktop/CharunCore/tmp-truth/world/region");
         DensityRouterChunkGenerator gen = new DensityRouterChunkGenerator(seed, DimensionType.OVERWORLD);
 
         long vCave = 0, oCave = 0, vWater = 0, oWater = 0, vLava = 0, oLava = 0;
+        long vCarved = 0, oCarved = 0;
         long[] vDepth = new long[5], oDepth = new long[5];
         int chunks = 0, matchCaveChunks = 0;
         StringBuilder sb = new StringBuilder();
 
-        for (int cx = -8; cx < 8; cx++) {
-            for (int cz = -8; cz < 8; cz++) {
+        for (int cx = -radius; cx < radius; cx++) {
+            for (int cz = -radius; cz < radius; cz++) {
                 NbtMap nbt = AnvilManager.loadChunkNbt(truth, cx, cz);
                 if (nbt == null || !nbt.containsKey("sections")) continue;
                 String status = nbt.getString("Status");
@@ -34,11 +37,19 @@ public final class CaveParityDiag {
                 chunks++;
 
                 long[] vStat = caveStatsFromNbt(nbt);
+                long t0 = System.nanoTime();
                 Chunk ours = gen.generate(cx, cz);
+                long t1 = System.nanoTime();
                 long[] oStat = caveStatsFromChunk(ours);
+                long t2 = System.nanoTime();
+                if (System.getenv("CAVE_VERBOSE") != null) {
+                    System.err.printf("chunk(%d,%d) gen=%.1fms stats=%.1fms%n",
+                        cx, cz, (t1 - t0) / 1e6, (t2 - t1) / 1e6);
+                }
                 vCave += vStat[0]; oCave += oStat[0];
                 vWater += vStat[1]; oWater += oStat[1];
                 vLava += vStat[2]; oLava += oStat[2];
+                
                 for (int d = 0; d < 5; d++) { vDepth[d] += vStat[3 + d]; oDepth[d] += oStat[3 + d]; }
                 if (Math.abs(vStat[0] - oStat[0]) < 200) matchCaveChunks++;
                 if (chunks <= 6) sb.append(String.format(
@@ -50,15 +61,42 @@ public final class CaveParityDiag {
         System.out.printf("chunks=%d caveVolume: vanilla=%d ours=%d (%.0f%%)%n", chunks, vCave, oCave,
             100.0 * oCave / Math.max(1, vCave));
         System.out.printf("waterBelow: vanilla=%d ours=%d | lava: vanilla=%d ours=%d%n", vWater, oWater, vLava, oLava);
+        String[] sb2 = {"<-54", "-54..-1", "0..31", "32..63", "64..95", "96..127", "128+"};
+        System.out.println("★地表高度分布 (每列最高非空气 y): vanilla vs ours");
+        for (int d = 0; d < 7; d++) {
+            System.out.printf("  %-9s %8d %8d  (%s)%n", sb2[d], V_SURF[d], O_SURF[d],
+                V_SURF[d] == 0 ? "n/a" : String.format("%.0f%%", 100.0 * O_SURF[d] / V_SURF[d]));
+        }
         System.out.println("depth bands (y): vanilla vs ours");
         String[] bands = {"<-54", "-54..-1", "0..31", "32..63", "64+"};
         for (int d = 0; d < 5; d++) {
             System.out.printf("  %-8s %9d %9d%n", bands[d], vDepth[d], oDepth[d]);
         }
         System.out.println("chunks with |caveDiff|<200: " + matchCaveChunks + "/" + chunks);
+        // 必须显式退出: WorldManager 的 IO 线程池是非守护线程, main 返回后 JVM 不会自行结束,
+        // 被外部 timeout 杀掉时块缓冲的 stdout 会整体丢失(表现为"没有任何输出")。
+        System.out.flush();
+        System.exit(0);
     }
 
-    private static final int CAVE_AIR = BlockStateHelper.getDefault("cave_air");
+    /**
+     * cave_air 的 stateId。
+     *
+     * <p><b>必须是方法而不是 static final 字段</b>：静态字段在类加载时求值，
+     * 早于 {@code main()} 里的 {@code BlockStateHelper.init()}，那时方块表还是空的
+     * → 返回 0 → 度量会把 cave_air 当成普通空气/固体, 结果全错。
+     * 曾因此得出"157% 超量 / 深部无洞穴"的错误结论。
+     */
+    private static int caveAirId() { return BlockStateHelper.getDefault("cave_air"); }
+
+    /** 地表高度直方图(每列最高非空气方块的 y): 7 档。用于判断深度偏斜是否来自地形差异。 */
+    public static final long[] V_SURF = new long[7];
+    public static final long[] O_SURF = new long[7];
+    static void tallySurf(long[] h, int topY) {
+        int b = topY < -54 ? 0 : topY < 0 ? 1 : topY < 32 ? 2 : topY < 64 ? 3
+              : topY < 96 ? 4 : topY < 128 ? 5 : 6;
+        h[b]++;
+    }
     private static final int AIR = BlockStateHelper.getDefault("air");
 
     /** 返回 [空洞体积, 水体积, 熔岩体积, 5 档深度分布] */
@@ -99,6 +137,7 @@ public final class CaveParityDiag {
         for (int ci = 0; ci < 256; ci++) {
             int top = topSolid[ci];
             if (top <= -64) continue;
+            tallySurf(V_SURF, top);
             // 重新扫描剔除非洞穴空气（把空气行数据恢复到 out）——此处用二次扫描
         }
         return recount(nbt, out, topSolid);
@@ -148,13 +187,15 @@ public final class CaveParityDiag {
             for (int lz = 0; lz < 16; lz++) {
                 int top = minY - 1;
                 for (int y = maxY; y >= minY; y--) {
-                    if (chunk.getBlock(lx, y, lz) != 0) { top = y; break; }
+                    int bb = chunk.getBlock(lx, y, lz);
+                    if (bb != 0 && bb != caveAirId()) { top = y; break; }
                 }
                 if (top < minY) continue;
+                tallySurf(O_SURF, top);
                 boolean sawWater = false;
                 for (int y = top - 1; y >= minY; y--) {
                     int b = chunk.getBlock(lx, y, lz);
-                    if (b == 0) {
+                    if (b == 0 || b == caveAirId()) {
                         int band = y < -54 ? 0 : y < 0 ? 1 : y < 32 ? 2 : y < 64 ? 3 : 4;
                         r[0]++; r[3 + band]++;
                     } else {

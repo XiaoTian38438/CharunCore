@@ -16,6 +16,27 @@ public final class BiomeManager {
         this.biomeZoomSeed = biomeZoomSeed;
     }
 
+    /**
+     * 原版 {@code BiomeManager.obfuscateSeed}（混淆 {@code dxq.a}）：
+     * <pre>
+     * return Hashing.sha256().hashLong($$0).asLong();
+     * </pre>
+     *
+     * <p>★★ Guava 的 {@code Longs.toByteArray} / {@code Longs.fromByteArray}
+     * **都是小端**（{@code ByteOrder.LITTLE_ENDIAN}）。所以：
+     * <ul>
+     *   <li>写：{@code seed} 按小端写 8 字节 —— 项目原来就是对的；</li>
+     *   <li>读：摘要的**前 8 字节按小端**拼回 long —— ★ 项目原来按大端拼，**这里才是 bug**。</li>
+     * </ul>
+     *
+     * <p>实测 seed=1234567：原版 {@code dxq.a} = {@code 1076474911587216280}；
+     * 小端输入+小端读取 = {@code 1076474911587216280} ✅（与 jar 逐位一致）；
+     * 小端输入+大端读取（旧实现）= {@code -7445639261939240946} ❌。
+     *
+     * <p>这个种子只用于 {@code getFiddledDistance} 的「fuzzy offset」抖动，
+     * 而抖动**只在群系边界附近改变归属** ⇒ 症状正是「海岸/河岸一线判错、内陆全对」
+     * （实测逐列一致率因此只有 96.33%）。
+     */
     public static long obfuscateSeed(long seed) {
         byte[] le = new byte[8];
         for (int i = 0; i < 8; i++) {
@@ -29,7 +50,7 @@ public final class BiomeManager {
         }
         long result = 0;
         for (int i = 0; i < 8; i++) {
-            result = (result << 8) | (hash[i] & 0xFF);
+            result |= ((long) (hash[i] & 0xFF)) << (i * 8);
         }
         return result;
     }

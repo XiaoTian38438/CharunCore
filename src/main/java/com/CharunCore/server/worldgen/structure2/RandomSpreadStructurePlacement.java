@@ -73,14 +73,25 @@ public class RandomSpreadStructurePlacement implements StructurePlacementLike {
         return new int[]{gridX * spacing + offsetX, gridZ * spacing + offsetZ};
     }
 
+    /** 【诊断】`[0]=调用, [1]=候选命中, [2]=frequency 通过, [3]=exclusion 否决`。 */
+    public static final long[] RS_STATS = new long[4];
+    private static final boolean RS_DBG =
+        Boolean.parseBoolean(System.getProperty("charun.mineDbg", "false"));
+
     @Override
     public boolean isStructureChunk(long levelSeed, int chunkX, int chunkZ) {
+        if (RS_DBG) RS_STATS[0]++;
         int[] candidate = getPotentialStructureChunk(levelSeed, chunkX, chunkZ);
         if (candidate[0] != chunkX || candidate[1] != chunkZ) return false;
+        if (RS_DBG) RS_STATS[1]++;
         // 原版 applyAdditionalChunkRestrictions
         if (frequency < 1.0f && !shouldGenerateFrequency(levelSeed, chunkX, chunkZ)) return false;
+        if (RS_DBG) RS_STATS[2]++;
         // 原版 applyInteractionsWithOtherStructures（exclusion_zone）
-        if (exclusionOtherSet != null && isExclusionForbidden(levelSeed, chunkX, chunkZ)) return false;
+        if (exclusionOtherSet != null && isExclusionForbidden(levelSeed, chunkX, chunkZ)) {
+            if (RS_DBG) RS_STATS[3]++;
+            return false;
+        }
         return true;
     }
 

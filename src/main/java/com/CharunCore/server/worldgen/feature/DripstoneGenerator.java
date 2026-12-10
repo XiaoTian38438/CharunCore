@@ -24,8 +24,26 @@ public final class DripstoneGenerator {
     }
 
     public void generate(Chunk chunk, int chunkX, int chunkZ, RandomSource rng) {
+        generate(chunk, chunkX, chunkZ, rng, null);
+    }
+
+    /**
+     * 【#114 修复】增加**群系门**：原版滴水石只出现在 `dripstone_caves` 群系
+     * （`dripstone_caves` 的 placed 列表里是 `large_dripstone`(step 2) +
+     * `dripstone_cluster`/`pointed_dripstone`(step 7)，都由 `biome` 修饰器把关）。
+     *
+     * <p>旧实现是手写近似，**在每个主世界区块无条件放 3 次** ⇒
+     * 324 区块实测 `pointed_dripstone` 真值 **0** / 我方 **84**（真值档该区域没有滴水石洞穴）。
+     *
+     * <p>★ RNG 顺序保持不变：`lx`/`lz`/`y` 三次抽取都在门判定**之前**，所以这道门
+     * 只影响"放不放"，不会移动随机流。
+     */
+    public void generate(Chunk chunk, int chunkX, int chunkZ, RandomSource rng,
+                         com.CharunCore.server.worldgen.feature.vanilla.FeaturePipeline.IntTernaryOp biomeAt) {
         int baseX = chunkX * 16;
         int baseZ = chunkZ * 16;
+        final int dripstoneCaves = biomeAt == null ? -1
+            : com.CharunCore.server.utils.RegistryHelper.biomeNameToId("dripstone_caves");
 
         // 3 cluster attempts per chunk, only underground
         for (int cluster = 0; cluster < 3; cluster++) {
@@ -35,6 +53,7 @@ public final class DripstoneGenerator {
 
             int bx = baseX + lx;
             int bz = baseZ + lz;
+            if (biomeAt != null && biomeAt.applyAsInt(bx, y, bz) != dripstoneCaves) continue;
 
             // Scan for ceiling and floor in this column
             int ceilingY = -999;

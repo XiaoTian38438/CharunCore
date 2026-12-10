@@ -51,7 +51,11 @@ public class BiomeTagResolver {
 
     public static Set<Integer> getBiomesForStructure(String tagName) {
         if (tagName == null) return Set.of();
-        tagName = tagName.startsWith("minecraft:has_structure/") ? tagName.substring(22) : tagName;
+        // 【修复】前缀长度原写死 22，而 "minecraft:has_structure/" 实为 **24** 字符 →
+        // 一旦调用方传入带前缀的完整名，会剥成 "e/xxx" 导致标签解析**静默返回空集**
+        // （结构永不落位）。当前调用方均已在上游剥离前缀，故此前未暴露；此处按真实长度修正。
+        tagName = tagName.startsWith("minecraft:has_structure/")
+            ? tagName.substring("minecraft:has_structure/".length()) : tagName;
         if (cache.containsKey(tagName)) return cache.get(tagName);
         Set<Integer> result = resolveTag(tagName, TAG_DIR, 0);
         cache.put(tagName, result);

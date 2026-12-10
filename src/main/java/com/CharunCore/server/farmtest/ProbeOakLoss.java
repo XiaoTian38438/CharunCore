@@ -1,0 +1,116 @@
+package com.CharunCore.server.farmtest;
+
+import com.CharunCore.server.utils.BlockStateHelper;
+import com.CharunCore.server.utils.RegistryHelper;
+import com.CharunCore.server.world.AnvilManager;
+import com.CharunCore.server.world.DimensionType;
+import com.CharunCore.server.world.chunk.Chunk;
+import com.CharunCore.server.worldgen.DensityRouterChunkGenerator;
+import org.cloudburstmc.nbt.NbtMap;
+
+import java.io.File;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * 「我方是 oak_log 而真值不是」的格子归因：按群系 / y / 周边方块聚类。
+ *
+ * 用法：ProbeOakLoss [n=16] [start=0]
+ */
+public final class ProbeOakLoss {
+
+    public static void main(String[] args) {
+        BlockStateHelper.init();
+        int n = args.length > 0 ? Integer.parseInt(args[0]) : 16;
+        int start = args.length > 1 ? Integer.parseInt(args[1]) : 0;
+        File region = new File("../tmp-truth/world/region");
+        if (!region.isDirectory()) region = new File("tmp-truth/world/region");
+        DensityRouterChunkGenerator.JSON_VEG = false;
+        DensityRouterChunkGenerator gen =
+            new DensityRouterChunkGenerator(1234567L, DimensionType.OVERWORLD);
+
+        int oak = BlockStateHelper.getDefault("oak_log");
+        Map<String, Long> byBiome = new TreeMap<>();
+        Map<Integer, Long> byY = new TreeMap<>();
+        Map<String, Long> byNeighbor = new TreeMap<>();
+        Map<String, Long> byColumn = new TreeMap<>();   // 该列我方/真值最高非空气方块
+        long truthOak = 0, oursOak = 0, extra = 0;
+        int loaded = 0;
+
+        for (int cx = start; cx < start + n; cx++) {
+            for (int cz = start; cz < start + n; cz++) {
+                NbtMap tn = AnvilManager.loadChunkNbt(region, cx, cz);
+                if (tn == null) continue;
+                Object st = tn.get("Status");
+                if (st == null || !st.toString().endsWith("full")) continue;
+                Map<Integer, int[]> truth = decode(tn);
+                if (truth == null) continue;
+                Chunk ours = gen.generate(cx, cz);
+                loaded++;
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        int tsy = topSolidY(ours, lx, lz);
+                        String bn = RegistryHelper.biomeIdToName(
+                            ours.getBiome(lx, Math.max(tsy, 63), lz));
+                        for (int y = -64; y < 200; y++) {
+                            int o = ours.getBlock(lx, y, lz);
+                            int[] sec = truth.get(y >> 4);
+                            int t = sec == null ? 0 : sec[((y & 15) << 8) | (lz << 4) | lx];
+                            if (t == oak) truthOak++;
+                            if (o == oak) oursOak++;
+                            if (o == oak && t != oak) {
+                                extra++;
+                                byBiome.merge(bn, 1L, Long::sum);
+                                byY.merge(y, 1L, Long::sum);
+                                byNeighbor.merge(name(ours.getBlock(lx, y + 1, lz)), 1L, Long::sum);
+                                byColumn.merge(bn + " / 我方列顶=" + name(ours.getBlock(lx, tsy, lz)),
+                                    1L, Long::sum);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        System.out.println("=== oak_log 归因（区块 " + n + "x" + n + " 从 " + start + " 起，载入 " + loaded + "） ===");
+        System.out.println("真值 oak_log=" + truthOak + " 我方 oak_log=" + oursOak + " 我方多出=" + extra);
+        System.out.println("--- 按群系 ---");
+        byBiome.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+            .limit(8).forEach(e -> System.out.println("   " + e.getKey() + " : " + e.getValue()));
+        System.out.println("--- 按 y（前 10） ---");
+        byY.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+            .limit(10).forEach(e -> System.out.println("   y=" + e.getKey() + " : " + e.getValue()));
+        System.out.println("--- oak_log 上方的方块（前 8） ---");
+        byNeighbor.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+            .limit(8).forEach(e -> System.out.println("   " + e.getKey() + " : " + e.getValue()));
+        System.out.println("--- 群系 / 我方列顶方块（前 8） ---");
+        byColumn.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+            .limit(8).forEach(e -> System.out.println("   " + e.getKey() + " : " + e.getValue()));
+        System.out.flush();
+        System.exit(0);
+    }
+
+    private static String name(int st) {
+        String nm = BlockStateHelper.getName(st);
+        if (nm == null) return st == 0 ? "air" : ("state#" + st);
+        return nm.contains("[") ? nm.substring(0, nm.indexOf('[')) : nm;
+    }
+
+    private static int topSolidY(Chunk c, int lx, int lz) {
+        for (int y = 319; y >= -64; y--) if (c.getBlock(lx, y, lz) != 0) return y;
+        return 63;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<Integer, int[]> decode(NbtMap chunk) {
+        try {
+            java.lang.reflect.Method m = Class.forName("com.CharunCore.server.worldgen.WorldgenParityAudit")
+                .getDeclaredMethod("decode", NbtMap.class);
+            m.setAccessible(true);
+            return (Map<Integer, int[]>) m.invoke(null, chunk);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private ProbeOakLoss() {}
+}

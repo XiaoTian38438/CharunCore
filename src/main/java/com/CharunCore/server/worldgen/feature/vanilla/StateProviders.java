@@ -138,6 +138,15 @@ public final class StateProviders {
                     recordUnsupported(what);
                     return (rng, x, y, z) -> 0;
                 }
+                if (System.getProperty("charun.spDbg") != null) {
+                    StringBuilder sb = new StringBuilder("[sp] weighted " + what + " 条目="
+                        + states.size() + " 权重和=" + total + " → ");
+                    for (int i = 0; i < states.size(); i++) {
+                        sb.append(BlockStateHelper.getName(states.get(i)))
+                          .append('x').append(weights.get(i)).append(' ');
+                    }
+                    System.out.println(sb);
+                }
                 final int sum = total;
                 int[] sts = new int[states.size()];
                 int[] ws = new int[weights.size()];

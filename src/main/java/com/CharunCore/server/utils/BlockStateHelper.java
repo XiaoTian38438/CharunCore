@@ -32,11 +32,45 @@ public class BlockStateHelper {
             for (int i = p.size() - 1; i >= 0; i--) { strides[i] = s; s *= p.get(i).values.size(); }
         }
 
+        /**
+         * 缺省属性表(取自该方块的 defaultState)。惰性计算: 构造时 props/strides 刚赋值,
+         * 直接在构造器里算容易与子类初始化顺序打架。
+         */
+        private volatile Map<String, String> defaultProps = null;
+
+        private Map<String, String> defaultProps() {
+            Map<String, String> d = defaultProps;
+            if (d == null) {
+                Map<String, String> m = new java.util.HashMap<>();
+                if (!props.isEmpty()) {
+                    int off = defaultStateId - minStateId;
+                    for (int i = 0; i < props.size(); i++) {
+                        PropDef p = props.get(i);
+                        int idx = strides[i] == 0 ? 0 : (off / strides[i]) % p.values.size();
+                        m.put(p.name, p.values.get(idx));
+                    }
+                }
+                defaultProps = d = m;
+            }
+            return d;
+        }
+
+        /**
+         * 由"部分属性"计算 stateId。未指定的属性必须回落到【该方块的原版默认状态值】,
+         * 而不是"属性表的最后一个值" —— 布尔属性表里 true 在前、false 在后, 于是
+         * 只给 facing 求 hopper 的 state 会得到 enabled=false: 玩家放下的每一个漏斗
+         * 都是禁用的(红石锁死), 生电的物流/分类机/超熔全部停摆。同时 redstone_torch
+         * 的 lit、墙的 up、珊瑚/海泡菜的 waterlogged 等 84 个布尔属性、以及 facing/
+         * axis/age/level/power 等 841 个枚举与整数属性都受影响。
+         */
         public int computeState(Map<String, String> pm) {
             int off = 0;
+            Map<String, String> dflt = props.isEmpty() ? null : defaultProps();
             for (int i = 0; i < props.size(); i++) {
                 PropDef p = props.get(i);
-                String v = pm.getOrDefault(p.name, p.values.get(p.values.size() - 1));
+                String v = pm.get(p.name);
+                if (v == null && dflt != null) v = dflt.get(p.name);
+                if (v == null) v = p.values.get(0);
                 int idx = p.values.indexOf(v); if (idx < 0) idx = 0;
                 off += strides[i] * idx;
             }
@@ -53,10 +87,80 @@ public class BlockStateHelper {
             }
             return m;
         }
+
+        /**
+         * 【P1-14 性能】按单个属性读取，**不建 Map**。
+         *
+         * <p>★★ 旧实现 {@code getProp} 走 {@code parseState}：每次调用都
+         * {@code new LinkedHashMap<>()} 再塞进全部属性。而结构模板放置是**逐方块**调它
+         * （{@code BlockTransform.transform} / {@code JigsawBlockInfo.getOrientation}），
+         * JFR 采样显示 {@code parseState} 一条链占掉 base 生成的约 **5%**
+         * （{@code HashMap.putVal} 79 个样本 + {@code LinkedHashMap.newNode} 3.4% 分配）。
+         * 这里直接用 stride 算出目标属性下标，零分配。
+         */
+        public String getProp(int stateId, String prop) {
+            int off = stateId - minStateId;
+            for (int i = 0; i < props.size(); i++) {
+                PropDef p = props.get(i);
+                if (p.name.equals(prop)) {
+                    int idx = strides[i] == 0 ? 0 : (off / strides[i]) % p.values.size();
+                    return p.values.get(idx);
+                }
+            }
+            return null;
+        }
+
+        /**
+         * 【P1-14 性能】只改动目标属性的 stride 偏移，**不建 Map、不重算全表**。
+         *
+         * <p>语义与旧实现 {@code parseState → put → computeState} 完全一致：
+         * 属性名不存在 ⇒ 状态不变；属性值非法 ⇒ 落到 {@code values[0]}（旧实现
+         * {@code computeState} 里 {@code idx<0 → 0} 的同一行为）。
+         */
+        public int withProp(int stateId, String prop, String value) {
+            int off = stateId - minStateId;
+            for (int i = 0; i < props.size(); i++) {
+                PropDef p = props.get(i);
+                if (!p.name.equals(prop)) continue;
+                int idx = p.values.indexOf(value);
+                if (idx < 0) idx = 0;
+                int cur = strides[i] == 0 ? 0 : (off / strides[i]) % p.values.size();
+                return stateId + strides[i] * (idx - cur);
+            }
+            return stateId;
+        }
     }
 
     private static final Map<String, BlockData> byName = new HashMap<>();
-    private static final TreeMap<Integer, BlockData> byMin = new TreeMap<>();
+
+    /**
+     * 【性能】stateId -> BlockData 的**直接数组**索引（O(1)、无装箱）。
+     *
+     * <p>原 {@link #getByState(int)} 走 {@code byMin.floorEntry(stateId)}：TreeMap 的
+     * O(log n) 树查找 + `Integer` 装箱。而 {@code getByState}/{@code getName} 有 ~293 处调用，
+     * 其中区块生成的 {@code computeTopSolidY} 会**逐列**调用 —— JFR 显示
+     * {@code TreeMap.getFloorEntry} 独占约 3.1% 的区块生成时间。
+     *
+     * <p>方块 stateId 是连续密集区间（每个方块占用 [minStateId, maxStateId]），
+     * 故可直接建一张长度 = maxStateId+1 的查找表，命中即 O(1)。
+     */
+    private static volatile BlockData[] byStateArr = new BlockData[0];
+
+    /** 【性能】stateId -> 是否为"装饰方块"（树叶/原木/草/花…），供地形顶面判定避免热循环里做 String 匹配。 */
+    private static volatile boolean[] decorationArr = new boolean[0];
+
+    private static boolean isDecorationName(String n) {
+        return n.contains("leaves") || n.contains("_log") || n.contains("_wood")
+            || n.equals("vine") || n.contains("sapling")
+            || (n.contains("_grass") && !n.contains("block"))
+            || n.contains("flower") || n.contains("fern");
+    }
+
+    /** 该 stateId 是否为装饰方块（树叶/原木/草/花等，不算地形顶面）。越界/未知一律 false。 */
+    public static boolean isDecoration(int stateId) {
+        boolean[] a = decorationArr;
+        return stateId >= 0 && stateId < a.length && a[stateId];
+    }
 
     public static void init() {
         try {
@@ -86,23 +190,50 @@ public class BlockStateHelper {
                 }
                 int bid = o.has("id") ? o.get("id").getAsInt() : 0;
                 BlockData bd = new BlockData(name, min, max, def, bid, props);
-                byName.put(name, bd); byMin.put(min, bd);
+                byName.put(name, bd);
             }
-            System.out.println("[数据] BlockStateHelper 已加载 " + byName.size() + " 个方块");
+            // 【性能】构建 O(1) 查找表：stateId -> BlockData / 装饰标记
+            int maxState = 0;
+            for (BlockData bd : byName.values()) if (bd.maxStateId > maxState) maxState = bd.maxStateId;
+            BlockData[] sArr = new BlockData[maxState + 1];
+            boolean[] dArr = new boolean[maxState + 1];
+            for (BlockData bd : byName.values()) {
+                String n = bd.name.startsWith("minecraft:") ? bd.name.substring(10) : bd.name;
+                boolean deco = isDecorationName(n);
+                int hi = Math.min(bd.maxStateId, maxState);
+                for (int s = bd.minStateId; s <= hi; s++) { sArr[s] = bd; dArr[s] = deco; }
+            }
+            byStateArr = sArr;
+            decorationArr = dArr;
+            System.out.println("[数据] BlockStateHelper 已加载 " + byName.size() + " 个方块 (stateId 表 "
+                + (maxState + 1) + " 项)");
         } catch (Exception e) { System.err.println("[错误] BlockStateHelper: " + e.getMessage()); }
     }
 
     public static BlockData getByState(int stateId) {
-        Map.Entry<Integer, BlockData> e = byMin.floorEntry(stateId);
-        if (e == null) return null;
-        BlockData bd = e.getValue();
-        return stateId <= bd.maxStateId ? bd : null;
+        BlockData[] a = byStateArr;
+        if (stateId < 0 || stateId >= a.length) return null;
+        return a[stateId];
+    }
+
+    /**
+     * 该方块的属性表（属性名 → 值域，**按原版声明顺序**）。
+     *
+     * <p>审查用（`blockstates` 用例）：与从原版 jar 导出的属性表逐条对拍。
+     * 注意 `values` 的**顺序即 state id 内的权重顺序**，顺序错 = id 错位，
+     * 所以比对时必须连顺序一起比。
+     *
+     * @return 属性列表；{@code null} 表示方块名未知
+     */
+    public static List<PropDef> propsOf(String name) {
+        BlockData d = byName.get(name);
+        return d == null ? null : d.props;
     }
 
     public static int withProp(int stateId, String prop, String value) {
-        BlockData bd = getByState(stateId); if (bd == null) return stateId;
-        Map<String, String> m = bd.parseState(stateId); m.put(prop, value);
-        return bd.computeState(m);
+        BlockData bd = getByState(stateId);
+        if (bd == null) return stateId;
+        return bd.withProp(stateId, prop, value);
     }
 
     public static int toggleBool(int stateId, String prop) {
@@ -111,8 +242,40 @@ public class BlockStateHelper {
     }
 
     public static String getProp(int stateId, String prop) {
-        BlockData bd = getByState(stateId); if (bd == null) return null;
-        return bd.parseState(stateId).get(prop);
+        BlockData bd = getByState(stateId);
+        return bd == null ? null : bd.getProp(stateId, prop);
+    }
+
+    /**
+     * 【性能】"非固体水面"判定表（water / lava / bubble_column）。
+     *
+     * <p>`Chunk.computeHeightmaps` 每列都要判断"这格算不算 WORLD_SURFACE"，
+     * 旧写法是 `getName(state).equals("water") || ...` —— 每列 1~3 次字符串比较。
+     * 改成按 stateId 预计算的 boolean 表，命中后只是一次数组读。
+     */
+    private static volatile boolean[] FLUID_LIKE = null;
+
+    /** 是否"液体类"（水/岩浆/气泡柱）——用于 WORLD_SURFACE 高度图跳过。 */
+    public static boolean isFluidLike(int stateId) {
+        boolean[] t = FLUID_LIKE;
+        if (t == null) {
+            t = buildFluidLike();
+            FLUID_LIKE = t;
+        }
+        return stateId >= 0 && stateId < t.length && t[stateId];
+    }
+
+    private static boolean[] buildFluidLike() {
+        BlockData[] arr = byStateArr;
+        int n = arr.length;
+        boolean[] t = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            BlockData bd = arr[i];
+            if (bd == null || bd.name == null) continue;
+            String nm = bd.name;
+            t[i] = nm.equals("water") || nm.equals("lava") || nm.equals("bubble_column");
+        }
+        return t;
     }
 
     public static String getName(int stateId) {
@@ -150,9 +313,84 @@ public class BlockStateHelper {
                 || n.contains("conduit") || n.contains("scaffolding") || n.contains("hopper")
                 || n.contains("grindstone") || n.contains("bell") || n.contains("amethyst")
                 || n.contains("soul") && n.contains("torch") || n.contains("light")
-                || n.endsWith("_carpet") || n.contains("azalea") || n.contains("moss")
+                // 【#5 修复】原为 `n.contains("moss")` —— 那是为 moss_carpet(薄地毯)写的，
+                // 却把 **moss_block（完整方块）也误判成非实心**：寻路/碰撞/生物站立全部失效。
+                // 精确到 *_moss_carpet（moss_carpet / pale_moss_carpet）。
+                || n.endsWith("_carpet") || n.contains("azalea") || n.endsWith("moss_carpet")
                 || n.contains("composter") || n.contains("sweet_berry") || n.contains("nether_sprout")) return false;
         return true;
+    }
+
+    // ── 【#48】逐 state 坚固性表（原版 `block/vanilla_sturdy.txt`）────────────────
+    //
+    // ★★★ 这两个谓词**必须逐 state 查表**，不能用 `isSolidOpaque` 之类按方块名猜的近似
+    //   谓词（A5「近似谓词当代理 = 系统性 bug 源」）。反例（原版实测）：
+    //     `oak_fence`      isFaceSturdy(UP)=**false**  canSupportCenter(DOWN)=**true**
+    //     `iron_chain`     isFaceSturdy(UP)=**false**  canSupportCenter(DOWN)=**true**
+    //     `oak_stairs`     isFaceSturdy(UP)=false      canSupportCenter(DOWN)=true
+    //     `oak_slab`(底)   isFaceSturdy(UP)=false      canSupportCenter(DOWN)=true
+    //     `oak_slab`(顶)   isFaceSturdy(UP)=**true**   canSupportCenter(DOWN)=true
+    //     `oak_leaves`/`cobweb`/`rail`/`water`/`air`   两者皆 false
+    //   —— 同一个方块在不同方向上完全不同，按名字猜必然错。
+    //
+    // 位 0 = `state.isFaceSturdy(level, pos, UP)`      （`eog$a.c(Ldvt;Lis;Liz;)Z`）
+    // 位 1 = `Block.canSupportCenter(level, pos, DOWN)`（`dzq.a(Ldwr;Lis;Liz;)Z`）
+    // 位 2 = `block instanceof FallingBlock`（`ecr`）
+    private static volatile byte[] STURDY = null;
+
+    private static byte[] sturdyTable() {
+        byte[] t = STURDY;
+        if (t != null) return t;
+        int[] tmp = new int[30000];
+        int maxId = 0, rows = 0;
+        java.io.File f = new java.io.File("block/vanilla_sturdy.txt");
+        if (!f.isFile()) f = new java.io.File("../block/vanilla_sturdy.txt");
+        if (f.isFile()) {
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    java.nio.file.Files.newInputStream(f.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8))) {
+                String ln;
+                while ((ln = r.readLine()) != null) {
+                    if (!ln.startsWith("S ")) continue;
+                    String[] q = ln.trim().split("\\s+");
+                    if (q.length < 5) continue;
+                    int id = Integer.parseInt(q[1]);
+                    if (id < 0 || id >= tmp.length) continue;
+                    int v = 0;
+                    if ("1".equals(q[2])) v |= 1;
+                    if ("1".equals(q[3])) v |= 2;
+                    if ("1".equals(q[4])) v |= 4;
+                    tmp[id] = v;
+                    if (id > maxId) maxId = id;
+                    rows++;
+                }
+            } catch (Exception e) {
+                System.err.println("[警告] 无法加载 vanilla_sturdy.txt: " + e.getMessage());
+            }
+        }
+        byte[] arr = new byte[maxId + 1];
+        for (int i = 0; i <= maxId; i++) arr[i] = (byte) tmp[i];
+        STURDY = t = arr;
+        if (rows > 0) System.out.println("[数据] 方块坚固性表 " + rows + " 项");
+        return t;
+    }
+
+    /** 原版 `state.isFaceSturdy(level, pos, Direction.UP)`：该方块**顶面**能否作为地基。 */
+    public static boolean faceSturdyUp(int stateId) {
+        byte[] a = sturdyTable();
+        return stateId >= 0 && stateId < a.length && (a[stateId] & 1) != 0;
+    }
+
+    /** 原版 `Block.canSupportCenter(level, pos, Direction.DOWN)`：该方块**底面**能否挂东西。 */
+    public static boolean canSupportCenterDown(int stateId) {
+        byte[] a = sturdyTable();
+        return stateId >= 0 && stateId < a.length && (a[stateId] & 2) != 0;
+    }
+
+    /** 原版 `block instanceof FallingBlock`（沙/砂砾/混凝土粉末）。 */
+    public static boolean isFallingBlock(int stateId) {
+        byte[] a = sturdyTable();
+        return stateId >= 0 && stateId < a.length && (a[stateId] & 4) != 0;
     }
 
     public static int getDefault(String name) {

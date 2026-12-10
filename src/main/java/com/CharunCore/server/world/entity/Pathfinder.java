@@ -30,8 +30,10 @@ public final class Pathfinder {
         int ex = (int) Math.floor(tx), ey = (int) Math.floor(ty), ez = (int) Math.floor(tz);
         if (Math.abs(ex - bx) > 14 || Math.abs(ey - by) > 8 || Math.abs(ez - bz) > 14) return null;
 
-        // 直线已可达则无需绕路
-        if (lineClear(dim, bx, by, bz, ex, ey, ez)) {
+        // 直线已可达则无需绕路。
+        // ★ 但**垂直距离 > 1 时不能走直线捷径**：`lineClear` 只检查"脚格+头格可通行"，
+        //   不检查"脚下有支撑"，否则村民会沿空气柱"悬空上升"（原版 `maxUpStep=1`）。
+        if (Math.abs(ey - by) <= 1 && lineClear(dim, bx, by, bz, ex, ey, ez)) {
             return new int[] { Integer.compare(ex, bx), Integer.compare(ey, by), Integer.compare(ez, bz) };
         }
 
@@ -55,8 +57,26 @@ public final class Pathfinder {
                 int here = WorldManager.getBlockState(dim, nx, ny, nz);
                 int head = WorldManager.getBlockState(dim, nx, ny + 1, nz);
                 if (!passable(here) || !passable(head)) continue;
-                if (d[1] == -1) { // 向下需有落脚实心
-                    if (!passable(WorldManager.getBlockState(dim, nx, ny - 1, nz))) continue;
+
+                // ★★★【村民寻路 · 2026-10-21】对齐原版 `WalkNodeEvaluator`：
+                //   ① **向上**：`maxUpStep = 1`，且**脚下必须有实心支撑**才能起跳
+                //      （旧实现直接放行 `{0,1,0}` 且不查支撑 ⇒ 村民会沿墙"悬空爬升"）；
+                if (d[1] == 1) {
+                    int ground = WorldManager.getBlockState(dim, cur.x, cur.y - 1, cur.z);
+                    if (passable(ground)) continue;      // 无支撑，不能起跳
+                }
+                //   ② **向下**：落点下方必须实心（原版 `maxFallDistance=3`，这里更保守：
+                //      只允许"逐格有支撑的下落"，不会从悬崖直坠）；
+                if (d[1] == -1) {
+                    if (passable(WorldManager.getBlockState(dim, nx, ny - 1, nz))) continue;
+                }
+                //   ③ **对角**：原版要求两侧至少一侧可通行，否则是"穿角"（会卡在墙里）；
+                if (d[0] != 0 && d[2] != 0) {
+                    boolean sideX = passable(WorldManager.getBlockState(dim, nx, cur.y, cur.z))
+                        && passable(WorldManager.getBlockState(dim, nx, cur.y + 1, cur.z));
+                    boolean sideZ = passable(WorldManager.getBlockState(dim, cur.x, cur.y, nz))
+                        && passable(WorldManager.getBlockState(dim, cur.x, cur.y + 1, nz));
+                    if (!sideX && !sideZ) continue;
                 }
                 long nk = key(nx, ny, nz);
                 double ng = cur.g + (d[0] != 0 && d[2] != 0 && d[1] == 0 ? 1.414 : 1.0);
@@ -89,20 +109,32 @@ public final class Pathfinder {
         return new int[] { Integer.compare(ex, bx), Integer.compare(ey, by), Integer.compare(ez, bz) };
     }
 
+    /**
+     * 从 (x0,y0,z0) 到 (x1,y1,z1) 的直线是否全程可通行（脚格 + 头格）。
+     *
+     * <p><b>曾是一个会让服务器线程永久挂死的死循环</b>：旧实现用 2D Bresenham 走 X/Z、
+     * 每轮 `cy += sy` 走 Y，终止条件却是"三轴同时到达终点"。当**垂直距离大于水平距离**
+     * （`|dy| > max(|dx|,|dz|)`）时，X/Z 先到终点并继续越走越远，`cx/cz` 永不回退，
+     * 而 `cy` 早已停在 `y1` —— 循环条件永远不成立，主线程卡死在这一格。
+     *
+     * <p>触发场景极常见：僵尸/骷髅在坑里、目标在高 2 格以上的台子上，
+     * 即"水平距离 1、垂直距离 2"。实测 {@code MobEntity.tick → Pathfinder.step} 直接卡住。
+     *
+     * <p>现改为**按最大轴长采样**：步数固定为 `max(|dx|,|dy|,|dz|)`，逐点插值检查，
+     * 天然有界（最多 steps+1 次），不可能死循环。
+     */
     private static boolean lineClear(DimensionType dim, int x0, int y0, int z0, int x1, int y1, int z1) {
-        int dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0), dz = Math.abs(z1 - z0);
-        int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, sz = z0 < z1 ? 1 : -1;
-        int errX = dx - dz;
-        int cx = x0, cy = y0, cz = z0;
-        while (true) {
+        int dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+        int steps = Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz)));
+        for (int i = 0; i <= steps; i++) {
+            double t = steps == 0 ? 0.0 : (double) i / steps;
+            int cx = x0 + (int) Math.round(dx * t);
+            int cy = y0 + (int) Math.round(dy * t);
+            int cz = z0 + (int) Math.round(dz * t);
             if (!passable(WorldManager.getBlockState(dim, cx, cy, cz))
                     || !passable(WorldManager.getBlockState(dim, cx, cy + 1, cz))) return false;
-            if (cx == x1 && cy == y1 && cz == z1) return true;
-            int e2 = 2 * errX;
-            if (e2 > -dz) { errX -= dz; cx += sx; }
-            if (e2 < dx) { errX += dx; cz += sz; }
-            if (cy != y1) cy += sy;
         }
+        return true;
     }
 
     private static double heur(int x, int y, int z, int ex, int ey, int ez) {

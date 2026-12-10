@@ -17,6 +17,11 @@ public class ItemEntity extends Entity {
     public String itemLore = null;
     public boolean itemUnbreakable = false;
     public int itemGlint = 0;
+    /** 书页组件: 每页一个字符串(页内容可含 \n, 不拼接); 成书另有 itemBookTitle/itemBookAuthor。
+     *  修复"签名成书丢地上/放箱子里再捡起, 页全部丢失"。 */
+    public String[] itemPages = null;
+    public String itemBookTitle = null;
+    public String itemBookAuthor = null;
     public int pickupDelay = 10;
     public int age = 0;
     /** 旋转动画角度(原版: 每 tick 旋转 ~10°) */
@@ -24,6 +29,29 @@ public class ItemEntity extends Entity {
     /** 悬浮 bob 相位 */
     public float bobTimer = 0.0f;
     private static final java.util.Random rng = new java.util.Random();
+
+    /**
+     * 【#69】把战利品表的组件（耐久/附魔/药水/改名）拷到掉落物上。
+     *
+     * <p>★★★ 旧实现只取 `(itemId, count)`：箱子里的损坏弓、附魔书、药水、命名物品
+     * 掉出来/进背包后**组件全部丢失** —— 附魔武器变白板、药水变水瓶。
+     */
+    // MARK_APPLY_LOOT
+    public static void applyLootComponents(ItemEntity ie,
+            com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry e) {
+        if (ie == null || e == null) return;
+        if (e.damage > 0) ie.itemDamage = e.damage;
+        if (e.potion != null) ie.itemPotion = e.potion;
+        if (e.customName != null) ie.itemCustomName = e.customName;
+        if (e.enchants != null && !e.enchants.isEmpty()) {
+            java.util.Map<Integer, Integer> m = new java.util.LinkedHashMap<>();
+            for (java.util.Map.Entry<String, Integer> en : e.enchants.entrySet()) {
+                int id = com.CharunCore.server.utils.BlockManager.getEnchantId(en.getKey());
+                if (id >= 0) m.put(id, en.getValue());
+            }
+            if (!m.isEmpty()) ie.itemEnchants = m;
+        }
+    }
 
     public ItemEntity(int id, double x, double y, double z, int itemId, int count) {
         super(id, 72, x, y, z);
@@ -46,6 +74,11 @@ public class ItemEntity extends Entity {
 
         age++;
         if (pickupDelay > 0) pickupDelay--;
+        // 气泡柱: 掉落物同样被上推/下吸(物品电梯 —— 农场收集线的必需环节)
+        int bubble = com.CharunCore.server.world.FluidEngine
+            .bubbleColumnForce(dim, x, y, z);
+        if (bubble > 0) vy = 0.38;
+        else if (bubble < 0) vy = -0.30;
 
         if (age > 6000) {
             var despawnEvent = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
@@ -114,6 +147,11 @@ public class ItemEntity extends Entity {
                     NetworkHandler.ItemMeta dropMeta = NetworkHandler.ItemMeta.of(
                             itemEnchants, itemPotion, itemCustomName, itemDamage, trimMaterial, trimPattern,
                             itemLore, itemUnbreakable, itemGlint);
+                    if (itemPages != null || itemBookTitle != null) {
+                        dropMeta = dropMeta.withBook(
+                            itemPages == null ? null : java.util.Arrays.asList(itemPages),
+                            itemBookTitle, itemBookAuthor);
+                    }
                     int got = player.pickupItemCount(itemId, count, dropMeta);
                     if (got >= count) {
                         NetworkHandler.broadcastCollect(dim, id, player.eid, count);
@@ -130,14 +168,15 @@ public class ItemEntity extends Entity {
             }
         }
 
-        // Bug18: 原版式世界内掉落物合并 —— 同 id、同维度、距离 <0.6 格、均无组件差异时并堆
-        if ((age & 7) == 0 && itemEnchants == null && itemPotion == null
-                && itemCustomName == null && itemDamage == 0 && trimMaterial < 0 && count > 0) {
+        // Bug18: 原版式世界内掉落物合并 —— 同 id、同维度、距离 <0.6 格、**组件完全一致**才并堆。
+        // ★ 合并判据此前漏了 lore/unbreakable/glint/书页: 两本不同内容/不同 lore 的物品
+        //   会被并成一堆, 其中一组组件被静默吞掉。原版 ItemEntity.merge 只合并
+        //   ItemStack.isSameItemSameComponents 的堆。
+        if ((age & 7) == 0 && sameComponents() && count > 0) {
             for (Entity other : EntityManager.getEntities().values()) {
                 if (!(other instanceof ItemEntity o) || o == this || o.dim != dim) continue;
                 if (o.itemId != itemId || o.count <= 0 || o.pickupDelay > 0) continue;
-                if (o.itemEnchants != null || o.itemPotion != null
-                        || o.itemCustomName != null || o.itemDamage != 0 || o.trimMaterial >= 0) continue;
+                if (!o.sameComponents()) continue;
                 int max = com.CharunCore.server.utils.BlockManager.getStackSize(
                     com.CharunCore.server.utils.BlockManager.itemIdToName(itemId));
                 if (max <= 0) max = 64;
@@ -149,6 +188,33 @@ public class ItemEntity extends Entity {
                 break;
             }
         }
+    }
+
+    /** 掉落物是否"无任何组件差异"(原版并堆条件: 同 id 且组件完全一致)。
+     *  带任何组件(附魔/药水/改名/耐久/纹饰/lore/不可破坏/发光/书页)都不参与世界内并堆。 */
+    public boolean sameComponents() {
+        return itemEnchants == null && itemPotion == null && itemCustomName == null
+                && itemDamage == 0 && trimMaterial < 0
+                && itemLore == null && !itemUnbreakable && itemGlint == 0
+                && itemPages == null && itemBookTitle == null;
+    }
+
+    /** 把内部 ItemMeta 的全部组件拷到掉落物上(丢弃/死亡掉落/溢出的规范入口)。
+     *  EMPTY/ null 时保持原样(调用点本就守卫了 isEmpty)。 */
+    public void applyItemMeta(NetworkHandler.ItemMeta m) {
+        if (m == null || m.isEmpty()) return;
+        itemDamage = m.damage();
+        itemEnchants = m.enchants().isEmpty() ? null : new java.util.HashMap<>(m.enchants());
+        itemPotion = m.potion();
+        itemCustomName = m.customName();
+        trimMaterial = m.trimMaterial();
+        trimPattern = m.trimPattern();
+        itemLore = m.lore();
+        itemUnbreakable = m.unbreakable();
+        itemGlint = m.glint();
+        itemPages = m.pages() == null ? null : m.pages().toArray(new String[0]);
+        itemBookTitle = m.bookTitle();
+        itemBookAuthor = m.bookAuthor();
     }
 
     /** 原版 FlowingFluid.getFlow 近似: 朝更低水位(或溢流边缘)方向推物品, 阻尼后稳态漂速 ~0.05 格/tick。 */

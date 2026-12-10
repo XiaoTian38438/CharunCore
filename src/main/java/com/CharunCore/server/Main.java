@@ -24,6 +24,7 @@ import io.netty.channel.socket.nio.NioServerSocketChannel;
 import java.io.File;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 public class Main {
@@ -48,6 +49,20 @@ public class Main {
                 t.setDaemon(true);
                 return t;
             });
+
+    /* #102-TICK */
+    /** 【#102】时钟 tick 体（时间/天气）。 */
+    private static volatile Runnable clockTask = null;
+    /** 【#102】世界 tick 体（`/tick sprint` 要在一次调度里补跑多次，故提到字段）。 */
+    private static volatile Runnable worldTask = null;
+    /** 【#102】`/tick rate` 要能取消并重建定时任务（周期不可变）。 */
+    private static volatile ScheduledFuture<?> clockFuture = null;
+    private static volatile ScheduledFuture<?> worldFuture = null;
+    /** 上一次世界 tick 的实际开始时刻（纳秒），用于统计"调度器落后多少"。 */
+    private static volatile long lastWorldStartNanos;
+    private static ScheduledExecutorService worldTickScheduler = null;
+    /** 实际生效的周期（毫秒）；与 {@link TickController#periodMs()} 同步。 */
+    private static volatile long tickPeriodMs = TickController.periodMs();
 
     private static io.netty.channel.EventLoopGroup bossGroup;
     private static io.netty.channel.EventLoopGroup workerGroup;
@@ -89,7 +104,7 @@ public class Main {
             System.out.println("[系统] 服务器已关闭");
         }));
 
-        scheduler.scheduleAtFixedRate(() -> {
+        clockTask = () -> {
             try {
             worldAge += 1;
             dayTime   = (dayTime + 1) % 24000;
@@ -164,12 +179,12 @@ public class Main {
                 System.err.println("[Tick] 时钟线程本刻异常(已隔离): " + t);
                 t.printStackTrace();
             }
-        }, 50, 50, TimeUnit.MILLISECONDS);
+        };
+        scheduleClockTask();
 
         // BUG7: 重型世界 tick 单独一个 50ms 节拍(WorldTickScheduler), 与时钟节拍分离。
         // 其自身可被 scheduleAtFixedRate 的背压机制"跳过/合并", 不会反过来冻结服务器时间。
-        ScheduledExecutorService worldTickScheduler =
-            Executors.newSingleThreadScheduledExecutor(r -> {
+        worldTickScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "WorldTickScheduler");
                 t.setDaemon(true);
                 return t;
@@ -182,7 +197,8 @@ public class Main {
             } catch (InterruptedException e) { worldTickScheduler.shutdownNow(); }
         }));
 
-        worldTickScheduler.scheduleAtFixedRate(() -> {
+        worldTask = () -> {
+            TickStats.beginTick();
             // BUG7 彻底修复：本线程(WorldTickScheduler)在做任何区块读写时都禁止触发同步生成
             // (WorldManager 通过 isTickThread() 退化为缓存只读)。这保证世界 tick 无论何时都
             // 不会因"生成新区块"而卡死, TPS 与服务器时间不再冻结。
@@ -208,9 +224,22 @@ public class Main {
                     }
                 }
             } finally {
+                // ★★★【#154】tick 末尾必须统一 flush 一次！
+                //   `sendPacket` 在 tick 线程上只 `write()` 入队（见 NetworkHandler 里 #4 的注释），
+                //   靠本方法把整 tick 的包合并成一次 flush。但**这个方法在生产代码里从未被调用**
+                //   （只有 TestFlushBatching 调）⇒ 世界 tick 产生的包（实体移动、方块更新、音效、
+                //   区块数据）全部滞留在 Netty 出站缓冲里，要等下一次「IO 线程路径的包」顺带 flush
+                //   才出去 ⇒ 实机表现为：**所有交互都有延迟、生物移动一卡一卡、区块不跟着玩家加载**。
+                try {
+                    com.CharunCore.server.network.NetworkHandler.flushAllConnections();
+                } catch (Throwable t) {
+                    runGuarded("flushAllConnections", () -> { throw t; });
+                }
                 WorldManager.unmarkTickThread();
+                TickStats.endTick();
             }
-        }, 50, 50, TimeUnit.MILLISECONDS);
+        };
+        scheduleWorldTask();
 
         System.out.println("[系统] 时间线程已启动");
 
@@ -252,11 +281,15 @@ public class Main {
 
     /** Bug34: 单个 tick 子系统的异常隔离 — 捕获并记录, 绝不让异常逃出杀掉整个周期任务。 */
     private static void runGuarded(String name, Runnable r) {
+        long t0 = System.nanoTime();
         try {
             r.run();
         } catch (Throwable t) {
             System.err.println("[Tick] 子系统 " + name + " 本刻异常(已隔离, tick 继续): " + t);
             t.printStackTrace();
+        } finally {
+            // "帧率忽高忽低"要能定位到具体子系统，否则只能靠猜。
+            TickStats.section(name, System.nanoTime() - t0);
         }
     }
 
@@ -285,6 +318,85 @@ public class Main {
         t.setName("ConsoleReader");
         t.setDaemon(true);
         t.start();
+    }
+
+    // ── 【#102】`/tick` 支撑 ────────────────────────────────────────────────
+
+    /** 建/重建时钟定时任务。 */
+    private static void scheduleClockTask() {
+        ScheduledFuture<?> f = clockFuture;
+        if (f != null) f.cancel(false);
+        clockFuture = scheduler.scheduleAtFixedRate(() -> {
+            // ★ 冻结闸门（时钟侧额度由 clockAllowed 单独扣，见 TickController）
+            if (!TickController.clockAllowed()) return;
+            Runnable body = clockTask;
+            if (body != null) body.run();
+        }, 0, tickPeriodMs, TimeUnit.MILLISECONDS);
+    }
+
+    /** 建/重建世界 tick 定时任务。 */
+    private static void scheduleWorldTask() {
+        ScheduledExecutorService ex = worldTickScheduler;
+        if (ex == null) return;
+        ScheduledFuture<?> f = worldFuture;
+        if (f != null) f.cancel(false);
+        worldFuture = ex.scheduleAtFixedRate(() -> {
+            // ★★★ 冻结闸门：原版 frozen 时整个游戏 tick 都不推进（时间/天气/实体全停）。
+            long now = System.nanoTime();
+            if (lastWorldStartNanos != 0) {
+                TickStats.noteBehind(now - lastWorldStartNanos - (long) (tickPeriodMs * 1_000_000L));
+            }
+            lastWorldStartNanos = now;
+            if (!TickController.beginTick()) return;
+            Runnable body = worldTask;
+            if (body == null) return;
+            body.run();
+            // `/tick sprint`：一次调度里补跑若干 tick（见 TickController 的"已知近似"说明）。
+            for (int i = 0, n = TickController.drainSprint(TickController.SPRINT_BURST); i < n; i++) {
+                body.run();
+            }
+        }, 0, tickPeriodMs, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * 【#102】`/tick rate <n>`：设置目标 tick 速率并重建两个定时任务。
+     *
+     * @return false = 超出原版范围 1..10000
+     */
+    public static boolean setTickRate(int rate) {
+        if (!TickController.setRate(rate)) return false;
+        tickPeriodMs = TickController.periodMs();
+        TickStats.setPeriodMs(tickPeriodMs);
+        scheduleClockTask();
+        scheduleWorldTask();
+        return true;
+    }
+
+    /** 当前主循环周期（毫秒）。 */
+    public static long tickPeriodMs() { return tickPeriodMs; }
+
+    /**
+     * 【#100】睡觉跳夜时清天气（`/time set day` 后原版也会让雨尽快停）。
+     *
+     * <p>★ 本轮（#102）恢复 `Main.java` 时该方法被误删，按 #100 的设计重建：
+     * 停雨 + 停雷 + 降雨强度归零 + 重置天气计时 + 向客户端补发 `game_state_change(2 = 结束降雨)`。
+     */
+    public static void clearWeatherForSleep() {
+        boolean changed = isRaining || isThundering || rainTarget != 0.0;
+        isRaining = false;
+        isThundering = false;
+        rainTarget = 0.0;
+        rainLevel = 0.0;
+        weatherTimer = 12000 + (int) (Math.random() * 156000);
+        if (!changed) return;
+        for (NetworkHandler player : NetworkHandler.players.values()) {
+            if (player.ctx != null && player.ctx.channel().isActive()) {
+                player.sendPacket(player.ctx, 0x26, pb -> {
+                    pb.writeByte((byte) 2);   // 2 = end rain
+                    pb.writeFloat(0.0f);
+                });
+            }
+        }
     }
 
     /** 由控制台 /stop 调用：关闭监听通道与所有线程池, 并退出 JVM。 */

@@ -147,9 +147,6 @@ public final class SpawnerSystem {
     public static void tick() {
         for (Map.Entry<String, SpawnerData> e : SPAWNERS.entrySet()) {
             SpawnerData d = e.getValue();
-            d.delay--;
-            if (d.delay > 0) continue;
-            d.delay = d.minDelay + RND.nextInt(Math.max(1, d.maxDelay - d.minDelay + 1));
 
             String[] parts = e.getKey().split(":");
             DimensionType dim = DimensionType.valueOf(parts[0]);
@@ -175,17 +172,27 @@ public final class SpawnerSystem {
             }
             if (near == null) continue;
 
+            // 原版 MobSpawnerBaseLogic: 冷却递减在"16 格内有玩家"判定之内。
+            // 曾无条件 d.delay-- -> 无人时也在空转, 玩家到位时常常卡在周期中段,
+            // 刷怪塔/烈焰人笼的启动与循环周期因此不稳定。
+            if (d.delay > 0) { d.delay--; continue; }
+            d.delay = d.minDelay + RND.nextInt(Math.max(1, d.maxDelay - d.minDelay + 1));
+
             // 原版: 仅当已设置 SpawnData(刷怪类型) 才刷怪; 空笼子(types=null)绝不刷。
             if (d.types == null || d.types.length == 0) continue;
 
             // Bug43: 原版 MaxNearbyEntities —— 笼子周围(原版 2×spawnRange+1 格盒)同类生物
             // 达上限则本轮不刷。曾无此检查 -> 要塞烈焰人笼高频刷满并漫游出要塞,
             // 表现为"非要塞区域凭空出现烈焰人"。
-            String firstType = d.types[0];
+            // 原版按"该笼所有潜在类型"统计同类数量, 曾只统计 types[0]
+            // -> 多类型笼(僵尸笼等)其余类型不计入上限, 实际刷怪量翻倍。
             int nearby = 0;
             for (var me : EntityManager.getEntities().values()) {
                 if (!(me instanceof MobEntity mob)) continue;
-                if (mob.dim != dim || !firstType.equals(mob.typeName)) continue;
+                if (mob.dim != dim) continue;
+                boolean isPotential = false;
+                for (String t : d.types) { if (t.equals(mob.typeName)) { isPotential = true; break; } }
+                if (!isPotential) continue;
                 double mdx = mob.x - sx, mdy = mob.y - sy, mdz = mob.z - sz;
                 if (mdx * mdx + mdy * mdy + mdz * mdz <= 16 * 16 && ++nearby >= d.maxNearby) break;
             }

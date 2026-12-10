@@ -62,6 +62,11 @@ public class EnderDragonEntity extends LivingEntity {
         this.invulnTicks = 8;
         this.lastDamageSource = source;
         EntityManager.broadcastEntityHurt(this);
+        // ★【#12/#14 修复】同步血量元数据（索引 9, Float）。
+        // 客户端**靠 health<=0 判断进入死亡动画**（`EnderDragonRenderer` 读 `deathTime`，
+        // 而 deathTime 由客户端在 health<=0 后自行递增）—— 旧实现从不发血量，
+        // 客户端永远认为龙是满血 ⇒ 没有死亡爆炸/光束特效，Boss 血条也不刷新。
+        EntityManager.broadcastMetadata(this);
         if (this.health <= 0) {
             this.health = 0;
             this.deathTime = 1;

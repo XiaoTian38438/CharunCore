@@ -58,7 +58,7 @@ public final class OreGenerator {
         this.blackstone = BlockStateHelper.getDefault("blackstone");
     }
 
-    public void generate(Chunk chunk, int chunkX, int chunkZ, RandomSource rng) {
+    public void generate(Chunk chunk, int chunkX, int chunkZ, RandomSource rng, boolean emeraldBiome) {
         int baseX = chunkX * 16;
         int baseZ = chunkZ * 16;
 
@@ -87,7 +87,10 @@ public final class OreGenerator {
         placeOre(chunk, baseX, baseZ, rng, copper, deepslateCopper, 10, 0.0f, -16, 112, true, 16);
         placeOre(chunk, baseX, baseZ, rng, copper, deepslateCopper, 20, 0.0f, -16, 112, true, 16); // large
 
-        placeOre(chunk, baseX, baseZ, rng, emerald, deepslateEmerald, 3, 0.0f, -16, 480, true, 100);
+        // 原版 ore_emerald 带 biome 放置过滤: 只在山地群系出现(见调用方 hasEmeraldBiome)
+        if (emeraldBiome) {
+            placeOre(chunk, baseX, baseZ, rng, emerald, deepslateEmerald, 3, 0.0f, -16, 480, true, 100);
+        }
 
         placeOre(chunk, baseX, baseZ, rng, infestedStone, infestedDeepslate, 9, 0.0f, -64, 63, false, 14);
 

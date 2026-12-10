@@ -25,5 +25,11 @@ public interface RandomSource {
         return (((long)next(26) << 27) + next(27)) * 1.1102230246251565E-16;
     }
     default double nextGaussian() { throw new UnsupportedOperationException(); }
-    default void consumeCount(int count) { for (int i = 0; i < count; i++) next(1); }
+    /**
+     * ★ 原版 {@code RandomSource.consumeCount}（{@code bgr.b(I)}）每次调用
+     * {@code nextInt()}（= {@code next(32)}），<b>不是 {@code next(1)}</b>。
+     * 用 {@code next(1)} 会让消耗掉的底层 draw 数差 32 倍语义 —— 虽然底层
+     * Xoroshiro 每次都是 1 个 nextLong，但别的实现会不同，且语义必须对齐。
+     */
+    default void consumeCount(int count) { for (int i = 0; i < count; i++) nextInt(); }
 }

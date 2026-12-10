@@ -1,0 +1,14 @@
+{
+  "version": "26.12.10",
+  "minJava": 21,
+  "mainClass": "com.CharunCore.server.Main",
+  "jvmArgs": ["-Xms1G", "-Xmx4G"],
+  "dist": {
+    "urls": [
+      "https://github.com/XiaoTian38438/CharunCore/releases/latest/download/charuncore-dist.zip",
+      "https://github.com/XiaoTian38438/CharunCore/releases/download/launcher-26.12.10/charuncore-dist.zip"
+    ],
+    "sha256": "3735da3fa227e2fd2fcd30513eedfadc5928ccefd7c78d564aebcc256214cac7",
+    "size": 70891305
+  }
+}

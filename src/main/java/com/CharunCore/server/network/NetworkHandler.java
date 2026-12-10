@@ -20,7 +20,9 @@ import com.CharunCore.server.plugin.command.CommandSender;
 import com.CharunCore.server.plugin.event.EventManager;
 import com.CharunCore.server.plugin.event.events.BlockBreakEvent;
 import com.CharunCore.server.plugin.event.events.BlockPlaceEvent;
+import com.CharunCore.server.world.RandomTickEngine;
 import com.CharunCore.server.plugin.event.events.EntityDamageByEntityEvent;
+import com.CharunCore.server.plugin.event.events.EntityDamageEvent;
 import com.CharunCore.server.plugin.event.events.InventoryClickEvent;
 import com.CharunCore.server.plugin.event.events.InventoryCloseEvent;
 import com.CharunCore.server.plugin.event.events.PlayerChatEvent;
@@ -57,6 +59,7 @@ import com.CharunCore.server.world.StatisticsManager;
 import com.CharunCore.server.world.WorldManager;
 import com.CharunCore.server.world.chunk.Chunk;
 import com.CharunCore.server.world.entity.ArrowEntity;
+import com.CharunCore.server.world.entity.BoatEntity;
 import com.CharunCore.server.world.entity.EndCrystalEntity;
 import com.CharunCore.server.world.entity.EndDragonFight;
 import com.CharunCore.server.world.entity.EnderDragonEntity;
@@ -66,6 +69,7 @@ import com.CharunCore.server.world.entity.EntityManager;
 import com.CharunCore.server.world.entity.EyeOfEnderEntity;
 import com.CharunCore.server.world.entity.FishingBobberEntity;
 import com.CharunCore.server.world.entity.ItemEntity;
+import com.CharunCore.server.world.entity.ItemFrameEntity;
 import com.CharunCore.server.world.entity.LivingEntity;
 import com.CharunCore.server.world.entity.MinecartEntity;
 import com.CharunCore.server.world.entity.MobEntity;
@@ -201,6 +205,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private int commandBlockWindowId = -1;
     /** 村民交易：windowId → 会话（村民 eid / 选中交易 / 容器槽位）。 */
     private final java.util.Map<Integer, MerchantSession> openMerchants = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 打开中的坐骑背包窗口：windowId -> 坐骑 eid（驴/骡/羊驼）。 */
+    private final java.util.Map<Integer, Integer> openHorses = new java.util.concurrent.ConcurrentHashMap<>();
     /** 当前玩家打开的村民交易窗口（select_trade 无 windowId 字段，靠此定位）。 */
     public int merchantWindowId = -1;
     /** 插件自定义容器: windowId → Inventory (plugin.api)。点击/关闭/槽位读写全链路路由。 */
@@ -348,12 +354,16 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             int id = com.CharunCore.server.utils.BlockManager.getEnchantId(e.getKey());
             if (id > 0) ench.put(id, e.getValue());
         }
-        return ItemMeta.of(ench, null,
+        ItemMeta base = ItemMeta.of(ench, null,
                 pm.hasDisplayName() ? pm.getDisplayName() : null,
                 pm.getDamage(), -1, -1,
                 pm.hasLore() ? String.join("\n", pm.getLore()) : null,
                 pm.isUnbreakable(),
                 pm.getGlintOverride() == null ? 0 : (pm.getGlintOverride() ? 1 : -1));
+        if (pm.hasPages() || pm.getBookTitle() != null) {
+            base = base.withBook(pm.getPages(), pm.getBookTitle(), pm.getBookAuthor());
+        }
+        return base;
     }
 
     /** 内部 ItemMeta → plugin.api.ItemMeta(附魔 id 转名)。B1: 带扩展组件。 */
@@ -438,7 +448,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
         }
         if (hasGlint) {
-            pb.writeVarInt(21);
+            pb.writeVarInt(20);
             pb.writeBoolean(meta.getGlintOverride());
         }
     }
@@ -447,7 +457,17 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private static final class MerchantSession {
         final int villagerEid;
         int selectedTrade = 0;
-        final int[] slots = new int[6]; // [resultId,resultCount, in1Id,in1Count, in2Id,in2Count]
+        /**
+         * 商人容器 3 个槽位的物品，按**原版 `MerchantMenu` 的槽位顺序**排列：
+         * <pre>[in1Id,in1Count, in2Id,in2Count, resultId,resultCount]</pre>
+         * ★★★ 原版槽位由 `diu`(MerchantMenu) 构造器逐行确认：
+         * {@code new dji(trader,0,136,37)} = 输入1、{@code new dji(trader,1,162,37)} = 输入2、
+         * {@code new div(...trader,2,220,37)} = **结果槽(2)**。
+         * 旧实现把结果放在内部索引 0，而发送时按 {@code slots[i*2] → 容器槽 i}，
+         * 结果就是**三个槽整体反序**：客户端左输入格显示结果、点输出格毫无反应
+         * （反而点左输入格会成交）。
+         */
+        final int[] slots = new int[6];
         int version = 0;
         MerchantSession(int villagerEid) { this.villagerEid = villagerEid; }
     }
@@ -476,7 +496,35 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     final java.util.concurrent.ConcurrentLinkedDeque<long[]> pendingChunkSends =
             new java.util.concurrent.ConcurrentLinkedDeque<>();
     private final java.util.Set<Long> queuedChunkKeys = ConcurrentHashMap.newKeySet();
+    private final java.util.Set<Long> inFlightChunkKeys = ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.ConcurrentLinkedQueue<Object[]> readyChunkSends =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private static final boolean LEGACY_UNLOAD_CHUNK_ORDER =
+            Boolean.getBoolean("charun.legacyUnloadChunkOrder");
+    private static final boolean LEGACY_CHUNK_PUMP =
+            Boolean.getBoolean("charun.legacyChunkPump");
     private final int VIEW_DISTANCE = ServerConfig.viewDistance;
+
+    /** 【#94】客户端品牌（来自 `minecraft:brand` 自定义负载，如 "vanilla" / "fabric"）。 */
+    public String clientBrand = "";
+
+    /** 【#93 红测开关】复现旧行为：忽略 client_information（视距/主手/聊天设置全不生效）。 */
+    private static final boolean LEGACY_CLIENT_INFO = Boolean.getBoolean("charun.legacyClientInfo");
+
+    /**
+     * 【#93】本连接**实际生效**的视距。
+     *
+     * <p>原版 `Player#requestedViewDistance` = `min(服务端 view-distance, 客户端渲染距离)`，
+     * 客户端渲染距离来自 {@code ServerboundClientInformationPacket} 的 `viewDistance` 字节。
+     * 旧实现只用服务端配置 ⇒ 低配客户端（渲染 4~6 区块）会被强行塞 12 区块，
+     * 进服卡顿/内存暴涨；而高配客户端也拿不到更大的视距。
+     */
+    private int effectiveViewDistance() {
+        if (LEGACY_CLIENT_INFO || data == null || data.clientViewDistance <= 0) {
+            return ServerConfig.viewDistance;
+        }
+        return Math.max(2, Math.min(ServerConfig.viewDistance, data.clientViewDistance));
+    }
     public float health = 20.0f;
 
     public int gameMode = 1; // 默认创造模式
@@ -486,7 +534,26 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     public boolean wasOnGround = true;
     public boolean sprinting = false;
     private int foodTickTimer = 0;
+
+    /**
+     * #1/#8: 高频交互路径的调试日志总开关，默认**关闭**。
+     *
+     * <p>下列日志位于"每次点击/右键/破坏方块"都会走的路径上（合成格点击、方块交互、
+     * 挖掘状态追踪），正常游戏每秒可触发数十至上百次，{@code System.out.println}
+     * 是同步 IO，直接阻塞主线程 —— 是"合成有延迟"(#1) 与全服卡顿(#8) 的叠加放大源。
+     *
+     * <p>排查时用 {@code -Dcharun.debugInteract=1} 打开，与既有的
+     * {@code charun.debugPkt} 保持同一风格。
+     */
+    static final boolean DEBUG_INTERACT =
+            Boolean.parseBoolean(System.getProperty("charun.debugInteract", "0"));
     private int starveTimer = 0;
+    /** #60：难度是否被锁定（原版 lock_difficulty 包）。 */
+    private static boolean difficultyLocked = false;
+    /** #60：客户端加载完成（原版 player_loaded 包，空载荷）。 */
+    private boolean playerLoaded = false;
+    /** 客户端当前打开的进度界面标签页（`seen_advancements` 0x31，null = 界面已关闭）。 */
+    private String openedAdvancementTab = null;
     public boolean isDead = false;
     private float fallDistance = 0.0f;
     // invulnTicks：简单无敌帧，防连续击杀
@@ -515,14 +582,27 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     public long lastDamageTime = 0L;
     public String lastDamageType = null;
     private int portalTimer = 0;
+    /**
+     * #26: 传送门"重新武装"标志。
+     *
+     * <p>原版 {@code PortalProcessor} 在玩家被传送后要求玩家**先离开传送门**，
+     * 下次进入才重新开始 80 tick 倒计时。项目此前只靠 {@code portalTimer = -300}
+     * 做冷却，但目的地恰好把玩家放在门里/门口 —— 冷却一过（5 秒）倒计时立刻重新攒满，
+     * 于是又被传回去，来回震荡，玩家感觉"进了传送门就消失"。
+     */
+    private boolean portalArmed = true;
     /** 弓开始拉弦的时间戳 (0 = 未拉弓)。 */
     private long bowChargeStart = 0L;
     /** 弩开始蓄力的时间戳 (0 = 未蓄力)。 */
     private long crossbowChargeStart = 0L;
+    /** 【#189】三叉戟蓄力起点（原版和弓一样：按住蓄力、松手才投掷，满 10 刻才有效）。 */
+    private long tridentChargeStart = 0L;
     /** 是否正在使用物品 (拉弓/吃东西), 用于同步实体元数据。 */
     private boolean usingItem = false;
     /** 是否举盾格挡。 */
     private boolean isBlocking = false;
+    /** 斧头击穿盾牌后的失效刻数(原版 100 tick = 5 秒), 期间格挡无效。 */
+    private int shieldCooldownTicks = 0;
     public boolean godMode = false;
     public boolean isAfk = false;
     public double lastDeathX = 0, lastDeathY = 0, lastDeathZ = 0;
@@ -551,6 +631,40 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     /** Elytra fall-flying state; set by client start_elytra_flying action. */
     private boolean fallFlying = false;
 
+    /** 仅测试用：FarmHarness 注册的假玩家（无真实连接，但参与"全员入睡"统计）。 */
+    public boolean testPlayer = false;
+
+    /** 是否正在睡觉（原版 {@code Player.isSleeping}）。睡觉中 pose=SLEEPING(2)。 */
+    public boolean sleeping = false;
+    /** 床头坐标（原版 {@code Player.getSleepingPos}）；null = 没在睡。 */
+    private int[] sleepingPos = null;
+    /** 已连续入睡的 tick 数（原版 Player.sleepCounter 的等价物，用于"先躺下再天亮"）。 */
+    private int sleepTicks = 0;
+    /**
+     * 最小睡眠时长（tick）。
+     *
+     * <p>原版客户端躺下时有约 0.5s 的**黑屏渐入 + 摄像机转到床上**，然后才天亮。
+     * 之前取 20（1 秒）实测仍像"点一下床就天亮"——渐变还没画完就被叫起来了。
+     * 取 60（3 秒）：足够客户端完成"躺下 → 变暗 → 天亮"的完整过渡，
+     * 又不会让玩家觉得卡住。
+     */
+    /**
+     * "躺够多久才算深度睡眠"（原版 {@code ServerPlayer.isSleepingLongEnough}）。
+     *
+     * <p>★★★【#100 修复】原版判据是 {@code sleepCounter >= 100}——`ddm.gP()` 字节码：
+     * {@code isSleeping() && this.cF >= bipush 100}；而 {@code ddm.tick()} 里
+     * {@code ++sleepCounter; if (>100) = 100;}。旧实现写 **60** ⇒ 跳夜比原版早 2 秒
+     * （3s vs 5s），实机观感是"刚躺下天就亮"。
+     */
+    private static final int MIN_SLEEP_TICKS =
+        Boolean.getBoolean("charun.legacySleep") ? 60 : 100;
+    /** 红测开关：{@code -Dcharun.legacySleepPos=true} 恢复"只发 Pose 不发 SLEEPING_POS_ID(14)"的旧行为。 */
+    public static boolean LEGACY_SLEEP_POS = Boolean.getBoolean("charun.legacySleepPos");
+    /** 红测开关：{@code -Dcharun.legacyBedBe=true} 恢复"placeBed 不创建 minecraft:bed 方块实体"的旧行为。 */
+    public static boolean LEGACY_BED_BE = Boolean.getBoolean("charun.legacyBedBe");
+    /** 上一 tick 的"全员入睡"状态，用于只在状态翻转时跳一次夜晚。 */
+    private static boolean allSleepingLatched = false;
+
     private int carriedItemId = 0;
     private int carriedItemCount = 0;
     /** 当前抛出的钓鱼浮标 entity id(-1 表示未钓鱼)。 */
@@ -569,6 +683,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private int carriedTrimPattern = -1;
     /** B1: 光标扩展组件(lore/unbreakable/glint) —— 与 ItemMeta 快照同步搬运。 */
     private String carriedLore = null;
+    /** 光标上物品的书页/成书信息（拿起书再放下不应丢内容）。 */
+    private java.util.List<String> carriedPages = null;
+    private String carriedBookTitle = null;
+    private String carriedBookAuthor = null;
     private boolean carriedUnbreakable = false;
     private int carriedGlint = 0;
 
@@ -576,16 +694,24 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
      *  B1: 扩展组件 lore(多行 \n 分隔)/不可破坏/发光(-1 无,0 强制关,1 强制开)随快照全链路搬运。 */
     public record ItemMeta(java.util.Map<Integer, Integer> enchants, String potion, String customName,
                            int damage, int trimMaterial, int trimPattern,
-                           String lore, boolean unbreakable, int glint) {
+                           String lore, boolean unbreakable, int glint,
+                           java.util.List<String> pages, String bookTitle, String bookAuthor) {
         public static final ItemMeta EMPTY =
-                new ItemMeta(java.util.Map.of(), null, null, 0, -1, -1, null, false, 0);
+                new ItemMeta(java.util.Map.of(), null, null, 0, -1, -1, null, false, 0, null, null, null);
         public boolean isEmpty() {
             return damage == 0 && trimMaterial < 0 && trimPattern < 0
                     && (potion == null || potion.isEmpty())
                     && (customName == null || customName.isEmpty())
                     && (lore == null || lore.isEmpty())
                     && !unbreakable && glint == 0
-                    && (enchants == null || enchants.isEmpty());
+                    && (enchants == null || enchants.isEmpty())
+                    && (pages == null || pages.isEmpty())
+                    && bookTitle == null;
+        }
+        /** 附带书页信息（record 不可变，用工厂产生新实例）。 */
+        public ItemMeta withBook(java.util.List<String> pg, String title, String author) {
+            return new ItemMeta(enchants, potion, customName, damage, trimMaterial, trimPattern,
+                    lore, unbreakable, glint, pg, title, author);
         }
         public static ItemMeta of(java.util.Map<Integer, Integer> enchants, String potion,
                                   String customName, int damage, int trimM, int trimP) {
@@ -595,15 +721,20 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                                   String customName, int damage, int trimM, int trimP,
                                   String lore, boolean unbreakable, int glint) {
             ItemMeta m = new ItemMeta(enchants == null ? java.util.Map.of() : enchants,
-                    potion, customName, damage, trimM, trimP, lore, unbreakable, glint);
+                    potion, customName, damage, trimM, trimP, lore, unbreakable, glint,
+                    null, null, null);
             return m.isEmpty() ? EMPTY : m;
         }
     }
 
     private ItemMeta carriedSnapshot() {
-        return ItemMeta.of(carriedEnchants, carriedPotionType, carriedCustomName,
+        ItemMeta base = ItemMeta.of(carriedEnchants, carriedPotionType, carriedCustomName,
                 carriedDamage, carriedTrimMaterial, carriedTrimPattern,
                 carriedLore, carriedUnbreakable, carriedGlint);
+        if (carriedPages != null || carriedBookTitle != null) {
+            base = base.withBook(carriedPages, carriedBookTitle, carriedBookAuthor);
+        }
+        return base;
     }
 
     private void loadCarriedFrom(ItemMeta m) {
@@ -617,6 +748,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         carriedLore = m.lore();
         carriedUnbreakable = m.unbreakable();
         carriedGlint = m.glint();
+        carriedPages = m.pages();
+        carriedBookTitle = m.bookTitle();
+        carriedBookAuthor = m.bookAuthor();
     }
 
     private void clearCarriedMeta() {
@@ -629,6 +763,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         carriedLore = null;
         carriedUnbreakable = false;
         carriedGlint = 0;
+        carriedPages = null;
+        carriedBookTitle = null;
+        carriedBookAuthor = null;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -664,6 +801,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             // 1. 保存最终位置
             if (data != null) { data.x = x; data.y = y; data.z = z; }
             savePlayerData();
+            // 末影箱立即落盘并释放内存(不必等 100 tick 周期刷新)
+            ContainerStore.saveEnderChestOnLogout(this.uuid);
             // 成就系统：清理内存态 (P12)
             AdvancementManager.onLogout(this.uuid);
 
@@ -834,10 +973,24 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     }
 
     private void finishLoginHandshake(ChannelHandlerContext ctx) {
+        this.remoteIp = ipOf(ctx);
+        String ipBan = BanList.checkBannedIp(this.remoteIp);
+        if (ipBan != null) {
+            System.out.println("[登录] 拒绝封禁 IP " + this.remoteIp + " (" + username + "): " + ipBan);
+            sendLoginDisconnect(ctx, "你的 IP 已被封禁: " + ipBan);
+            return;
+        }
         String banReason = BanList.checkBanned(uuid, username);
         if (banReason != null) {
             System.out.println("[登录] 拒绝封禁玩家 " + username + ": " + banReason);
             sendLoginDisconnect(ctx, "你已被封禁: " + banReason);
+            return;
+        }
+        // 原版白名单: 开关打开后非白名单玩家一律拒绝(原版同样不给 OP 开后门)
+        if (com.CharunCore.server.command.WhiteList.enabled()
+                && !com.CharunCore.server.command.WhiteList.isWhitelisted(uuid, username)) {
+            System.out.println("[登录] 拒绝非白名单玩家 " + username);
+            sendLoginDisconnect(ctx, "你不在服务器白名单中");
             return;
         }
         NetworkHandler existing = players.get(uuid);
@@ -924,15 +1077,36 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     // =========================================================================
 
     private void handlePlay(ChannelHandlerContext ctx, PacketBuffer in, int id) {
-        // 死亡状态过滤：只允许重生请求、keep-alive、 teleport confirm
+        // 死亡状态过滤：只允许重生请求、keep-alive、传送确认
         if (this.isDead) {
-            if (id == 0x0B) { /* client_command: respawn handled below */ }
-            else if (id == 0x00 || id == 0x1B) { /* keep-alive / teleport confirm */ }
-            else { return; }
+            // ★★★【#7 修复】死亡状态只放行 3 类包，其余丢弃；放行的包必须**继续往下走**
+            // 到真正的处理器。
+            // 旧实现：`if (id == 0x0B) { /* respawn handled below */ }` 是**空体**，
+            // 且下面的 `else if (id == 0x00) { ... }` 整条链**挂在 isDead 判断上** ——
+            // 于是 isDead==true 时整条链被跳过；而重生分支恰在链里（`else if (id == 0x0B)`，
+            // 自身还要求 `action == 0 && this.isDead`）⇒ **重生分支永远不可达（死代码）**。
+            // 症状：死亡后客户端发 client_command(action=0) 被静默吞掉，服务端从不执行
+            // teleportPlayer ⇒ 客户端自行预测到世界出生点 ⇒ 表现为"床设置的重生点不生效"（#7）。
+            if (id != 0x0B && id != 0x00 && id != 0x1B) return;
         }
 
         if (id == 0x00) {
-            // Teleport confirm — ignore
+            // Bug34: 客户端传送确认 (ServerboundAcceptTeleportationPacket)。
+            // 包ID 权威依据: 反编译原版 GameProtocols(混淆名 aia) 的 serverbound 注册表,
+            // aid(ServerboundAcceptTeleportationPacket) 排在第 0 位 -> id=0x00。
+            // 与既有 keep-alive=0x1B / client_command=0x0B / player_input=0x2A 同表校验通过。
+            handleAcceptTeleport(in.readVarInt());
+        }
+
+        else if (id == 0x0A) {
+            // #24: 客户端区块批次确认 (ServerboundChunkBatchReceivedPacket)。
+            // 包ID 权威依据: 反编译原版 GameProtocols(混淆名 aia) 的 serverbound 注册表,
+            // aim(ServerboundChunkBatchReceivedPacket) 排在第 10 位 -> id=0x0A
+            // (index 0 = aid = AcceptTeleportation, 与项目既有 0x00 一致, 交叉验证成立)。
+            // 原版 PlayerChunkSender(ayd).onChunkBatchReceivedByClient(float) 会用它
+            // 调整每 tick 区块配额; 项目不做自适应, 只需**消费**该包, 否则 Netty 解码器
+            // 之外的逻辑会把它当未知包丢弃(无副作用, 但显式处理可避免误判)。
+            in.readFloat();
         }
 
         else if (id == 0x0B) { // Client Command (客户端请求操作)
@@ -956,6 +1130,12 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 this.fireTicks = 0;
                 this.lastDamageAmount = 0.0f;
                 this.bowChargeStart = 0L;
+                // 原版死亡清空全部状态效果; 曾残留 -> 带着中毒/再生重生,
+                // 且吸收心(absorption)与 health_boost 抬高的上限都不会复位。
+                for (String eff : new java.util.ArrayList<>(activeEffects.keySet())) removeEffect(eff);
+                this.absorption = 0.0f;
+                this.maxHealth = 20.0f;
+                this.shieldCooldownTicks = 0;
 
                 // 0. 计算复活维度: 已设置复活点(主世界床/下界重生锚)则使用其维度; 否则用主世界出生点
                 DimensionType respawnDim;
@@ -985,6 +1165,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     }
                 }
                 this.portalTimer = -300;
+                this.portalArmed = true;   // #26: 重生后重新武装传送门
 
                 // 1. 发送 Respawn (0x50) — CommonPlayerSpawnInfo + dataKept
                 sendPacket(ctx, 0x50, pb -> {
@@ -1071,10 +1252,15 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 });
 
                 // 4. 【修复】重生后需要重新加载周围的chunk数据，否则客户端会无限加载
-                ctx.executor().execute(() -> {
-                    resetChunkSendQueue();
-                    sendInitialChunks(ctx);
-                });
+                // ★ ctx 可能为 null（玩家已断开，或无头测试的假玩家）。原先直接 ctx.executor()
+                //   会抛 NPE 并**中断整个重生流程**（坐标传送 1089 之后的收尾全部丢失），
+                //   表现为"死亡后点了重生但人没动"。ctx 为空时跳过（本就无处可发）。
+                if (ctx != null) {
+                    ctx.executor().execute(() -> {
+                        resetChunkSendQueue();
+                        sendInitialChunks(ctx);
+                    });
+                }
             }
         }
 
@@ -1084,6 +1270,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
 
         // ── Movement ─────────────────────────────────────────────────────────
+        // Bug34: 原版在收到传送确认前**丢弃一切移动包**(见 updateAwaitingTeleport)。
+        // 此前本项目只发传送包、不等确认, 客户端自视位置一旦与服务端漂移就永不收敛。
         else if (id == 0x1D) { // move_player_pos
             double rx = in.getBuffer().readDouble();
             double ry = in.getBuffer().readDouble();
@@ -1091,7 +1279,13 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             this.onGround = (in.getBuffer().readByte() & 1) != 0;
             // Bug34: 拒绝非有限/越界坐标 —— 曾 NaN 直接进 x/y/z 并被存进 playerdata,
             // 客户端被传送到 NaN 后物理坏死(F5 看不见自己/无法移动/相机错位), 重进仍坏。
-            if (validPlayerPos(rx, ry, rz) && this.riddenEntity == null) { x = rx; y = ry; z = rz; handleMove(); }
+            receivedMovePackets++;   // 计数在丢弃之前: 用于"客户端已动= 已收到传送"的兜底
+            if (awaitingTeleportPos != null) return;   // 等待确认: 丢弃移动包(对齐原版)
+            if (validPlayerPos(rx, ry, rz) && this.riddenEntity == null) {
+                double[] c = clampToBorder(rx, rz);
+                x = c[0]; y = ry; z = c[1];
+                handleMove();
+            }
         }
         else if (id == 0x1E) { // move_player_pos_rot
             double rx = in.getBuffer().readDouble();
@@ -1100,8 +1294,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             float ryaw = in.getBuffer().readFloat();
             float rpitch = in.getBuffer().readFloat();
             this.onGround = (in.getBuffer().readByte() & 1) != 0;
+            receivedMovePackets++;
+            if (awaitingTeleportPos != null) return;   // 同上
             if (validPlayerPos(rx, ry, rz) && this.riddenEntity == null) {
-                x = rx; y = ry; z = rz;
+                double[] c = clampToBorder(rx, rz);
+                x = c[0]; y = ry; z = c[1];
                 if (Float.isFinite(ryaw)) yaw = ryaw;
                 if (Float.isFinite(rpitch)) pitch = rpitch;
                 handleMove();
@@ -1111,6 +1308,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             float ryaw = in.getBuffer().readFloat();
             float rpitch = in.getBuffer().readFloat();
             this.onGround = (in.getBuffer().readByte() & 1) != 0;
+            receivedMovePackets++;
+            if (awaitingTeleportPos != null) return;   // 同上
             if (Float.isFinite(ryaw) && Float.isFinite(rpitch)) { yaw = ryaw; pitch = rpitch; broadcastMove(); }
         }
         else if (id == 0x20) { // move_player_status_only (只报着地状态)
@@ -1127,6 +1326,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (shift != this.isSneaking) {
                 setSneaking(shift);
             }
+            // 滑翔中按潜行 → 停止滑翔（原版行为）。此前这条挂在 0x29 的 "STOP_SNEAKING" 分支上，
+            // 但 1.21 起下蹲只走 player_input，那个分支实际被客户端用 START_SPRINTING(action=1) 触发，
+            // 等于"一按疾跑就掉出滑翔"。此处挂回真正的潜行路径。
+            if (shift && fallFlying) stopElytra();
             // 矿车骑乘: W 前进 / S 后退 (原版 Boat/Minecart 由 player_input 驱动;
             // 曾只靠 vehicle_move 的 yaw 点积, 玩家在车内不动视角时 throttle 恒 0 -> 无法开动)。
             if (this.riddenEntity instanceof MinecartEntity mc2) {
@@ -1158,10 +1361,154 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
         }
 
+        else if (id == 0x22) { // paddle_boat: boolean left, boolean right（#62）
+            boolean left = in.getBuffer().readBoolean();
+            boolean right = in.getBuffer().readBoolean();
+            if (this.riddenEntity instanceof BoatEntity boat) {
+                boat.paddleLeft = left;
+                boat.paddleRight = right;
+            }
+        }
+        else if (id == 0x31) { // seen_advancements: varint action(0=OPENED_TAB,1=CLOSED_SCREEN) [+ identifier]
+            // 线格式依据：`ajp`(`ServerboundSeenAdvancementsPacket`) 的读取构造器
+            //   `wx.b(ajp$a.class)` = 按 varint 序号读枚举；仅当 action == OPENED_TAB 时再 `wx.q()` 读 Identifier。
+            // 原版 `ayi.a(ajp)` 只做两件事：`abb.a(...)` 计数统计 + 校验 tab 是否存在，
+            // **不改变任何玩法状态** ⇒ 这里同样只解析、记录当前打开的 tab（供 /advancement 与统计用）。
+            int action = in.readVarInt();
+            String tab = action == 0 ? in.readString() : null;
+            if (action == 0) this.openedAdvancementTab = tab;
+            else this.openedAdvancementTab = null;
+        }
+
+        // ── #60 补齐的 6 个服务端 play 包（id 真值见 proto/vanilla_serverbound_play_ids.txt）──
+        else if (id == 0x03) { // change_difficulty: byte difficulty（客户端难度界面）
+            int d = in.getBuffer().readByte() & 0xFF;
+            if (d <= 3) {
+                Main.difficulty = d;
+                for (NetworkHandler p : players.values()) {
+                    p.sendPacket(p.ctx, 0x0A, pb -> {
+                        pb.writeByte(d);
+                        pb.writeBoolean(difficultyLocked);
+                    });
+                }
+            }
+        }
+        else if (id == 0x1C) { // lock_difficulty: boolean locked
+            difficultyLocked = in.getBuffer().readBoolean();
+            for (NetworkHandler p : players.values()) {
+                p.sendPacket(p.ctx, 0x0A, pb -> {
+                    pb.writeByte(Main.difficulty);
+                    pb.writeBoolean(difficultyLocked);
+                });
+            }
+        }
+        else if (id == 0x05) { // chat_ack: varint 待确认的聊天偏移
+            in.readVarInt();
+        }
+        else if (id == 0x0C) { // client_tick_end: 空载荷（1.21.2+ 客户端 tick 边界通知）
+            // 服务端不需要回应；显式消费即可（旧实现直接落到链尾被忽略，行为等价）
+        }
+        else if (id == 0x0D) { // client_information
+            if (LEGACY_CLIENT_INFO) {   // 红测：复现旧行为（整条丢弃，字段全部保持默认）
+                in.getBuffer().skipBytes(in.getBuffer().readableBytes());
+                return;
+            }
+            // 【#93】原版 `awp`(ClientInformation) 的 `<init>(FriendlyByteBuf)` 逐字段（javap 确认）：
+            //   readUtf(16) / readByte / readEnum(ChatVisiblity) / readBoolean /
+            //   readUnsignedByte / readEnum(HumanoidArm) / readBoolean / readBoolean / readEnum(ParticleStatus)
+            // ★★★ 旧实现**整条忽略** ⇒ 视距、主手、聊天可见性、皮肤部件、粒子设置全部不生效。
+            String lang        = in.readString();
+            int viewDist       = in.readByte();                       // 有符号 byte
+            int chatVis        = in.readVarInt();                     // ChatVisiblity 枚举
+            boolean chatColor  = in.readBoolean();
+            int skin           = in.getBuffer().readUnsignedByte();   // 无符号 byte
+            int mainHand       = in.readVarInt();                     // HumanoidArm 枚举
+            boolean textFilter = in.readBoolean();
+            boolean listing    = in.readBoolean();
+            int particles      = in.readVarInt();                     // ParticleStatus 枚举
+            if (data != null) {
+                data.clientLanguage     = lang;
+                // 原版 `Mth.clamp(viewDistance, 2, 32)`；0/负数视为未知
+                data.clientViewDistance = viewDist <= 0 ? 0 : Math.min(32, Math.max(2, viewDist));
+                data.chatVisibility     = chatVis;
+                data.chatColors         = chatColor;
+                data.skinParts          = skin;
+                data.mainHand           = (mainHand == 0) ? 0 : 1;
+                data.textFiltering      = textFilter;
+                data.allowsListing      = listing;
+                data.particleStatus     = particles;
+            }
+        }
+        // ── 【#94】显式消费此前"静默落空"的 9 个包 ──────────────────────────────
+        //   旧实现靠 `handlePlay` 没有 default 分支来"忽略"，行为上等价于丢弃；
+        //   但那样既不能记录客户端品牌，也无法回应 ping，且审计时看不出是否处理过。
+        else if (id == 0x25) { // ping_request：long time → 原样回 pong_response(0x3C)
+            long time = in.getBuffer().readLong();
+            final long t = time;
+            sendPacket(ctx, 0x3C, pb -> pb.writeLong(t));
+        }
+        else if (id == 0x2C) { // pong：ServerboundPongPacket 的 `int id`（与 0x25 不是一回事）
+            in.readVarInt();
+        }
+        else if (id == 0x15) { // custom_payload：Identifier 通道 + 余下负载
+            // 原版 `aby`(ServerboundCustomPayloadPacket) = Identifier + 原始字节。
+            // `minecraft:brand` 的负载是一个 String（客户端品牌），记下来供 F3/日志用。
+            String channel = in.readString();
+            if ("minecraft:brand".equals(channel) && in.getBuffer().readableBytes() > 0) {
+                try {
+                    this.clientBrand = in.readString();
+                } catch (Throwable ignored) {
+                    in.getBuffer().skipBytes(in.getBuffer().readableBytes());
+                }
+            } else if (in.getBuffer().readableBytes() > 0) {
+                in.getBuffer().skipBytes(in.getBuffer().readableBytes());
+            }
+        }
+        else if (id == 0x02) { // bundle_item_selected：varint 槽位
+            in.readVarInt();
+        }
+        else if (id == 0x09) { // chat_session_update：UUID + Instant + 公钥 + 签名，本项目不校验签名
+            in.getBuffer().skipBytes(in.getBuffer().readableBytes());
+        }
+        else if (id == 0x0F) { // configuration_acknowledged：空载荷
+        }
+        else if (id == 0x14) { // cookie_response：Identifier + Optional<byte[]>
+            in.getBuffer().skipBytes(in.getBuffer().readableBytes());
+        }
+        else if (id == 0x16) { // debug_subscription_request：标识符列表
+            in.getBuffer().skipBytes(in.getBuffer().readableBytes());
+        }
+        else if (id == 0x30) { // resource_pack：UUID(16B) + Action varint（本项目不发资源包）
+            in.getBuffer().skipBytes(16);
+            in.readVarInt();
+        }
+        else if (id == 0x13) { // container_slot_state_changed: varint slotId, varint containerId, bool newState
+            in.readVarInt();
+            in.readVarInt();
+            in.getBuffer().readBoolean();
+        }
+        else if (id == 0x2B) { // player_loaded: 空载荷（客户端"加载地形"完成）
+            this.playerLoaded = true;
+        }
+
         // ── CHAT / COMMANDS ──────────────────────────────────────────────────
         else if (id == 0x06) { // Chat Command (客户端发送 / 指令)
                 String cmd = in.readString();
                 handleCommand(ctx, cmd);
+        }
+        else if (id == 0x07) { // chat_command_signed（1.21 聊天签名变体）
+            // `aij`(ServerboundChatCommandSignedPacket) 反编译：
+            //   this(readUtf(), readInstant(), readLong(), new ek(buf), new yp.b(buf))
+            //   = command, timestamp, salt, ArgumentSignatures, LastSeenMessages.Ack
+            // ★ **命令串是第一个字段**；签名与"已见消息回执"本项目不校验（离线/无签名服务器），
+            //   读完命令后直接丢弃剩余字节即可，不需要逐字段解析。
+            //   ★ 若客户端启用了聊天签名（服务端 enforce-secure-profile=true），
+            //     指令会走**这条包**而不是 0x06 —— 不处理它 = 所有指令静默失效。
+            String cmd = in.readString();
+            if (in.getBuffer().readableBytes() > 0) {
+                in.getBuffer().skipBytes(in.getBuffer().readableBytes());
+            }
+            handleCommand(ctx, cmd);
         }
         else if (id == 0x08) {
             String rawMsg = in.readString();
@@ -1216,12 +1563,14 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
 
         // ── INTERACTION ──────────────────────────────────────────────────────
-        else if (id == 0x19) { // Interact
+        else if (id == 0x19) { // Interact（★ 1.21.11 的 id = 0x19，不是 0x3E！）
             int targetEid = in.readVarInt();
             int type = in.readVarInt();
             if (type == 2) { in.getBuffer().skipBytes(12); }
             if (type == 0 || type == 2) { in.readVarInt(); }
-            in.getBuffer().readBoolean();
+            // 原版 `Player.isSecondaryUseActive()`（潜行右键）；原先读掉就丢，
+            // 导致"拴绳解开不了""坐骑箱子打不开"（二者都靠这个标志）。
+            boolean secondary = in.getBuffer().readBoolean();
 
             if (type == 1) { // 发生攻击
                 // 已死亡玩家不能攻击
@@ -1231,6 +1580,20 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 Entity atkT = EntityManager.resolveInteractTarget(targetEid);
                 if (atkT instanceof MinecartEntity mcart) {
                     mcart.breakCart();
+                    return;
+                }
+                // ★【#62】左键一下打掉船，掉回船物品
+                if (atkT instanceof BoatEntity boat) {
+                    boat.breakBoat();
+                    return;
+                }
+                // 物品展示框: 原版一下左键即连同内含物品一起打掉。
+                // 此前 attackMob 只接受 LivingEntity -> 展示框完全无法交互,
+                // 末地船鞘翅(挂在展示框上)拿不到。
+                if (atkT instanceof ItemFrameEntity frame) {
+                    frame.dropWithFrame();
+                    sendSoundAt("minecraft:entity.item_frame.break",
+                        frame.x, frame.y, frame.z, 1.0f, 1.0f);
                     return;
                 }
 
@@ -1255,14 +1618,20 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                         float cooldownMs = getAttackCooldownMs(weaponName);
                         float progress = Math.min(1.0f, elapsed / cooldownMs);
 
-                        // 暴击判定：未着地、正在下落、未疾跑(原版)
-                        boolean isCrit = !this.onGround && this.y < this.lastY && !this.sprinting;
+                        // 暴击判定：需接近满蓄力(>0.9)、未着地、正在下落、未疾跑(原版)
+                        // 曾漏掉蓄力门限 -> 连点 0 蓄力也每次暴击，PVP 伤害翻倍失真
+                        boolean isCrit = progress > 0.9f && !this.onGround
+                            && this.y < this.lastY && !this.sprinting;
                         float baseDamage = getAttackDamage(weaponName);
                         float damage = baseDamage * (0.2f + progress * progress * 0.8f); // 二次蓄力
                         int heldSlot = 36 + heldItemSlot;
                         int sharpness = data.getSlotEnchant(heldSlot,
                             BlockManager.getEnchantId("sharpness"));
                         if (sharpness > 0) damage += (float) sharpness * 0.5f + 0.5f;
+                        damage += effectMeleeBonus();
+                        if (damage < 0.0f) damage = 0.0f;
+                        int fireAspect = data.getSlotEnchant(heldSlot,
+                            BlockManager.getEnchantId("fire_aspect"));
                         // 重锤: 密度(下落加伤)/破甲/风爆
                         MaceBonus mb = computeMaceBonus(heldSlot, weaponName, this.fallDistance, totalArmorPoints(target));
                         damage += mb.dmg;
@@ -1294,8 +1663,30 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                         }
 
                         // 盾牌格挡 + 护甲减伤 统一结算 (damagePlayer 内已含护甲/格挡/血量同步/死亡)
+                        boolean blocked = target.shieldWillBlock(this.x, this.z, "player");
+                        // 斧头破盾: 原版被格挡的斧击让盾牌进入 100 tick(5 秒)冷却
+                        if (blocked && weaponName != null && weaponName.endsWith("_axe")) {
+                            target.shieldCooldownTicks = 100;
+                        }
                         boolean wasDead = target.isDead;
-                        target.damagePlayer(damage, "player", this.x, this.z);
+                        target.lastKillerName = this.username;
+                        target.lastKillerTick = Main.worldAge;
+                        // 【#104】原版 `Player.canHarmPlayer`：同队且 `allowFriendlyFire=false` 时
+                        // **不造成伤害**（挥击动画/音效照常，只是不结算）。
+                        if (com.CharunCore.server.world.TeamManager
+                                .allowFriendlyFire(this.username, target.username)) {
+                            target.damagePlayer(damage, "player", this.x, this.z);
+                        }
+                        // 火焰附加: 曾只在 attackMob 生效, PVP 火剑不点火
+                        if (fireAspect > 0 && !target.isDead) target.ignite(80 * fireAspect);
+                        if (isCrit) sendSoundAt("minecraft:entity.player.attack.crit",
+                            target.x, target.y, target.z, 1.0f, 1.0f);
+                        if (this.gameMode == 0) {
+                            addExhaustion(0.1f);
+                            damageHeldItem(36 + heldItemSlot,
+                                weaponName != null
+                                    && (weaponName.endsWith("_sword") || weaponName.endsWith("_axe")) ? 1 : 2);
+                        }
                         if (target.isDead && !wasDead) {
                             broadcastSystemMessage("§c☠ §7" + target.username + " 被 " + this.username + " 击败了", "white");
                         }
@@ -1325,28 +1716,58 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     if (this.riddenEntity == null) tryMount(cart);
                     return;
                 }
-                if (t instanceof MobEntity mob) {
-                    if (mob.entityName.equals("villager")) {
-                        openMerchant(mob);
+                // ★【#62】右键上船
+                if (t instanceof BoatEntity boat) {
+                    if (this.riddenEntity == null) tryMountBoat(boat);
+                    return;
+                }
+                // 右键展示框: 同类物品→旋转; 异类/空框→放入并把原有物品掉出; 空手→取出原有物品。
+                // 固定框(fixed, 地图房用)不可改动 —— 原版规则。
+                if (t instanceof ItemFrameEntity frame) {
+                    int fSlot = 36 + heldItemSlot;
+                    int fHeld = data.inventoryIds[fSlot];
+                    if (frame.fixed) return;
+                    if (fHeld <= 0) {
+                        // 空手: 取出框内物品(原版为掉落) —— 组件随掉落物保留,
+                        // 否则框里的附魔书/成书取出来就褪成白板书
+                        if (frame.itemId > 0) {
+                            EntityManager.spawnItemDrop(frame.x, frame.y, frame.z,
+                                frame.itemId, frame.itemCount, frame.itemMeta());
+                            frame.setItem(0, 0);
+                        }
                         return;
                     }
-                    if (mob.deathTime == 0 && mob.isBreedable() && !mob.baby
-                            && mob.loveTimer <= 0 && mob.breedCooldown <= 0) {
-                        int slot = 36 + heldItemSlot;
-                        int itemId = data.inventoryIds[slot];
-                        if (itemId > 0) {
-                            String food = BlockManager.itemIdToName(itemId);
-                            if (MobEntity.isBreedFood(mob.entityName, food)) {
-                                data.inventoryCounts[slot]--;
-                                if (data.inventoryCounts[slot] <= 0) {
-                                    data.inventoryCounts[slot] = 0;
-                                    data.inventoryIds[slot] = 0;
-                                }
-                                sendSlotUpdate(0, slot);
-                                mob.loveTimer = 600; // 进入发情期 30 秒
-                            }
-                        }
+                    if (frame.itemId > 0 && frame.itemId == fHeld) {
+                        frame.frameRotation = (frame.frameRotation + 1) % 8;
+                        frame.syncItemMetadata();
+                        return;
                     }
+                    if (frame.itemId > 0) {
+                        EntityManager.spawnItemDrop(frame.x, frame.y, frame.z,
+                            frame.itemId, frame.itemCount, frame.itemMeta());
+                    }
+                    // 放入: 组件从手持槽快照(附魔/改名/书页随物品进框)
+                    frame.setItem(fHeld, 1, playerSlotMeta(fSlot));
+                    if (gameMode == 0 || gameMode == 2) {
+                        data.inventoryCounts[fSlot]--;
+                        if (data.inventoryCounts[fSlot] <= 0) {
+                            data.inventoryIds[fSlot] = 0;
+                            data.inventoryCounts[fSlot] = 0;
+                        }
+                        sendSlotUpdate(0, fSlot);
+                    }
+                    return;
+                }
+                if (t instanceof MobEntity mob) {
+                    // ★★★【2026-10-22 致命修复】生物交互的**唯一入口**。
+                    //   原先这批逻辑内联在这里，而另一批交互（骑乘/驯服/拴绳/装箱/
+                    //   命名牌/猪灵/铁傀儡/雪傀儡…）被挂到了 `id == 0x3E` ——
+                    //   **1.21.11 根本没有这个包**：`interact` 的真实 id 由
+                    //   「`aia`(GameProtocols) 服务端 play 列表注册顺序」枚举得 **25 = 0x19**
+                    //   （双锚点校验：`ahz.bH` container_close = 18 = 0x12、
+                    //    `ahz.bM` interact = 25 = 0x19）。⇒ 0x3E 那条 else-if
+                    //   **永远不会匹配**，实机里那批功能全部无响应。
+                    handleMobInteract(mob, secondary);
                 }
                 return;
             }
@@ -1383,34 +1804,42 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
 
 
-        // ── SNEAK / SPRINT ───────────────────────────────────────────────────
-        // entity_action (0x29) — 1.21.11 的 action 枚举与旧版不同(0=leave_bed, 1=start_sprinting,
-        // 2=stop_sprinting, 3=start_horse_jump, 4=stop_horse_jump, 5=open_vehicle_inventory, 6=start_elytra_flying)。
-        // 注意: 1.21 下蹲(sneak)状态改由 player_input(0x2a) 的 shift 位上报, 不再走本包。
+        // ── ENTITY ACTION (0x29) ─────────────────────────────────────────────
+        // ★ 1.21 起本包的 Action 枚举**被重排过**：旧版前两项 PRESS_SHIFT_KEY / RELEASE_SHIFT_KEY
+        //   已被删除（下蹲改由 player_input(0x2a) 的 shift 位上报表），后面的项整体前移。
+        //   权威顺序取自**反编译** `ServerboundPlayerCommandPacket$Action`（混淆名 `ajj$a`，
+        //   共 7 个常量，ordinal 即协议值，已用 cfr 核对 `$VALUES` 声明序）：
+        //     0=STOP_SLEEPING  1=START_SPRINTING  2=STOP_SPRINTING
+        //     3=START_RIDING_JUMP  4=STOP_RIDING_JUMP  5=OPEN_INVENTORY  6=START_FALL_FLYING
+        //
+        //   【#18 根因】旧代码按**旧版编号**判断（3=开始疾跑 / 4=停止疾跑 / 0=开始潜行 / 1=停止潜行）。
+        //   于是客户端"开始疾跑"发来的 action=1 被当成**停止潜行**，而 3/4 其实是骑乘跳跃 ——
+        //   `sprinting` **永远为 false**。后果：疾跑疲劳(0.1/格)从不结算，只剩步行(0.01/格)，
+        //   5 点饱和度要走上千格才掉 1 格食物，实测表现就是"玩家不掉饱食度"；
+        //   连带疾跑击退(0.8 vs 0.4)与疾跑暴击判定一并失效。
+        //   同时 action=0(STOP_SLEEPING) 被误当作"开始潜行 + 下马"，会误踢骑乘中的玩家。
         else if (id == 0x29) {
             in.readVarInt();       // entity id (always self, can ignore)
             int action = in.readVarInt();
             in.readVarInt();       // mount jump height (unused)
-            if      (action == 0) {                     // START_SNEAKING
-                if (this.riddenEntity != null) { dismount(); return; }
-                EVENTS.fire(new PlayerToggleSneakEvent(this, true));
-                setSneaking(true);
-            }
-            else if (action == 1) {                     // STOP_SNEAKING
-                EVENTS.fire(new PlayerToggleSneakEvent(this, false));
-                setSneaking(false);
-                if (fallFlying) stopElytra();           // 滑翔中按潜行会停止飞行
-            }
-            else if (action == 3) { EVENTS.fire(new PlayerToggleSprintEvent(this, true)); sprinting = true; }
-            else if (action == 4) { EVENTS.fire(new PlayerToggleSprintEvent(this, false)); sprinting = false; }
-            else if (action == 6) {                     // START_ELYTRA_FLYING
-                if (!fallFlying && hasElytraEquipped() && !onGround) {
-                    var flightEvent = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerToggleFlightEvent(this, true));
-                    if (!flightEvent.isCancelled()) {
-                        fallFlying = true;
-                        broadcastElytra();
+            switch (action) {
+                case 0 -> stopSleeping();   // STOP_SLEEPING: 原版 Player.stopSleeping
+                case 1 -> { EVENTS.fire(new PlayerToggleSprintEvent(this, true));  sprinting = true; }
+                case 2 -> { EVENTS.fire(new PlayerToggleSprintEvent(this, false)); sprinting = false; }
+                case 3, 4 -> { /* START/STOP_RIDING_JUMP: 原版给坐骑蓄力/触发跳跃，客户端自行驱动 */ }
+                case 5 -> { /* OPEN_INVENTORY: 原版 no-op（背包界面由客户端自管） */ }
+                case 6 -> {                     // START_FALL_FLYING
+                    if (!fallFlying && !flying && !sleeping && hasElytraEquipped() && !onGround
+                            && effectLevel("levitation") < 0 && hasUsableElytraDurability()) {
+                        var flightEvent = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerToggleFlightEvent(this, true));
+                        if (!flightEvent.isCancelled()) {
+                            fallFlying = true;
+                            elytraFlightTicks = 0;
+                            broadcastElytra(true);
+                        }
                     }
                 }
+                default -> { }
             }
         }
 
@@ -1430,6 +1859,26 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
 
         // ── PLAYER ACTION (digging) ──────────────────────────────────────────
+        else if (id == 0x27) { // player_abilities（客户端回报飞行状态）
+            // `ajh`(ServerboundPlayerAbilitiesPacket) 反编译：
+            //   byte $$1 = readByte(); this.c = ($$1 & 2) != 0;   // bit1 = FLYING
+            // 旧实现**完全没有这个分支** ⇒ `flying` 字段永远是 false，
+            // 且注释写成"abilities 0x02"（0x02 在 play 协议是 animate）。
+            int flags = in.getBuffer().readByte();
+            this.flying = (flags & 2) != 0;
+            if (this.flying && this.fallFlying) stopElytra();
+        }
+        else if (id == 0x23) { // pick_item_from_block（创造模式中键取方块）
+            // `aje`：`aao.a(is.b, pos, aam.b, includeData)` = BlockPos + boolean
+            int[] pk = in.readPosition();
+            boolean includeData = in.getBuffer().readByte() != 0;
+            handlePickItemFromBlock(pk[0], pk[1], pk[2], includeData);
+        }
+        else if (id == 0x24) { // pick_item_from_entity（创造模式中键取生物）
+            int eid = in.readVarInt();
+            in.getBuffer().readByte();                 // includeData
+            handlePickItemFromEntity(eid);
+        }
         else if (id == 0x28) {
             int status = in.readVarInt();
             int[] pos  = in.readPosition();
@@ -1437,7 +1886,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             int sequence = in.readVarInt();
 
             // #56 诊断: 下界/末地无法破坏方块 —— 临时追踪服务端视角
-            if (this.currentDim != DimensionType.OVERWORLD) {
+            // #8: 即便只有非主世界触发，连续挖掘时仍是每方块一次同步 println，改由开关控制。
+            if (DEBUG_INTERACT && this.currentDim != DimensionType.OVERWORLD) {
                 int dbgState = WorldManager.getBlockState(this.currentDim, pos[0], pos[1], pos[2]);
                 System.out.println("[挖掘诊断] dim=" + this.currentDim.key + " status=" + status
                     + " pos=" + pos[0] + "," + pos[1] + "," + pos[2]
@@ -1449,6 +1899,30 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             //    ❓ 0x04 = block_changed_ack，通过日志验证
             final int seq = sequence;
             sendPacket(ctx, 0x04, pb -> pb.writeVarInt(seq));
+
+            // 原版 hardness=-1 的方块(基岩/下界传送门/末地传送门框架/命令方块/屏障)生存模式绝对挖不掉。
+            // 曾用 hardness<=0 一律按"瞬破方块"处理 -> 基岩和传送门被秒破, 末地/下界可被玩家拆穿。
+            if (gameMode == 0 && (status == 0 || status == 2)) {
+                int guardState = WorldManager.getBlockState(this.currentDim, pos[0], pos[1], pos[2]);
+                String guardName = BlockStateHelper.getName(guardState);
+                if (BlockManager.isUnbreakable(guardName)) {
+                    clearDigProgress();
+                    sendPacket(ctx, 0x08, pb -> {
+                        pb.writePosition(pos[0], pos[1], pos[2]);
+                        pb.writeVarInt(guardState);
+                    });
+                    return;
+                }
+            }
+
+            // 1.5 ★【#200】龙蛋：**左键"开始挖"的瞬间就瞬移**（原版 `DragonEggBlock.attack`
+            //   → teleport，不是等挖完）。旧实现只在"真的破坏"时拦截，而龙蛋硬度 3 秒，
+            //   玩家轻轻敲一下根本走不到完成 ⇒ 实机"手敲龙蛋不会瞬移"。
+            if (gameMode != 1 && (status == 0 || status == 2)
+                    && tryDragonEggAttack(pos[0], pos[1], pos[2])) {
+                clearDigProgress();
+                return;
+            }
 
             // 2. status=0 创造/瞬间挖掘；status=2 生存挖掘完成
             if (status == 2 || (status == 0 && gameMode == 1)) {
@@ -1493,7 +1967,15 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     digProgressStart = System.currentTimeMillis();
                     // Bug59: 用真实工具耗时而非 best-case, 否则裂纹阶段对不上、中途消失
                     digProgressDurMs = Math.max(50.0f,
-                        BlockManager.getBreakSeconds(bName0, data.inventoryIds[36 + heldItemSlot]) * 1000.0f);
+                        BlockManager.getBreakSeconds(bName0, data.inventoryIds[36 + heldItemSlot],
+                                data.getSlotEnchant(36 + heldItemSlot,
+                                    BlockManager.getEnchantId("efficiency")),
+                                // 【#84b】水下（无水下速掘）/ 悬空 各 ×0.2（原版 `f /= 5`）
+                                isEyeInWater(),
+                                this.onGround,
+                                data.getSlotEnchant(36 + heldItemSlot,
+                                    BlockManager.getEnchantId("aqua_affinity")) > 0)
+                            * 1000.0f / miningSpeedMultiplier());
                     digProgressStage = 0;
                 }
             }
@@ -1515,9 +1997,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     dropItemInFront(itemId, count, dm);
                 }
             }
-            else if (status == 5) { // RELEASE_USE_ITEM (松开弓/盾/弩)
+            else if (status == 5) { // RELEASE_USE_ITEM (松开弓/盾/弩/三叉戟)
                 releaseBow();
                 releaseCrossbow();
+                releaseTrident();
                 this.isBlocking = false;
                 // Bug52: 提前松手取消进食/饮用
                 eatingFinishAt = 0L;
@@ -1553,6 +2036,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         // ── BLOCK PLACEMENT ──────────────────────────────────────────────────
         else if (id == 0x3F) { // use_item_on
             int hand     = in.readVarInt();
+            // 【#93】按包里的 hand 选槽：0=主手(36+选中快捷栏) / 1=副手(45)。
+            //   ★★★ 旧实现读了 hand 却**直接丢弃**，永远用主手 ⇒ 副手右键（放方块/吃/盾/穿甲）
+            //   全部作用到主手物品上，副手物品形同虚设。
+            final int useSlot = (LEGACY_CLIENT_INFO || hand != 1) ? 36 + heldItemSlot : 45;
             int[] pos    = in.readPosition();
             int face     = in.readVarInt();
             // BlockHitResult 尾部: cursor xyz(3×float=12) + insideBlock(bool) + worldBorderHit(bool) = 14 字节
@@ -1568,7 +2055,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (this.gameMode == 3 || this.gameMode == 2) return;
 
             int targetStateId = WorldManager.getBlockState(this.currentDim,pos[0], pos[1], pos[2]);
-            int heldItemId    = data.inventoryIds[36 + heldItemSlot];
+            int heldItemId    = data.inventoryIds[useSlot];
             String heldName   = BlockManager.itemIdToName(heldItemId); // 需要在 BlockManager 新增
             var interactEvent = EVENTS.fire(new PlayerInteractEvent(
                     this, PlayerInteractEvent.Action.RIGHT_CLICK,
@@ -1580,14 +2067,15 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if ("flint_and_steel".equals(heldName)) {
                 String clickedName = BlockStateHelper.getName(targetStateId);
                 int[] fp = faceOffset(pos, face);
-                if ("obsidian".equals(clickedName)) {
-                    if (tryIgniteNetherPortal(fp[0], fp[1], fp[2])) return;
-                }
+                // #23: 原版在**火被放下时**检查门框（BaseFireBlock#onPlace），并不要求
+                // "右键点到的方块是黑曜石" —— 只要火落在门框内部就该点燃。
+                // 曾把判据写成"点到黑曜石"，于是火从旁边的木板烧进来时门不会被激活。
+                if (tryIgniteNetherPortal(fp[0], fp[1], fp[2])) return;
                 // 打火石点燃 TNT: 激活为 TNT 实体(80 刻引信)
                 if ("tnt".equals(clickedName)) {
                     RedstoneEngine.primeTnt(this.currentDim, pos[0], pos[1], pos[2], 80);
                     if (gameMode == 0) {
-                        int fSlot = 36 + heldItemSlot;
+                        int fSlot = useSlot;
                         data.inventoryDamage[fSlot] += 1;
                         if (data.inventoryDamage[fSlot] >= 64) {
                             data.inventoryIds[fSlot] = 0;
@@ -1600,8 +2088,16 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 int existingBlock = WorldManager.getBlockState(this.currentDim,fp[0], fp[1], fp[2]);
                 // #45/#27 修复: 火必须有支撑面(点击的方块面), 不能隔空放。
                 // 曾只判 existingBlock==0 -> 点向非实心方块/空中的面也放火(隔空放 -> 立刻碎成掉落物)。
-                if (existingBlock == 0 && face >= 0 && face <= 5
-                        && targetStateId != 0 && BlockStateHelper.isSolidOpaque(targetStateId)) {
+                // ★★★【#172】点火判据 = "实心方块 **或 可燃方块**"。
+                //   旧实现只认 `isSolidOpaque`，而树叶/羊毛/木板等可燃方块并不算 solidOpaque
+                //   ⇒ 实机"无法点燃树叶和其他可点燃的方块"（点了完全没反应）。
+                //   原版 `BaseFireBlock.canBePlacedAt` 只要"目标格是空气 + 该面能支撑火焰"，
+                //   而**可燃方块本身就是合法支撑**。（打火石与火焰弹两处都要改）
+                String clickedTarget = BlockStateHelper.getName(targetStateId);
+                boolean canHoldFire = targetStateId != 0
+                    && (BlockStateHelper.isSolidOpaque(targetStateId)
+                        || com.CharunCore.server.world.FluidEngine.isFlammableBlock(clickedTarget));
+                if (existingBlock == 0 && face >= 0 && face <= 5 && canHoldFire) {
                     var igniteEvent = EVENTS.fire(new com.CharunCore.server.plugin.event.events.BlockIgniteEvent(fp[0], fp[1], fp[2]));
                     if (igniteEvent.isCancelled()) return;
                     int fireState = com.CharunCore.server.world.FluidEngine.fireStateAt(this.currentDim, fp[0], fp[1], fp[2], 0);
@@ -1612,13 +2108,81 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 return;
             }
 
+            // ★★★【#171】锄地（原版 `HoeItem.useOn`）—— 旧实现**完全没有这个分支**，
+            //   实机"无法锄地"：拿着锄头右键草地/泥土毫无反应。
+            //   原版映射：grass_block/dirt/coarse_dirt/dirt_path → farmland；
+            //            rooted_dirt/podzol/mycelium → dirt；crimson/warped_nylium → netherrack。
+            //   前置条件：被点方块**上方是空气**（否则会把人/方块埋进耕地）。
+            if (heldName != null && heldName.endsWith("_hoe")) {
+                if (tillSoil(pos[0], pos[1], pos[2], targetStateId)) {
+                    sendSoundAt("minecraft:item.hoe.till",
+                        pos[0] + 0.5, pos[1] + 0.5, pos[2] + 0.5, 1.0f, 1.0f);
+                    if (gameMode == 0) {
+                        data.inventoryDamage[useSlot] += 1;
+                        if (data.inventoryDamage[useSlot] >= 64) {
+                            data.inventoryIds[useSlot] = 0;
+                            data.inventoryCounts[useSlot] = 0;
+                        }
+                        sendSlotUpdate(0, useSlot);
+                    }
+                }
+                return;
+            }
+
+            // 骨粉(bone_meal): 右键催熟作物/树苗/藤蔓等(原版对"被点方块"生效, 不是面相邻方块)。
+            if ("bone_meal".equals(heldName)) {
+                if (RandomTickEngine.applyBoneMeal(this.currentDim, pos[0], pos[1], pos[2])) {
+                    sendSoundAt("minecraft:item.hoe.till", pos[0] + 0.5, pos[1] + 0.5, pos[2] + 0.5, 1.0f, 1.0f);
+                    for (int i = 0; i < 15; i++) {
+                        sendParticle("minecraft:happy_villager", pos[0] + 0.5, pos[1] + 0.5, pos[2] + 0.5,
+                            1, 0.5, 0.5, 0.5, 0.0);
+                    }
+                    if (gameMode == 0) {
+                        int bmSlot = useSlot;
+                        data.inventoryCounts[bmSlot]--;
+                        if (data.inventoryCounts[bmSlot] <= 0) {
+                            data.inventoryIds[bmSlot] = 0;
+                            data.inventoryCounts[bmSlot] = 0;
+                        }
+                        sendSlotUpdate(0, bmSlot);
+                    }
+                }
+                return;
+            }
+
             // 火焰弹(fire_charge): 右键放置火(原版行为, 不点燃 TNT, 消耗 1 个)。
             if ("fire_charge".equals(heldName)) {
                 int[] fp = faceOffset(pos, face);
+                String fcClicked = BlockStateHelper.getName(targetStateId);
+                // 原版火焰弹与打火石一样可以点着下界传送门框 / 引爆 TNT。
+                // 曾只放火 -> 没有打火石的玩家(只带火焰弹)永远进不了下界。
+                // #23: 同样按"火的位置"判定，不再要求点到黑曜石。
+                if (tryIgniteNetherPortal(fp[0], fp[1], fp[2])) return;
+                if ("tnt".equals(fcClicked)) {
+                    RedstoneEngine.primeTnt(this.currentDim, pos[0], pos[1], pos[2], 80);
+                    if (gameMode == 0) {
+                        int tSlot = useSlot;
+                        data.inventoryCounts[tSlot]--;
+                        if (data.inventoryCounts[tSlot] <= 0) {
+                            data.inventoryIds[tSlot] = 0;
+                            data.inventoryCounts[tSlot] = 0;
+                        }
+                        sendSlotUpdate(0, tSlot);
+                    }
+                    return;
+                }
                 int existingBlock = WorldManager.getBlockState(this.currentDim,fp[0], fp[1], fp[2]);
                 // #45/#27 同上: 火焰弹也不能隔空放火(需紧贴被点击的实心方块面)。
-                if (existingBlock == 0 && face >= 0 && face <= 5
-                        && targetStateId != 0 && BlockStateHelper.isSolidOpaque(targetStateId)) {
+                // ★★★【#172】点火判据 = "实心方块 **或 可燃方块**"。
+                //   旧实现只认 `isSolidOpaque`，而树叶/羊毛/木板等可燃方块并不算 solidOpaque
+                //   ⇒ 实机"无法点燃树叶和其他可点燃的方块"（点了完全没反应）。
+                //   原版 `BaseFireBlock.canBePlacedAt` 只要"目标格是空气 + 该面能支撑火焰"，
+                //   而**可燃方块本身就是合法支撑**。（打火石与火焰弹两处都要改）
+                String clickedTarget = BlockStateHelper.getName(targetStateId);
+                boolean canHoldFire = targetStateId != 0
+                    && (BlockStateHelper.isSolidOpaque(targetStateId)
+                        || com.CharunCore.server.world.FluidEngine.isFlammableBlock(clickedTarget));
+                if (existingBlock == 0 && face >= 0 && face <= 5 && canHoldFire) {
                     var igniteEvent2 = EVENTS.fire(new com.CharunCore.server.plugin.event.events.BlockIgniteEvent(fp[0], fp[1], fp[2]));
                     if (igniteEvent2.isCancelled()) return;
                     int fireState = com.CharunCore.server.world.FluidEngine.fireStateAt(this.currentDim, fp[0], fp[1], fp[2], 0);
@@ -1626,7 +2190,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     broadcastBlockChange(this.currentDim, fp[0], fp[1], fp[2], fireState);
                     FluidEngine.scheduleFireTick(this.currentDim, fp[0], fp[1], fp[2], fireState);
                     if (gameMode == 0) {
-                        int slot = 36 + heldItemSlot;
+                        int slot = useSlot;
                         data.inventoryCounts[slot]--;
                         if (data.inventoryCounts[slot] <= 0) {
                             data.inventoryIds[slot] = 0;
@@ -1639,32 +2203,34 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
 
             if ("ender_eye".equals(heldName) || "eye_of_ender".equals(heldName)) {
-                String clickedName = BlockStateHelper.getName(targetStateId);
-                if ("end_portal_frame".equals(clickedName)) {
-                    String hasEye = BlockStateHelper.getProp(targetStateId, "eye");
-                    if (!"true".equals(hasEye)) {
-                        int newState = BlockStateHelper.withProp(targetStateId, "eye", "true");
-                        WorldManager.setBlock(this.currentDim,pos[0], pos[1], pos[2], newState);
-                        broadcastBlockChange(this.currentDim, pos[0], pos[1], pos[2], newState);
-                        tryActivateEndPortal(pos[0], pos[1], pos[2]);
-                        // 原版: 放入末影之眼消耗物品(生存模式)
-                        if (gameMode == 0) {
-                            int eSlot = 36 + heldItemSlot;
-                            data.inventoryCounts[eSlot]--;
-                            if (data.inventoryCounts[eSlot] <= 0) {
-                                data.inventoryIds[eSlot] = 0;
-                                data.inventoryCounts[eSlot] = 0;
-                            }
-                            sendSlotUpdate(0, eSlot);
-                        }
-                    }
+                if ("end_portal_frame".equals(BlockStateHelper.getName(targetStateId))) {
+                    insertEyeIntoFrame(pos[0], pos[1], pos[2], targetStateId);
                     return;
                 }
+            }
+
+            if ("firework_rocket".equals(heldName)) {
+                if (this.fallFlying) {
+                    return; // 滑翔中对方块右键退回 use_item(0x40)，避免原地竖射与鞘翅加速重复扣箭
+                }
+                int[] fp = faceOffset(pos, face);
+                launchFireworkRocket(false, fp[0] + 0.5, fp[1] + 0.15, fp[2] + 0.5);
+                if (gameMode == 0) consumeOneInSlot(useSlot);
+                return;
             }
 
             // 水桶：点击任何位置放置水源
             if ("water_bucket".equals(heldName)) {
                 int[] fp = faceOffset(pos, face);
+                // ultraWarm 维度(下界)不能放置水: 水会立刻蒸发并冒烟。
+                // 曾完全没有检查 -> 下界可以随意造水池/浇灭岩浆, DimensionType.ultraWarm 形同虚设。
+                if (this.currentDim.ultraWarm) {
+                    sendSoundAt("minecraft:entity.generic.extinguish_fire",
+                        fp[0] + 0.5, fp[1] + 0.5, fp[2] + 0.5, 1.0f, 1.0f);
+                    sendParticle("minecraft:smoke", fp[0] + 0.5, fp[1] + 0.5, fp[2] + 0.5, 8,
+                        0.3, 0.3, 0.3, 0.0);
+                    return;
+                }
                 int waterState = BlockStateHelper.getDefault("water");
                 WorldManager.setBlock(this.currentDim,fp[0], fp[1], fp[2], waterState);
                 broadcastBlockChange(this.currentDim, fp[0], fp[1], fp[2], waterState);
@@ -1674,7 +2240,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 FluidEngine.spreadSource(this.currentDim, fp[0], fp[1], fp[2], waterState);
                 int bucketId0 = BlockManager.getItemIdByName("bucket");
                 if (gameMode == 0) {
-                    int slot0 = 36 + heldItemSlot;
+                    int slot0 = useSlot;
                     data.inventoryIds[slot0] = bucketId0;
                     data.inventoryCounts[slot0] = 1;
                     sendSlotUpdate(0, slot0);
@@ -1692,7 +2258,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     broadcastBlockChange(this.currentDim, pos[0], pos[1], pos[2], 0);
                     int wbId = BlockManager.getItemIdByName("water_bucket");
                     if (gameMode == 0) {
-                        int slotW = 36 + heldItemSlot;
+                        int slotW = useSlot;
                         data.inventoryIds[slotW] = wbId;
                         data.inventoryCounts[slotW] = 1;
                         sendSlotUpdate(0, slotW);
@@ -1706,7 +2272,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     broadcastBlockChange(this.currentDim, pos[0], pos[1], pos[2], 0);
                     int lbId = BlockManager.getItemIdByName("lava_bucket");
                     if (gameMode == 0) {
-                        int slotL = 36 + heldItemSlot;
+                        int slotL = useSlot;
                         data.inventoryIds[slotL] = lbId;
                         data.inventoryCounts[slotL] = 1;
                         sendSlotUpdate(0, slotL);
@@ -1725,7 +2291,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 FluidEngine.scheduleFluidTick(fp[0], fp[1], fp[2], lavaState);
                 int bucketIdL = BlockManager.getItemIdByName("bucket");
                 if (gameMode == 0) {
-                    int slotL = 36 + heldItemSlot;
+                    int slotL = useSlot;
                     data.inventoryIds[slotL] = bucketIdL;
                     data.inventoryCounts[slotL] = 1;
                     sendSlotUpdate(0, slotL);
@@ -1751,14 +2317,15 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     }
                     by = wy + 0.05;
                 }
-                Entity boat =
-                    new Entity(
-                        EntityManager.allocateId(), 0, bx, by, bz);
-                boat.typeName = heldName;
+                // ★【#62】真船实体（原来只放了个裸 Entity：没浮力/没划桨/不能骑）
+                BoatEntity boat =
+                    new BoatEntity(
+                        EntityManager.allocateId(), heldName, bx, by, bz);
                 boat.dim = this.currentDim;
+                boat.yaw = this.yaw;
                 EntityManager.addEntity(boat);
                 if (gameMode == 0) {
-                    int slot = 36 + heldItemSlot;
+                    int slot = useSlot;
                     data.inventoryCounts[slot]--;
                     if (data.inventoryCounts[slot] <= 0) {
                         data.inventoryIds[slot] = 0;
@@ -1782,7 +2349,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     initCartDir(cart, this.yaw);
                     EntityManager.addEntity(cart);
                     if (gameMode == 0) {
-                        int slot = 36 + heldItemSlot;
+                        int slot = useSlot;
                         data.inventoryCounts[slot]--;
                         if (data.inventoryCounts[slot] <= 0) {
                             data.inventoryIds[slot] = 0;
@@ -1832,7 +2399,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                         com.CharunCore.server.world.SpawnerSystem.register(this.currentDim, pos[0], pos[1], pos[2]);
                     }
                     if (gameMode == 0) {
-                        int slot = 36 + heldItemSlot;
+                        int slot = useSlot;
                         data.inventoryCounts[slot]--;
                         if (data.inventoryCounts[slot] <= 0) {
                             data.inventoryIds[slot] = 0;
@@ -1850,7 +2417,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 mob.dim = this.currentDim;
                 EntityManager.addEntity(mob);
                 if (gameMode == 0) {
-                    int slot = 36 + heldItemSlot;
+                    int slot = useSlot;
                     data.inventoryCounts[slot]--;
                     if (data.inventoryCounts[slot] <= 0) {
                         data.inventoryIds[slot] = 0;
@@ -1874,7 +2441,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 EndDragonFight.onEndCrystalPlaced(
                     fp[0], fp[1], fp[2]);
                 if (gameMode == 0) {
-                    int slot = 36 + heldItemSlot;
+                    int slot = useSlot;
                     data.inventoryCounts[slot]--;
                     if (data.inventoryCounts[slot] <= 0) {
                         data.inventoryIds[slot] = 0;
@@ -1888,40 +2455,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             // ── 龙蛋：右键瞬移（原版行为，teleport up to 5 blocks）─────
             String targetName = BlockStateHelper.getName(targetStateId);
             if (targetName != null && targetName.equals("dragon_egg")) {
-                int eggX = pos[0], eggY = pos[1], eggZ = pos[2];
-                WorldManager.setBlock(this.currentDim, eggX, eggY, eggZ, 0);
-                broadcastBlockChange(this.currentDim, eggX, eggY, eggZ, 0);
-                // 瞬移到附近随机位置 (5 格内, 需要 2 格空间)
-                java.util.Random rng = new java.util.Random();
-                int eggState = BlockStateHelper.getDefault("dragon_egg");
-                boolean placed = false;
-                for (int attempt = 0; attempt < 8 && !placed; attempt++) {
-                    int nx = eggX + rng.nextInt(11) - 5;
-                    int nz = eggZ + rng.nextInt(11) - 5;
-                    int ny = eggY;
-                    if (rng.nextBoolean()) ny += rng.nextInt(3) - 1;
-                    // 向下找地面
-                    while (ny > this.currentDim.minY + 1) {
-                        int below = WorldManager.getBlockState(this.currentDim, nx, ny - 1, nz);
-                        String bn = BlockStateHelper.getName(below);
-                        boolean solidBelow = below != 0 && bn != null && !bn.equals("air")
-                            && !bn.equals("cave_air") && !bn.equals("water") && !bn.equals("lava");
-                        if (solidBelow) break;
-                        ny--;
-                    }
-                    int at = WorldManager.getBlockState(this.currentDim, nx, ny, nz);
-                    String an = BlockStateHelper.getName(at);
-                    if (at == 0 || "air".equals(an) || "cave_air".equals(an)) {
-                        WorldManager.setBlock(this.currentDim, nx, ny, nz, eggState);
-                        broadcastBlockChange(this.currentDim, nx, ny, nz, eggState);
-                        placed = true;
-                    }
-                }
-                if (!placed) {
-                    // 回退: 原位放回
-                    WorldManager.setBlock(this.currentDim, eggX, eggY, eggZ, eggState);
-                    broadcastBlockChange(this.currentDim, eggX, eggY, eggZ, eggState);
-                }
+                teleportDragonEgg(pos[0], pos[1], pos[2], targetStateId);
                 return;
             }
 
@@ -1943,7 +2477,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                                 cd.cookTime[i] = 0;
                                 cd.version++;
                                 if (gameMode == 0) {
-                                    int slot = 36 + heldItemSlot;
+                                    int slot = useSlot;
                                     data.inventoryCounts[slot]--;
                                     if (data.inventoryCounts[slot] <= 0) {
                                         data.inventoryIds[slot] = 0;
@@ -2021,8 +2555,34 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             String facing     = BlockStateHelper.horizontalFacing(this.yaw);
             placeStateId      = applyPlacementContext(blockName, placeStateId, facing, face);
 
-            // 放置坐标 = 目标面偏移
-            int[] pp = faceOffset(pos, face);
+            // ★★★【#9 忠实移植】原版 {@code BlockPlaceContext}（`dpu`）的放置坐标语义：
+            // <pre>
+            // this.b = clickedPos;                                    // HitResult.getBlockPos()
+            // this.a = level.getBlockState(clickedPos).canBeReplaced(this);   // ★ 点击格可替换？
+            // public BlockPos getClickedPos() { return this.a ? super.getClickedPos() : this.b; }
+            // //                              ^^^^^^^^^^^^^ 可替换 ⇒ 放「点击格本身」；否则按面偏移
+            // </pre>
+            // ⇒ 原版**先看点击到的格子是不是可替换方块**（草/花/雪/蕨/藤…）：
+            //   可替换就**直接替换它**，不可替换才放到该面外侧。
+            // 旧实现一律用 {@code faceOffset(pos, face)} ⇒ 点草丛时被放到草丛**上方**，
+            //   而客户端按原版预测成「替换掉草丛」→ 两格不一致，观感即「放不上去、
+            //   只能放在草的旁边」。这正是 #9。
+            int[] pp;
+            int clickedState = WorldManager.getBlockState(this.currentDim, pos[0], pos[1], pos[2]);
+            if (canPlaceInto(clickedState)) {
+                pp = new int[]{pos[0], pos[1], pos[2]};      // replaceClicked：替换点击格
+            } else {
+                pp = faceOffset(pos, face);                  // 落在外侧
+            }
+
+
+            // ★★★【#156】作物只能种在合法土壤上（原版 `CropBlock.canSurvive` / `BushBlock` 系列）。
+            //   旧实现把 `wheat_seeds` 映射成 `wheat` 方块后直接 setBlock，**完全不检查下方**
+            //   ⇒ 实机"种子可以种在任何方块上"（石头/玻璃/水里都能长出小麦）。
+            if (!cropSoilOk(blockName,
+                    WorldManager.getBlockState(this.currentDim, pp[0], pp[1] - 1, pp[2]))) {
+                return;
+            }
 
             // #35 铁轨: 放置后用目标坐标自动连接相邻铁轨(原版 RailState.updateDir),
             // 无相邻时回退玩家朝向。applyPlacementContext 内无法拿目标坐标, 在此重算。
@@ -2064,13 +2624,15 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
             // Bug37: 非完整方块无支撑时按原版直接拒绝放置(客户端不预测, 观感=不予响应)。
             // 曾用"放置后立刻破碎"会白扣手中物品并掉出一个掉落物。
-            if (!hasPlacementSupport(pp[0], pp[1], pp[2], blockName, targetStateId)) return;
+            // ★ 必须传 placeStateId（已应用 facing/attachment），否则墙面挂件的支撑方向无从判定：
+            //   钟/绊线钩按默认 facing=north 去查反方向邻居，必然误拒。
+            if (!hasPlacementSupport(pp[0], pp[1], pp[2], blockName, placeStateId)) return;
 
             // ── 多方块结构（床）───────────────────────────
             if (blockName.endsWith("_bed")) {
                 placeBed(pp[0], pp[1], pp[2], blockName, facing);
                 if (gameMode == 0) {
-                    int slot = 36 + heldItemSlot;
+                    int slot = useSlot;
                     data.inventoryCounts[slot]--;
                     if (data.inventoryCounts[slot] <= 0) {
                         data.inventoryIds[slot] = 0;
@@ -2087,7 +2649,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                         || intersectsAnyEntity(pp[0], pp[1] + 1, pp[2])) return;
                 placeDoor(pp[0], pp[1], pp[2], blockName, facing);
                 if (gameMode == 0) {
-                    int slot = 36 + heldItemSlot;
+                    int slot = useSlot;
                     data.inventoryCounts[slot]--;
                     if (data.inventoryCounts[slot] <= 0) {
                         data.inventoryIds[slot] = 0;
@@ -2103,13 +2665,26 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (placeEvent.isCancelled()) return;
 
             WorldManager.setBlock(this.currentDim,pp[0], pp[1], pp[2], placeStateId);
-            broadcastBlockChange(this.currentDim, pp[0], pp[1], pp[2], placeStateId);
+            int broadcastState = com.CharunCore.server.world.BlockConnect.LEGACY_WALL
+                ? placeStateId
+                : WorldManager.getBlockState(this.currentDim, pp[0], pp[1], pp[2]);
+            broadcastBlockChange(this.currentDim, pp[0], pp[1], pp[2], broadcastState);
             RedstoneEngine.onBlockChanged(this.currentDim, pp[0], pp[1], pp[2]);
             // 放置带方块实体的方块时创建初始 BE NBT(告示牌/刷怪笼/信标等), 否则重启/重载后数据丢失。
             createInitialBlockEntity(pp[0], pp[1], pp[2], blockName);
             // Bug51: 箱子相邻合并时同步 type 属性(本箱+邻箱), 否则客户端渲染不出大箱子
             if ("chest".equals(blockName) || "trapped_chest".equals(blockName)) {
                 updateChestType(pp[0], pp[1], pp[2]);
+            }
+            // 铁傀儡/雪傀儡建造: 结构摆好后放最后一块南瓜即成型(生存玩家最重要的村庄防御)
+            trySpawnGolem(pp[0], pp[1], pp[2], blockName);
+            // 【#84】放置音效（原版 `SoundType.getPlaceSound()`，音量 1.0、音调 0.8+rand*0.4）
+            if (!LEGACY_BLOCK_SOUND) {
+                String ps = BlockManager.blockSound(blockName, "place");
+                if (ps != null) {
+                    broadcastSoundAt(this.currentDim, pp[0] + 0.5, pp[1] + 0.5, pp[2] + 0.5, ps,
+                            1.0f, 0.8f + (float) Math.random() * 0.4f);
+                }
             }
             // 成就系统：放置方块事件 (P12)
             AdvancementManager.onBlockPlace(this, blockName);
@@ -2121,7 +2696,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             broadcastBlockChange(this.currentDim, pp[0], pp[1], pp[2], actualState);
 
             if (gameMode == 0) {
-                int slot = 36 + heldItemSlot;
+                int slot = useSlot;
                 data.inventoryCounts[slot]--;
                 if (data.inventoryCounts[slot] <= 0) {
                     data.inventoryIds[slot] = 0;
@@ -2135,12 +2710,23 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         else if (id == 0x40) { // use_item (774: SERVERBOUND_USE_ITEM)
             int hand = in.readVarInt();
             int sequence = in.readVarInt();
+            // 【#93】同 0x3F：按 hand 选槽，副手不再是"隐形"的。
+            final int useSlot = (LEGACY_CLIENT_INFO || hand != 1) ? 36 + heldItemSlot : 45;
             sendPacket(ctx, 0x04, pb -> pb.writeVarInt(sequence));
 
-            int slot = 36 + heldItemSlot;
+            int slot = useSlot;
             if (data.inventoryCounts[slot] > 0) {
                 int itemId = data.inventoryIds[slot];
                 String itemName = BlockManager.itemIdToName(itemId);
+
+                // ── #17 手持盔甲右键穿戴（原版 ArmorItem#swapWithEquipmentSlot）──────
+                // 原版链路：右键空气 -> ServerboundUseItemPacket -> ServerPlayerGameMode#useItem
+                //   -> ItemStack#use -> Item#use -> ArmorItem#use -> swapWithEquipmentSlot(玩家, 手)。
+                // 右键方块时 useItemOn 对盔甲返回 PASS，客户端**随后仍会**补发 use_item，
+                // 所以两种情况都走这里。语义是**与对应装备槽整体互换**（手上换下原先穿的那件），
+                // 生存与创造一致（创造不额外扣物品，互换本身就正确）。
+                // 非盔甲返回 false，自然落到下面的其它物品分支。
+                if (equipArmorFromHand(slot)) return;
 
                 if ("ender_eye".equals(itemName) || "eye_of_ender".equals(itemName)) {
                     throwEyeOfEnder();
@@ -2175,7 +2761,17 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 }
 
                 if ("trident".equals(itemName)) {
-                    throwTrident();
+                    // ★【#189】原版 `TridentItem.use` 是"开始蓄力"（同弓），
+                    //   松开时才 `releaseUsing` 投掷。旧实现一按右键就 `throwTrident()`
+                    //   ⇒ 实机"举起来就飞出去了"。
+                    //   例外：激流（riptide）在水里/雨中本来就是一按即冲，交给 throwTrident 处理。
+                    int rl = data.getSlotEnchant(slot, BlockManager.getEnchantId("riptide"));
+                    if (rl > 0 && (isStandingInWater() || Main.isRaining)) {
+                        throwTrident();
+                    } else {
+                        this.tridentChargeStart = System.currentTimeMillis();
+                        setUsingItem(true);
+                    }
                     return;
                 }
 
@@ -2185,6 +2781,14 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                         data.inventoryCounts[slot]--;
                         if (data.inventoryCounts[slot] <= 0) data.inventoryIds[slot] = 0;
                         sendSlotUpdate(0, slot);
+                    }
+                    return;
+                }
+
+                if ("firework_rocket".equals(itemName)) {
+                    if (this.fallFlying) {
+                        launchFireworkRocket(true, this.x, this.y, this.z);
+                        if (gameMode == 0) consumeOneInSlot(slot);
                     }
                     return;
                 }
@@ -2263,7 +2867,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     data.saturation = Math.min(data.food,
                         data.saturation + foodValue * getSaturationModifier(itemName));
                     if (itemName.equals("golden_apple") || itemName.equals("enchanted_golden_apple")) {
-                        health = Math.min(20.0f, health + 4.0f);
+                        health = Math.min(effectiveMaxHealth(), health + 4.0f);
                         // 原版: 金苹果给予再生(5s)+吸收(2:00), 附魔金苹果更强(再生30s/吸收4:00/抗性5:00/抗火5:00)
                         if (itemName.equals("enchanted_golden_apple")) {
                             addEffect("regeneration", 1, 600);
@@ -2323,11 +2927,57 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             handleContainerButtonClick(windowId, buttonId);
         }
 
+        else if (id == 0x17) { // edit_book（书与笔写字 / 签名成书）
+            // `aiw`(ServerboundEditBookPacket) 反编译：
+            //   aao.a(aam.h /*slot*/, aam.b(1024).a(aam.c(100)) /*pages*/,
+            //          aam.b(32).a(aam::a) /*Optional<String> title*/)
+            // 原版 `ayi`(ServerGamePacketListenerImpl).a(aiw)：
+            //   `if (!ddl.f(slot) && slot != 40) return;` —— ddl.f(i) = `i >= 0 && i < 9`
+            //   ⇒ **slot 是热键栏索引 0..8**，另接受 40（副手）。
+            //   有 title ⇒ 签名成书（换成 written_book + written_book_content）；
+            //   无 title ⇒ 只把页写回 writable_book_pages。
+            int slot = in.readVarInt();
+            int nPages = in.readVarInt();
+            java.util.List<String> pages = new java.util.ArrayList<>();
+            for (int i = 0; i < nPages && i < 100; i++) pages.add(in.readString());
+            boolean hasTitle = in.getBuffer().readByte() != 0;   // Optional 前缀
+            String title = hasTitle ? in.readString() : null;
+            applyBookEdit(slot, pages, title);
+        }
+        else if (id == 0x2D) { // recipe_book_change_settings（配方书面板开/关 + 过滤）
+            // `ajm` 反编译：`this.b = buf.readEnum(dja.class); this.c = readBoolean(); this.d = readBoolean();`
+            //   readEnum = 读 1 字节**枚举序号**；dja = RecipeBookType（CRAFTING/SMELTING/BLAST/SMOKER）
+            // 旧实现**没有这个分支** ⇒ 玩家关掉合成面板后，下次 sendRecipeBookSettings
+            // 又会按硬编码值把它打开（玩家的选择被服务端覆盖）。
+            int cat = in.getBuffer().readByte();
+            boolean open = in.getBuffer().readByte() != 0;
+            boolean filtering = in.getBuffer().readByte() != 0;
+            if (cat >= 0 && cat < 4) {
+                data.recipeBookOpenMask = (data.recipeBookOpenMask & ~(1 << cat))
+                    | (open ? 1 << cat : 0);
+                data.recipeBookFilterMask = (data.recipeBookFilterMask & ~(1 << cat))
+                    | (filtering ? 1 << cat : 0);
+            }
+        }
+        else if (id == 0x2E) { // recipe_book_seen_recipe（客户端标记某配方"已看过"）
+            // `ajn` 是单字段 record：`aao.a(dsa.a, ajn::b, ajn::new)` ⇒ 载荷就是一个配方 id 字符串
+            String rid = in.readString();
+            if (!rid.isEmpty()) data.recipeBookSeen.add(rid);
+        }
         else if (id == 0x32) { // serverbound_select_trade（村民交易选中某条报价）
             int sel = in.readVarInt();
             if (merchantWindowId >= 0) {
                 MerchantSession ms = openMerchants.get(merchantWindowId);
-                if (ms != null) ms.selectedTrade = sel;
+                if (ms != null) {
+                    ms.selectedTrade = sel;
+                    // ★ 切换报价必须刷新结果槽 —— 否则输出格还停在上一条交易的产物上，
+                    //   玩家会以为"选中的是 A 却给出 B"。
+                    MobEntity mv = (MobEntity) EntityManager.getEntities().get(ms.villagerEid);
+                    if (mv != null) {
+                        fillMerchantResult(ms, mv);
+                        sendProcessorContent(merchantWindowId, ms.slots, 3);
+                    }
+                }
             }
         }
 
@@ -2424,8 +3074,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     int gid = data.inventoryIds[s], gcnt = data.inventoryCounts[s];
                     if (gid > 0 && gcnt > 0) {
                         ItemMeta gm = playerSlotMeta(s);
-                        int got = pickupItemCount(gid, gcnt, gm.enchants(), gm.potion(), gm.customName(),
-                                gm.damage(), gm.trimMaterial(), gm.trimPattern());
+                        // ★ 传 ItemMeta 本体: 7 参重载会丢 lore/unbreakable/glint/书页
+                        int got = pickupItemCount(gid, gcnt, gm);
                         if (got < gcnt) dropItemInFront(gid, gcnt - got, gm);
                         data.inventoryIds[s] = 0;
                         data.inventoryCounts[s] = 0;
@@ -2446,8 +3096,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                             // Bug4/33: 网格原料的组件(放入附魔/改名物品)退回时不丢
                             ItemMeta gm = leftoverMetas != null && gi < leftoverMetas.length
                                     && leftoverMetas[gi] != null ? leftoverMetas[gi] : ItemMeta.EMPTY;
-                            int got = pickupItemCount(lid, lc, gm.enchants(), gm.potion(), gm.customName(),
-                                    gm.damage(), gm.trimMaterial(), gm.trimPattern());
+                            // ★ 传 ItemMeta 本体(书页/lore/发光不丢)
+                            int got = pickupItemCount(lid, lc, gm);
                             if (got < lc) dropItemInFront(lid, lc - got, gm);
                         }
                         leftoverGrid[gi] = null;
@@ -2518,8 +3168,14 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                         ItemMeta am = i == 0
                                 ? ItemMeta.of(ad.leftEnchants, ad.leftPotion, ad.leftName, ad.leftDamage, -1, -1)
                                 : ItemMeta.of(ad.rightEnchants, ad.rightPotion, ad.rightName, ad.rightDamage, -1, -1);
-                        int got = pickupItemCount(itId, cnt, am.enchants(), am.potion(), am.customName(),
-                                am.damage(), am.trimMaterial(), am.trimPattern());
+                        // 关窗退回时书页不能丢(与 readSlotMeta 铁砧分支同一语义)
+                        String[] pg = i == 0 ? ad.leftPages : ad.rightPages;
+                        String bt = i == 0 ? ad.leftBookTitle : ad.rightBookTitle;
+                        String ba = i == 0 ? ad.leftBookAuthor : ad.rightBookAuthor;
+                        if (pg != null || bt != null) {
+                            am = am.withBook(pg == null ? null : java.util.Arrays.asList(pg), bt, ba);
+                        }
+                        int got = pickupItemCount(itId, cnt, am);
                         if (got < cnt) dropItemInFront(itId, cnt - got, am);
                         ad.slots[i * 2] = 0;
                         ad.slots[i * 2 + 1] = 0;
@@ -2572,6 +3228,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 }
             }
             openMerchants.remove(closedWindowId);
+            openHorses.remove(closedWindowId);
             if (merchantWindowId == closedWindowId) merchantWindowId = -1;
             containerSyncVersion.remove(closedWindowId);
             if (carriedItemCount > 0) {
@@ -2596,11 +3253,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             in.readByte();                    // makeAll (useMaxItems) — 暂忽略
             RecipeRegistry.Recipe r = RECIPE_BOOK_BY_ID.get(recipeId);
             if (r == null) return;
+            r = pickCraftableVariant(r, windowId == 0);
             if (windowId == 0) {
                 // 玩家随身 2×2 网格(槽 1-4 ↔ grid[0,1,3,4]); 仅支持能放入 2×2 的配方
-                boolean fits2x2 = (r.grid[2] == 0 && r.grid[5] == 0
-                    && r.grid[6] == 0 && r.grid[7] == 0 && r.grid[8] == 0);
-                if (!fits2x2) return;
+                if (!r.fits2x2()) return;
                 // 先把 2×2 现有物品放回背包
                 for (int s : new int[]{1, 2, 3, 4}) {
                     if (data.inventoryIds[s] > 0 && data.inventoryCounts[s] > 0) {
@@ -2618,9 +3274,20 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 }
                 int[] g2s = {1, 2, 0, 3, 4}; // grid[0..4] → 玩家槽(下标2未用)
                 int[] gidx = {0, 1, 3, 4};
+                // shapeless 配方原料紧凑存放在 grid[0..n-1], 直接按 2×2 下标取会漏掉 grid[2]
+                // 这一味(蘑菇煲只剩 2 味); 无序匹配只看频率, 顺序摆进 4 格即可。
+                int[] cellItem = new int[4];
+                if (r.shapeless) {
+                    int k = 0;
+                    for (int gi2 = 0; gi2 < 9 && k < 4; gi2++) {
+                        if (r.grid[gi2] > 0) cellItem[k++] = r.grid[gi2];
+                    }
+                } else {
+                    for (int k = 0; k < 4; k++) cellItem[k] = r.grid[gidx[k]];
+                }
                 for (int k = 0; k < 4; k++) {
                     int gi = gidx[k];
-                    int needId = r.grid[gi]; // 新配方引擎: grid 是 itemId
+                    int needId = cellItem[k];
                     if (needId <= 0) continue;
                     int src = findCraftingSrcById(needId);
                     int slot = g2s[gi];
@@ -2722,6 +3389,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (adx * adx + ady * ady + adz * adz > 3.5 * 3.5) return;
             // 创造/旁观左键实体不造成伤害(原版 Creative/Spectator 穿透实体) —— 修复 P2-3
             if (this.gameMode == 3 || this.gameMode == 1) return;
+            // 原版: 打不到自己驯服的宠物
+            if (living instanceof MobEntity pm && pm.tamed
+                    && this.uuid.equals(pm.owner)) return;
 
             int weaponId = data.inventoryIds[36 + heldItemSlot];
             String weaponName = weaponId > 0
@@ -2745,6 +3415,13 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                              && this.y < this.lastY && !this.sprinting;
             float damage = baseDamage * (0.2f + progress * progress * 0.8f);
             if (sharpness > 0) damage += (float) sharpness * 0.5f + 0.5f; // 锋利: +0.5*lvl+0.5
+            // 亡灵克星/节肢克星 + 力量/虚弱状态效果(曾全部无实现)
+            int smite = data.getSlotEnchant(heldSlot, BlockManager.getEnchantId("smite"));
+            if (smite > 0 && isUndeadMob(living)) damage += 2.5f * smite;
+            int bane = data.getSlotEnchant(heldSlot, BlockManager.getEnchantId("bane_of_arthropods"));
+            if (bane > 0 && isArthropod(living)) damage += 2.5f * bane;
+            damage += effectMeleeBonus();
+            if (damage < 0.0f) damage = 0.0f;
             if (isCrit) damage *= 1.5f;
             // 重锤: 密度(下落加伤)/破甲/风爆
             MaceBonus mb = computeMaceBonus(heldSlot, weaponName, this.fallDistance, 0);
@@ -2779,6 +3456,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 double kb = this.sprinting ? 0.8 : 0.4;
                 if (knockbackLvl > 0) kb += 0.5 * knockbackLvl;
                 kb += mb.kb;
+                // 【#81】目标击退抗性（铁傀儡/监守者 1.0 ⇒ 完全不动）
+                kb *= (1.0 - (living instanceof MobEntity me ? me.knockbackResistance() : 0.0));
                 living.vx += kdx / kh * kb;
                 living.vz += kdz / kh * kb;
                 living.vy = Math.max(living.vy, 0.25 + mb.kbUp);
@@ -2831,12 +3510,53 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     // =========================================================================
     /** 是否为 OP。未配置任何 OP(ops.json 为空/不存在)时返回 true 以保持与原"全员可执指令"行为一致, 避免首玩家被锁; 一旦配置则仅 OP 可执行管理指令。 */
     /** 玩家 OP 等级 (0-5)。ops.json 为空时为 5(开发模式); UUID 优先匹配防改名漂移。 */
+    /**
+     * 【#109】`/execute as` 期间临时覆盖权限等级；-1 = 不覆盖。
+     *
+     * <p>★★★ 原版 `/execute as &lt;target&gt; run &lt;cmd&gt;` 的权限**跟着原始来源走**
+     * （`CommandSourceStack.withEntity()` 不改 `permissionLevel`）—— 不是跟着目标实体。
+     * 本项目内层命令是"用目标玩家重新分发"的，会重新查目标自己的 OP 等级 ⇒ 必须显式覆盖，
+     * 否则 OP 执行 `/execute as 普通玩家 run <Lv2 命令>` 会被误判成权限不足。
+     */
+    public int commandLevelOverride = -1;
+
     public int opLevel() {
+        if (commandLevelOverride >= 0) return commandLevelOverride;
         return OpList.level(this.uuid, this.username);
     }
 
     private boolean isOp() {
         return opLevel() >= 1;
+    }
+
+    /** 连接 IP(登录握手时记录), 供 /ban-ip 取在线玩家 IP 与断线重连判定。 */
+    public volatile String remoteIp;
+
+    /**
+     * 最近一次 PVP 伤害来源玩家名 + 当时的世界刻。判据归属要用"新鲜度"过滤:
+     * 只记名字的话, 被谁打过一次之后死于岩浆/摔落也会算成 PVP 击杀。
+     * 原版是 LivingEntity.lastHurtByPlayer + 100 tick 回收窗口。
+     */
+    public volatile String lastKillerName;
+    public volatile long lastKillerTick = -1000;
+
+    /**
+     * 死亡结算用的"最近 PVP 击杀者": 只在原版 100 tick 回收窗口内认人, 取出后清空,
+     * 避免一次 PVP 伤害之后所有死亡(岩浆/摔落/溺亡)都被记成玩家击杀。
+     */
+    public NetworkHandler recentKiller() {
+        String name = lastKillerName;
+        long tick = lastKillerTick;
+        lastKillerName = null;
+        if (name == null || Main.worldAge - tick > 100) return null;
+        return player(name);
+    }
+
+    /** 取纯 IP 字符串(去掉前导斜杠与端口)。 */
+    public static String ipOf(ChannelHandlerContext ctx) {
+        if (ctx == null) return null;
+        if (!(ctx.channel().remoteAddress() instanceof java.net.InetSocketAddress a)) return null;
+        return a.getAddress() == null ? null : a.getAddress().getHostAddress();
     }
     private void addOp(String name) { OpList.addOp(name, 4); }
     private void removeOp(String name) { OpList.removeOp(name); }
@@ -2858,6 +3578,15 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         return EntitySelector.resolvePlayers(sel, this);
     }
 
+    /** 【#89】某列最高的非空气方块 y（`/spreadplayers` 落地用）。 */
+    private static int topSolidY(DimensionType dim, int x, int z) {
+        for (int y = 319; y > -64; y--) {
+            String n = BlockStateHelper.getName(WorldManager.getBlockState(dim, x, y, z));
+            if (n != null && !"air".equals(n) && !"cave_air".equals(n)) return y;
+        }
+        return 64;
+    }
+
     private void handleCommand(ChannelHandlerContext ctx,String cmd) {
         if (Server.get().getPluginManager()
                 .dispatchCommand(new com.CharunCore.server.plugin.api.Player(this), cmd)) {
@@ -2871,11 +3600,32 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (parts.length == 0) return;
         String cmd0 = parts[0].toLowerCase();
 
+        // MARK_SPREAD
+        // 【#89】控制台专属命令：玩家侧根本没有 case（`stop`/`end`/`shutdown`/`reloadplugins`/
+        //   `rp` 只在 `ConsoleCommandHandler` 里实现，`config` 两边都没有）
+        //   ⇒ 旧行为是先过 Lv4/Lv5 校验、再落 default 报"未知命令"，既误导又浪费一次校验。
+        if (Permissions.isConsoleOnly(cmd0)) {
+            sendFeedback("该命令只能在服务器控制台执行: /" + cmd0, "red");
+            return;
+        }
+
         // OP 分级权限校验: /tp 单目标(传送到玩家) = Lv1, 其余 tp = Lv2
         int required = Permissions.requiredLevel(cmd0);
-        if (cmd0.equals("tp") && parts.length == 2) required = 1;
+        if ((cmd0.equals("tp") || cmd0.equals("teleport")) && parts.length == 2) required = 1;
         if (required > opLevel()) {
             sendFeedback("权限不足: 需要 OP Lv" + required + " (你当前 Lv" + opLevel() + ")", "red");
+            return;
+        }
+
+        // 【#88 红测】复现旧行为：这四个命令没有 case ⇒ 报"未知命令"
+        if (LEGACY_CMD_FILL && java.util.Set.of("tppa", "tphere", "tp2", "rename").contains(cmd0)) {
+            sendFeedback("未知命令: " + cmd0, "red");
+            return;
+        }
+
+        // 【#88 红测】复现旧行为：这四个命令没有 case ⇒ 报"未知命令"
+        if (LEGACY_CMD_FILL && java.util.Set.of("tppa", "tphere", "tp2", "rename").contains(cmd0)) {
+            sendFeedback("未知命令: " + cmd0, "red");
             return;
         }
 
@@ -2918,7 +3668,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
             // /tp <x> <y> <z>
             // /tp <player>
-            case "tp" -> {
+            case "tp", "teleport" -> {
                 try {
                     boolean coordForm = false;
                     double tx = 0, ty = 0, tz = 0;
@@ -2956,7 +3706,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
 
             // /tpa <玩家> | /tpahere <玩家> | /tpaccept | /tpdeny
-            case "tpa", "tpahere" -> {
+            case "tpa", "tpahere", "tppa" -> {
+                // MARK_CMD_FILL
+                // ★【#88】`tppa` 在 `Permissions` 里登记了 Lv0，但 switch 里没有 case
+                //   ⇒ 普通玩家输入报"未知命令"。语义与 `tpa` 相同（请求传送到对方）。
                 if (parts.length < 2) { sendFeedback("用法: /" + cmd0 + " <玩家>", "red"); return; }
                 NetworkHandler target = resolveSelector(parts[1]).stream().findFirst().orElse(null);
                 if (target == null) { sendFeedback("玩家不在线: " + parts[1], "red"); return; }
@@ -2971,6 +3724,103 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 if (!TpaSystem.deny(this)) {
                     sendFeedback("没有待处理的传送请求", "red");
                 }
+            }
+
+            // /tphere <玩家> —— 把目标传送到自己位置（Lv2）
+            case "tphere" -> {
+                if (parts.length < 2) { sendFeedback("用法: /tphere <玩家>", "red"); return; }
+                NetworkHandler th = resolveSelector(parts[1]).stream().findFirst().orElse(null);
+                if (th == null) { sendFeedback("玩家不在线: " + parts[1], "red"); return; }
+                if (th == this) { sendFeedback("不能把自己传送到自己", "red"); return; }
+                if (th.currentDim != this.currentDim) {
+                    sendFeedback("目标在其它维度，先让对方 /world 过来", "red");
+                    return;
+                }
+                teleportPlayer(th, this.x, this.y, this.z);
+                sendFeedback("已把 " + th.username + " 传送到你身边", "gray");
+                th.sendFeedback("被 " + this.username + " 传送了", "gray");
+            }
+
+            // /tp2 <玩家> —— 传送到目标（Lv2，等价 /tp <玩家>）
+            case "tp2" -> {
+                if (parts.length < 2) { sendFeedback("用法: /tp2 <玩家>", "red"); return; }
+                NetworkHandler t2 = resolveSelector(parts[1]).stream().findFirst().orElse(null);
+                if (t2 == null) { sendFeedback("玩家不在线: " + parts[1], "red"); return; }
+                if (t2.currentDim != this.currentDim) {
+                    sendFeedback("目标在其它维度，先 /world 过去", "red");
+                    return;
+                }
+                teleportPlayer(this, t2.x, t2.y, t2.z);
+                sendFeedback("已传送到 " + t2.username, "gray");
+            }
+
+            // /spreadplayers <中心x> <中心z> <最小间距> <最大半径> [目标...]
+            case "spreadplayers" -> {
+                if (LEGACY_CONSOLE_CMD) { sendFeedback("未知命令: spreadplayers", "red"); return; }
+                if (parts.length < 5) {
+                    sendFeedback("用法: /spreadplayers <中心x> <中心z> <最小间距> <最大半径> [目标]", "red");
+                    return;
+                }
+                double scx, scz, minGap, maxR;
+                try {
+                    scx = Double.parseDouble(parts[1]);
+                    scz = Double.parseDouble(parts[2]);
+                    minGap = Math.max(1.0, Double.parseDouble(parts[3]));
+                    maxR = Math.max(minGap, Double.parseDouble(parts[4]));
+                } catch (NumberFormatException e) {
+                    sendFeedback("参数必须是数字: /spreadplayers <x> <z> <间距> <半径> [目标]", "red");
+                    return;
+                }
+                java.util.List<NetworkHandler> spreadTargets = new java.util.ArrayList<>();
+                if (parts.length >= 6) {
+                    for (int i = 5; i < parts.length; i++) spreadTargets.addAll(resolveSelector(parts[i]));
+                    if (spreadTargets.isEmpty()) { sendFeedback("目标不存在", "red"); return; }
+                } else {
+                    spreadTargets.add(this);
+                }
+                java.util.List<double[]> placed = new java.util.ArrayList<>();
+                java.util.Random rnd = new java.util.Random();
+                int moved = 0, failed = 0;
+                for (NetworkHandler t : spreadTargets) {
+                    if (t.currentDim != this.currentDim) { failed++; continue; }
+                    double[] pos = null;
+                    for (int attempt = 0; attempt < 64 && pos == null; attempt++) {
+                        double ang = rnd.nextDouble() * Math.PI * 2.0;
+                        double rr = Math.sqrt(rnd.nextDouble()) * maxR;   // 面积均匀
+                        double px = scx + Math.cos(ang) * rr;
+                        double pz = scz + Math.sin(ang) * rr;
+                        boolean ok = true;
+                        for (double[] q : placed) {
+                            if (Math.hypot(q[0] - px, q[1] - pz) < minGap) { ok = false; break; }
+                        }
+                        if (ok) pos = new double[]{px, pz};
+                    }
+                    if (pos == null) { failed++; continue; }
+                    int top = topSolidY(t.currentDim, (int) Math.floor(pos[0]),
+                            (int) Math.floor(pos[1]));
+                    teleportPlayer(t, pos[0], top + 1.0, pos[1]);
+                    placed.add(pos);
+                    moved++;
+                }
+                sendFeedback("已撒开 " + moved + " 个目标"
+                        + (failed > 0 ? "，" + failed + " 个失败（跨维度或找不到落点）" : ""), "gray");
+            }
+
+            // /rename <名字...> —— 重命名手持物品（Lv2）
+            case "rename" -> {
+                if (parts.length < 2) { sendFeedback("用法: /rename <名字>", "red"); return; }
+                int rslot = 36 + heldItemSlot;
+                if (data.inventoryIds[rslot] <= 0 || data.inventoryCounts[rslot] <= 0) {
+                    sendFeedback("手中没有物品", "red");
+                    return;
+                }
+                String newName = String.join(" ",
+                        java.util.Arrays.copyOfRange(parts, 1, parts.length)).trim();
+                if (newName.isEmpty()) { sendFeedback("名字不能为空", "red"); return; }
+                data.inventoryCustomName[rslot] = newName;
+                savePlayerData();
+                sendInventoryUpdate();
+                sendFeedback("已重命名为 " + newName, "green");
             }
 
             // /gamemode <survival|creative|adventure|spectator|0|1|2|3>
@@ -3013,23 +3863,77 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 }
             }
 
+            // /forceload —— 常驻区块(生电农场前提): 玩家离开后区块仍在内存且继续参与随机刻
+            case "forceload" -> {
+                String sub = parts.length >= 2 ? parts[1].toLowerCase() : "list";
+                DimensionType fd = this.currentDim;
+                int pcx = ((int) Math.floor(this.x)) >> 4;
+                int pcz = ((int) Math.floor(this.z)) >> 4;
+                if (sub.equals("add") || sub.equals("remove")) {
+                    boolean add = sub.equals("add");
+                    int x1 = pcx, z1 = pcz, x2 = pcx, z2 = pcz;
+                    if (parts.length >= 6) {
+                        try {
+                            x1 = Integer.parseInt(parts[2]) >> 4; z1 = Integer.parseInt(parts[3]) >> 4;
+                            x2 = Integer.parseInt(parts[4]) >> 4; z2 = Integer.parseInt(parts[5]) >> 4;
+                        } catch (NumberFormatException ex) {
+                            sendFeedback("用法: /forceload " + sub
+                                + " [<x1> <z1> <x2> <z2>]  (方块坐标, 缺省为脚下区块)", "red");
+                            return;
+                        }
+                    } else if (parts.length >= 4) {
+                        try {
+                            x1 = Integer.parseInt(parts[2]) >> 4; z1 = Integer.parseInt(parts[3]) >> 4;
+                            x2 = x1; z2 = z1;
+                        } catch (NumberFormatException ex) {
+                            sendFeedback("用法: /forceload " + sub + " <x> <z>", "red");
+                            return;
+                        }
+                    }
+                    int n = 0;
+                    for (int cx = Math.min(x1, x2); cx <= Math.max(x1, x2); cx++) {
+                        for (int cz = Math.min(z1, z2); cz <= Math.max(z1, z2); cz++) {
+                            if (add) { WorldManager.addForceLoad(fd, cx, cz); n++; }
+                            else if (WorldManager.removeForceLoad(fd, cx, cz)) n++;
+                        }
+                    }
+                    sendFeedback((add ? "已设为常驻: " : "已取消常驻: ") + n
+                        + " 个区块 (" + fd.key + ", 当前共 "
+                        + WorldManager.forceLoadedCount(fd) + ")", "green");
+                } else if (sub.equals("clear")) {
+                    int before = WorldManager.forceLoadedCount(fd);
+                    WorldManager.clearForceLoads(fd);
+                    sendFeedback("已清除 " + fd.key + " 的 " + before + " 个常驻区块", "green");
+                } else {
+                    java.util.List<long[]> l = WorldManager.forceLoadedList(fd);
+                    StringBuilder sb = new StringBuilder();
+                    int shown = 0;
+                    for (long[] c : l) {
+                        if (shown++ >= 16) { sb.append(" …"); break; }
+                        sb.append(c[0]).append(',').append(c[1]).append(' ');
+                    }
+                    sendFeedback(fd.key + " 常驻区块 " + l.size() + " 个"
+                        + (l.isEmpty() ? "" : ": " + sb), "gray");
+                    sendFeedback("用法: /forceload add|remove [<x1> <z1> <x2> <z2>] | list | clear", "dark_gray");
+                }
+            }
+
             case "locate" -> {
                 if (parts.length < 2) {
-                    sendFeedback("用法: /locate <结构名>", "red");
+                    sendFeedback("用法: /locate [structure] <结构名>", "red");
                     sendFeedback("可用结构集: " + String.join(", ",
                         StructureSet.loadAll().keySet()), "gray");
                     return;
                 }
-                String structureName = parts[1].toLowerCase();
+                String structureName = (parts.length >= 3 && "structure".equalsIgnoreCase(parts[1])
+                    ? parts[2] : parts[1]).toLowerCase();
+                if (structureName.startsWith("minecraft:")) {
+                    structureName = structureName.substring(10);
+                }
                 int playerChunkX = ((int) x) >> 4;
                 int playerChunkZ = ((int) z) >> 4;
                 long seed = WorldManager.getSeed();
-                // 先走数据驱动结构集(random_spread 类，与其生成器一致)
                 int[] result = locateStructure(structureName, playerChunkX, playerChunkZ, seed);
-                // stronghold 用 concentric_rings 放置(结构集无法表示)。
-                // #9: 曾回退到旧 StructureManager.findNearest 的手写环近似数学, 与生成器实际使用的
-                // ConcentricRingsStructurePlacement(ringPositions)不一致 -> 定位到从未生成的位置。
-                // 现直接读生成器同源 ringPositions 取最近环点。
                 if (result == null && (structureName.equals("stronghold") || structureName.equals("strongholds"))) {
                     result = locateStrongholdRing(playerChunkX, playerChunkZ, seed);
                 }
@@ -3045,9 +3949,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 }
             }
 
+            // #33: /place <structure|template> ...
+            case "place" -> placeCommand(ctx, parts);
+
             // /give <物品名> [数量]
             case "give" -> {
-                if (parts.length < 2) { sendFeedback("用法: /give [目标] <物品名> [数量]", "red"); return; }
                 // 语法: /give [目标] <物品> [数量]; 若第二段是 @ 选择器或在线玩家名则视为目标
                 java.util.List<NetworkHandler> targets;
                 String itemName;
@@ -3250,6 +4156,22 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     MobEntity mob =
                         new MobEntity(
                             EntityManager.allocateId(), entityType, sx, sy, sz);
+                    // 原版 /summon 第三段是实体 NBT: /summon cow ~ ~ ~ {Tags:["pet"],NoAI:1b}
+                    if (parts.length > 5) {
+                        StringBuilder sb = new StringBuilder();
+                        for (int pi = 5; pi < parts.length; pi++) {
+                            if (pi > 5) sb.append(' ');
+                            sb.append(parts[pi]);
+                        }
+                        try {
+                            var applied = EntityManager.applyEntityNbt(mob,
+                                com.CharunCore.server.command.Snbt.parseCompound(sb.toString()));
+                            sendFeedback("NBT 已应用: " + (applied.isEmpty() ? "(无可存储键)" : String.join(",", applied)), "gray");
+                        } catch (Exception ne) {
+                            sendFeedback("NBT 解析失败: " + ne.getMessage(), "red");
+                            return;
+                        }
+                    }
                     EntityManager.addEntity(mob);
                     sendFeedback("已召唤 " + entityType, "gray");
                 }
@@ -3429,10 +4351,51 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
 
             // /home
+            // MARK_HOME_CMD
+            // ★★★【#87】`/home` 此前直接传送到**世界出生点**，不是玩家自己的家。
+            //   现在读 `PlayerData` 的 home 坐标；跨维度时先切维度再落点。
             case "home" -> {
-                double[] home = WorldManager.getSpawnPoint();
-                teleportPlayer(this, home[0] + 0.5, home[1], home[2] + 0.5);
-                sendFeedback("已传送到出生点", "gray");
+                if (LEGACY_HOME) {   // 红测：旧行为 = 传到世界出生点
+                    double[] sp = WorldManager.getSpawnPoint();
+                    teleportPlayer(this, sp[0] + 0.5, sp[1], sp[2] + 0.5);
+                    sendFeedback("已传送到出生点", "gray");
+                    return;
+                }
+                if (data == null || !data.homeSet) {
+                    sendFeedback("还没有设置家，先用 /sethome 设置", "red");
+                    return;
+                }
+                DimensionType homeDim = DimensionType.byKey(data.homeDim);
+                if (homeDim != currentDim) teleportToDimension(ctx, homeDim);
+                teleportPlayer(this, data.homeX, data.homeY, data.homeZ);
+                sendFeedback("已传送回家 (" + (int) data.homeX + ", " + (int) data.homeY
+                        + ", " + (int) data.homeZ + ")", "gray");
+            }
+
+            // /sethome —— 把当前位置记为家
+            case "sethome" -> {
+                if (LEGACY_HOME) { sendFeedback("未知命令: sethome", "red"); return; }
+                if (data == null) { sendFeedback("玩家数据未就绪", "red"); return; }
+                data.homeSet = true;
+                data.homeX = this.x;
+                data.homeY = this.y;
+                data.homeZ = this.z;
+                data.homeDim = this.currentDim.key;
+                savePlayerData();
+                sendFeedback("家已设置在此处 (" + (int) this.x + ", " + (int) this.y
+                        + ", " + (int) this.z + ")", "green");
+            }
+
+            // /delhome —— 删除家
+            case "delhome" -> {
+                if (LEGACY_HOME) { sendFeedback("未知命令: delhome", "red"); return; }
+                if (data == null || !data.homeSet) {
+                    sendFeedback("还没有设置家", "red");
+                    return;
+                }
+                data.homeSet = false;
+                savePlayerData();
+                sendFeedback("家已删除", "gray");
             }
 
             // /back
@@ -3632,11 +4595,15 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
             // /help [页码]
             case "help" -> {
-                int page = parts.length >= 2 ? Integer.parseInt(parts[1]) : 1;
+                int page = 1;
+                if (parts.length >= 2) {
+                    try { page = Integer.parseInt(parts[1]); }
+                    catch (NumberFormatException e) { page = 1; }
+                }
                 String[] cmds = {
                     "/give <物品> [数量]", "/clear [物品]", "/tp <x y z|玩家>", "/gamemode <模式>",
                     "/time set|add|query <值>", "/weather clear|rain|thunder", "/kill [玩家]",
-                    "/heal [玩家]", "/feed [玩家]", "/summon <实体> [x y z]",
+                    "/heal [玩家]", "/feed [玩家]", "/summon <实体> [x y z] [NBT]",
                     "/xp <数量>", "/enchant <类型> [等级]", "/effect give|clear",
                     "/seed", "/difficulty <难度>", "/setblock <x y z> <方块>",
                     "/fill <x1 y1 z1 x2 y2 z2> <方块>", "/clone <x1 y1 z1 x2 y2 z2> <x y z>",
@@ -3648,16 +4615,38 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     "/top", "/bottom", "/sethome [名称]", "/delhome <名称>",
                     "/tphere <玩家>", "/tpa <玩家>", "/tpaccept", "/tpdeny",
                     "/invsee <玩家>", "/enderchest", "/workbench",
-                    "/hat", "/ping", "/rules", "/motd", "/afk", "/suicide"
+                    "/hat", "/ping", "/rules", "/motd", "/afk", "/suicide",
+                    "/data get|merge|remove|modify block|entity <目标> [路径]",
+                    "/tag <目标> add|remove|list [名称]",
+                    "/damage <目标> <数量> [类型]", "/random value|roll <min..max>",
+                    "/forceload add|remove|list|clear", "/locate <结构>", "/killitem [半径]",
+                    "/whitelist add|remove|list|on|off|reload [玩家]",
+                    "/defaultgamemode <模式>", "/setworldspawn [x y z]",
+                    "/save-all", "/save-on", "/save-off",
+                    "/title <目标> title|subtitle|actionbar|times|clear|reset",
+                    "/playsound <音效> [来源] <目标>", "/particle <名称> [x y z] [dx dy dz 速度 数量]",
+                    "/advancement grant|revoke <目标> everything|only <进度>",
+                    "/ban-ip <玩家|IP> [理由]", "/pardon-ip <IP>",
+                    "/scoreboard objectives add|remove|list|setdisplay …",
+                    "/scoreboard players set|add|get|reset|list|enable|operation …",
+                    "/trigger <objective> [add|set <值>]"
                 };
+                // 与命令树同规则: 普通玩家的帮助里不出现自己无权执行的命令
+                int lvl = opLevel();
+                java.util.List<String> show = new java.util.ArrayList<>();
+                for (String c : cmds) {
+                    String name = c.substring(1).split("[ \\t<]")[0].toLowerCase();
+                    if (Permissions.knows(name) && Permissions.requiredLevel(name) > lvl) continue;
+                    show.add(c);
+                }
                 int perPage = 10;
-                int totalPages = (cmds.length + perPage - 1) / perPage;
+                int totalPages = Math.max(1, (show.size() + perPage - 1) / perPage);
                 if (page < 1) page = 1;
                 if (page > totalPages) page = totalPages;
                 sendFeedback("--- 帮助 第 " + page + "/" + totalPages + " 页 ---", "gray");
                 int start = (page - 1) * perPage;
-                int end = Math.min(start + perPage, cmds.length);
-                for (int i = start; i < end; i++) sendFeedback("  " + cmds[i], "white");
+                int end = Math.min(start + perPage, show.size());
+                for (int i = start; i < end; i++) sendFeedback("  " + show.get(i), "white");
             }
 
             // /world <overworld|nether|end>
@@ -3780,7 +4769,19 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
             // /enderchest - 打开末影箱
             case "enderchest", "ec" -> {
-                sendFeedback("末影箱功能待实现", "gray");
+                // /enderchest [玩家] —— 打开自己的; 带参数时打开他人的(管理/查作弊用, 权限已在本命令入口按 Lv3 校验)
+                if (parts.length >= 2) {
+                    String targetName = parts[1];
+                    NetworkHandler t = null;
+                    for (NetworkHandler h : players.values()) {
+                        if (h.username.equalsIgnoreCase(targetName)) { t = h; break; }
+                    }
+                    if (t == null) { sendFeedback("找不到玩家: " + targetName, "red"); return; }
+                    openEnderChestMenu(t.uuid);
+                    sendFeedback("已打开 " + t.username + " 的末影箱", "gray");
+                } else {
+                    openEnderChestMenu(this.uuid);
+                }
             }
 
             // /workbench - 打开工作台
@@ -3804,8 +4805,39 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 }
             }
 
-            default -> sendFeedback("未知命令: /" + parts[0] + " (输入 /help 查看可用命令)", "red");
+            default -> {
+                // /data /tag /damage /random 等原版命令(与控制台共用同一实现)
+                if (com.CharunCore.server.command.VanillaCommands.isHandled(cmd0)) {
+                    try {
+                        com.CharunCore.server.command.VanillaCommands.run(this, cmd0, parts,
+                            msg -> sendFeedback(msg, "gray"));
+                    } catch (Exception e) {
+                        sendFeedback("命令失败: " + e.getMessage(), "red");
+                    }
+                    return;
+                }
+                sendFeedback("未知命令: /" + parts[0] + " (输入 /help 查看可用命令)", "red");
+            }
         }
+    }
+
+    /**
+     * 【#103】把玩家坐标钳制到世界边界内（原版 `WorldBorder.clampX/clampZ`，右边界减 1e-5）。
+     *
+     * <p>★ 正常客户端自己也会钳制（它收到了 `initialize_border`），这里是**服务端兜底**：
+     * 作弊客户端 / 边界刚缩小 / 传送落点越界 都必须被拦回来，否则会出现"人在界外"的幽灵位置。
+     *
+     * @return {x, z}
+     */
+    /** 【#103 红测开关】复现旧行为：移动包不做边界钳制。 */
+    private static final boolean LEGACY_BORDER_CLAMP = Boolean.getBoolean("charun.legacyBorderClamp");
+
+    private static double[] clampToBorder(double x, double z) {
+        if (LEGACY_BORDER_CLAMP) return new double[]{x, z};
+        if (com.CharunCore.server.world.WorldBorder.isInside(x, z)) return new double[]{x, z};
+        return new double[]{
+            com.CharunCore.server.world.WorldBorder.clampX(x),
+            com.CharunCore.server.world.WorldBorder.clampZ(z)};
     }
 
     private static int parseCoord(String s, int relative) throws NumberFormatException {
@@ -3864,7 +4896,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         "clone", "spawnpoint", "home", "back", "gamerule", "kick", "op", "deop",
         "list", "msg", "tell", "w", "say", "me", "help", "world", "fly", "speed",
         "god", "top", "bottom", "suicide", "ping", "motd", "rules", "afk", "repair",
-        "hat", "enderchest", "ec", "workbench", "craft", "invsee", "experience"
+        "hat", "enderchest", "ec", "workbench", "craft", "invsee", "experience", "forceload",
+        "data", "tag", "damage", "random", "teleport", "title", "playsound", "particle",
+        "whitelist", "save-all", "save-on", "save-off", "defaultgamemode", "setworldspawn",
+        "advancement", "ban-ip", "pardon-ip", "scoreboard", "trigger"
     );
 
     private java.util.List<String> getTabCompletions(String text) {
@@ -3874,12 +4909,17 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         String partial = parts[parts.length - 1];
         boolean isLastPart = text.endsWith(" ") || parts.length == 1;
 
-        if (parts.length == 1 || (parts.length == 2 && !text.endsWith(" "))) {
+        // 只有在"正在输入命令名本身"时才补全命令名。原条件把"命令名+第一个参数"(len==2 且无尾空格)
+        // 也当成命令名, 于是 /gamemode cr、/time set day 这类正在输入参数的情形全部只返回命令名列表,
+        // 看起来就像"参数没有补全"。
+        if (parts.length == 1) {
             String prefix = parts[0];
+            int lvl = opLevel();
             for (String cmd : ALL_COMMANDS) {
-                if (cmd.startsWith(prefix)) {
-                    result.add("/" + cmd);
-                }
+                if (!cmd.startsWith(prefix)) continue;
+                // 与命令树同规则: 表内命令按权限过滤, 表外(插件)命令交给插件自己判
+                if (Permissions.knows(cmd) && Permissions.requiredLevel(cmd) > lvl) continue;
+                result.add("/" + cmd);
             }
             for (String pluginCmd : Server.get().getPluginManager()
                     .getCommands().keySet()) {
@@ -3908,7 +4948,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             return result;
         }
 
-        int argIdx = text.endsWith(" ") ? parts.length - 1 : parts.length - 2;
+        // 正在输入的参数就是 parts 的最后一项(尾部空格时是一项空串)。
+        // 曾写成 parts.length - 2: "/gamemode cr<TAB>" 会算出 argIdx=0 -> 不再给出模式候选,
+        // 而 "/time set d<TAB>" 会算出 1 -> 错误地给出 set/add/query 候选。
+        int argIdx = parts.length - 1;
 
         switch (cmd) {
             case "gamemode", "gm" -> {
@@ -3990,10 +5033,35 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 }
             }
             case "give" -> {
+                // 语法是 `/give [目标] <物品> [数量]` —— 第 1 段既可能是目标也可能是物品，
+                // 两种候选都给（客户端按前缀过滤后用户自己选）。
                 if (argIdx == 1) {
+                    if (partial.startsWith("@")) {
+                        for (String sel : java.util.List.of("@a", "@p", "@r", "@s", "@e")) {
+                            if (sel.startsWith(partial)) result.add(sel);
+                        }
+                    }
+                    for (NetworkHandler p : players.values()) {
+                        if (p.username.toLowerCase().startsWith(partial.toLowerCase())) {
+                            result.add(p.username);
+                        }
+                    }
                     java.util.Set<String> items = BlockManager.getAllItemNames();
                     for (String s : items) {
                         if (s.startsWith(partial)) result.add(s);
+                    }
+                } else {
+                    // 第 2 段：若第 1 段是目标则是物品，否则是数量
+                    boolean firstIsTarget = parts.length >= 2
+                        && (parts[1].startsWith("@") || players.values().stream()
+                            .anyMatch(p -> p.username.equalsIgnoreCase(parts[1])));
+                    if (firstIsTarget && argIdx == 2) {
+                        for (String s : BlockManager.getAllItemNames()) {
+                            if (s.startsWith(partial)) result.add(s);
+                        }
+                    } else if (partial.isEmpty()) {
+                        result.add("1");
+                        result.add("64");
                     }
                 }
             }
@@ -4042,6 +5110,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 }
             }
             default -> {
+                if (com.CharunCore.server.command.VanillaCommands.isHandled(cmd)) {
+                    result.addAll(com.CharunCore.server.command.VanillaCommands
+                        .suggest(this, cmd, argIdx, parts, partial));
+                    return result;
+                }
                 if (argIdx == 0) {
                     for (String cmd2 : ALL_COMMANDS) {
                         if (cmd2.startsWith(partial)) result.add("/" + cmd2);
@@ -4137,18 +5210,143 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         final double fx = teleportEvent.getToX();
         final double fy = teleportEvent.getToY();
         final double fz = teleportEvent.getToZ();
+        if (!Double.isFinite(fx) || !Double.isFinite(fy) || !Double.isFinite(fz)) return;
         target.x = fx; target.y = fy; target.z = fz;
+        target.lastX = fx; target.lastY = fy; target.lastZ = fz;
         int teleportId = ++target.teleportIdCounter;
-        target.sendPacket(target.ctx, 0x46, pb -> {
-            pb.writeVarInt(teleportId);
-            pb.writeDouble(fx); pb.writeDouble(fy); pb.writeDouble(fz);
+        // Bug34: 记录待确认, 客户端回确认前丢弃其移动包并每 20 tick 重发
+        target.markTeleportPending(fx, fy, fz);
+        target.sendPlayerPositionPacket(target.ctx, teleportId, fx, fy, fz);
+    }
+
+    private volatile int teleportIdCounter = 0;
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Bug34: 传送确认 / 位置自纠偏（对齐原版 ServerGamePacketListenerImpl）
+    //
+    // 反编译原版（混淆名 ayi）得到的权威逻辑：
+    //   private boolean u() {                    // updateAwaitingTeleport
+    //       if (this.H != null) {               // awaitingPositionFromClient
+    //           if (this.q - this.J > 20) {    // >20 tick 未确认 -> 重发传送包
+    //               this.J = this.q;
+    //               this.a(...);
+    //           }
+    //           return true;                   // ★ 未确认前丢弃一切移动包
+    //       }
+    //       this.J = this.q;
+    //       return false;
+    //   }
+    //
+    // 原版客户端收到 teleport 包后会回一个 ServerboundAcceptTeleportationPacket，
+    // 服务端据此把 H 置空；若在 H==null 时收到确认包，原版直接踢人
+    // (multiplayer.disconnect.invalid_player_movement)。
+    //
+    // 本项目此前**只发不等**：teleportIdCounter 自增后从未被任何东西消费，
+    // PLAY 态也没处理任何确认包 —— 于是客户端自视位置与服务端位置一旦漂移就
+    // 永不收敛，表现为"只有自己抽搐/他人正常/能互动但不能动/重复死前动作"。
+    // ─────────────────────────────────────────────────────────────────────
+
+    /** 待客户端确认的传送目标；null = 当前无待确认传送。原版字段 awaitingPositionFromClient(混淆名 H)。 */
+    private volatile double[] awaitingTeleportPos = null;
+
+    /** 上次检查确认状态的 tick 计数。原版 awaitingTeleportTime(混淆名 J)。 */
+    private volatile int awaitingTeleportTick = 0;
+
+    /** 本连接累计 tick 数，作为原版 q(tickCount) 的对应物。 */
+    private volatile int clientTick = 0;
+
+    /** 收到过客户端移动包的累计数。原版 receivedMovePacketCount(混淆名 O)。 */
+    private volatile int receivedMovePackets = 0;
+
+    /** 上一 tick 时的移动包计数。原版 knownMovePacketCount(混淆名 P)。 */
+    private volatile int knownMovePackets = 0;
+
+    /**
+     * 每 tick 调用：处理"超过 20 tick 未收到传送确认则重发"（原版 u() 的前半段）。
+     *
+     * <p>必须在每 tick 早期调用；返回 true 表示当前仍在等待确认，
+     * 此时 {@link #handleMove} 应丢弃客户端移动包。
+     */
+    private boolean updateAwaitingTeleport() {
+        double[] target = awaitingTeleportPos;
+        if (target == null) {
+            awaitingTeleportTick = clientTick;
+            return false;
+        }
+        if (clientTick - awaitingTeleportTick > 20) {
+            if (receivedMovePackets > knownMovePackets) {
+                knownMovePackets = receivedMovePackets;
+                this.x = target[0];
+                this.y = target[1];
+                this.z = target[2];
+                this.lastX = target[0];
+                this.lastY = target[1];
+                this.lastZ = target[2];
+                awaitingTeleportPos = null;
+                awaitingTeleportTick = clientTick;
+                return false;
+            }
+            knownMovePackets = receivedMovePackets;
+            awaitingTeleportTick = clientTick;
+            resendTeleport(target[0], target[1], target[2]);
+        }
+        return true;
+    }
+
+    /** 重发一次传送包（沿用同一个 teleportId，客户端仍会回确认）。 */
+    private void resendTeleport(double tx, double ty, double tz) {
+        sendPlayerPositionPacket(ctx, teleportIdCounter, tx, ty, tz);
+    }
+
+    /** 统一发送 0x46 synchronize_player_position 并过滤非有限值，防止 NaN/Inf 污染客户端坐标。 */
+    private void sendPlayerPositionPacket(ChannelHandlerContext targetCtx, int tpId,
+                                          double tx, double ty, double tz) {
+        if (targetCtx == null) return;
+        if (!Double.isFinite(tx) || !Double.isFinite(ty) || !Double.isFinite(tz)) return;
+        final float fyaw = Float.isFinite(this.yaw) ? this.yaw : 0.0f;
+        final float fpitch = Float.isFinite(this.pitch) ? this.pitch : 0.0f;
+        sendPacket(targetCtx, 0x46, pb -> {
+            pb.writeVarInt(tpId);
+            pb.writeDouble(tx); pb.writeDouble(ty); pb.writeDouble(tz);
             pb.writeDouble(0); pb.writeDouble(0); pb.writeDouble(0);
-            pb.writeFloat(target.yaw); pb.writeFloat(target.pitch);
+            pb.writeFloat(fyaw); pb.writeFloat(fpitch);
             pb.writeInt(0);
         });
     }
 
-    private int teleportIdCounter = 0;
+    /**
+     * 记录一次"已发给客户端、等待确认"的传送。
+     * 所有发0x46 的地方（含 teleportPlayer / 维度切换 / 重生）都必须走这里。
+     */
+    private void markTeleportPending(double tx, double ty, double tz) {
+        if (!Double.isFinite(tx) || !Double.isFinite(ty) || !Double.isFinite(tz)) return;
+        knownMovePackets = receivedMovePackets;
+        awaitingTeleportPos = new double[]{tx, ty, tz};
+        awaitingTeleportTick = clientTick;
+    }
+
+    /**
+     * 处理客户端的传送确认包（ServerboundAcceptTeleportationPacket，play 态 id=0x03）。
+     *
+     * <p>对齐原版 {@code a(aid)}：id 不匹配或无待确认 -> 不做处理（不踢人，
+     * 与原版踢人的差异是刻意保留的兼容：本项目 1.21.11 客户端在部分边界下
+     * 会重发确认，踢人会造成不可复现的断线）。
+     */
+    private void handleAcceptTeleport(int id) {
+        double[] target = awaitingTeleportPos;
+        if (target == null) return;          // 无待确认: 原版此处踢人, 见上
+        if (id != teleportIdCounter) return; // 过期/伪造的确认
+        this.x = target[0];
+        this.y = target[1];
+        this.z = target[2];
+        this.lastX = target[0];
+        this.lastY = target[1];
+        this.lastZ = target[2];
+        knownMovePackets = receivedMovePackets;
+        awaitingTeleportPos = null;
+        awaitingTeleportTick = clientTick;
+        resetChunkSendQueue();
+    }
 
     // ============================================================
     // 矿车骑乘 / 生成辅助
@@ -4207,6 +5405,385 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
+    /**
+     * 右键实体（`interact` 0x3E）：目前处理**骑乘**（马/驴/骡/猪/炽足兽）。
+     *
+     * <p>★ 这条包此前**完全没有处理**，所以右键马/猪毫无反应 ——
+     * 这正是实机"没有骑乘功能"的根因（驯服也依赖同一条包，下一批补）。
+     * 鞍的判定与原版一致：手里拿着鞍右键 → 装鞍；已装鞍再右键 → 骑上去。
+     */
+    /**
+     * 创造/旁观模式下中键取方块（`ServerboundPickItemFromBlockPacket`）。
+     *
+     * <p>原版行为：取该方块的**物品形态**；若快捷栏里已有则切换到那一格，
+     * 否则（仅创造）直接放到当前手持格。此前**整个功能不存在** —— 中键在创造下毫无反应。
+     */
+    private void handlePickItemFromBlock(int x, int y, int z, boolean includeData) {
+        if (gameMode != 1 && gameMode != 3) return;          // 原版仅创造/旁观
+        int state = WorldManager.getBlockState(currentDim, x, y, z);
+        String full = BlockStateHelper.getName(state);
+        if (full == null || full.isEmpty()) return;
+        // 去掉属性后缀（"oak_log[axis=y]" -> "oak_log"）
+        String base = full.contains("[") ? full.substring(0, full.indexOf('[')) : full;
+        int itemId = BlockManager.getItemIdByName(base);
+        if (itemId <= 0) return;
+        int held = 36 + heldItemSlot;
+        // 快捷栏里已有 → 切过去（原版 `Inventory.findSlotMatchingItem`）
+        for (int i = 36; i <= 44; i++) {
+            if (data.inventoryIds[i] == itemId && data.inventoryCounts[i] > 0) {
+                heldItemSlot = (short) (i - 36);
+                broadcastEquipment();      // 与 0x34 held_item_slot 一致：切换后广播装备
+                return;
+            }
+        }
+        data.inventoryIds[held] = itemId;
+        data.inventoryCounts[held] = 1;
+        sendSlotUpdate(0, held);
+    }
+
+    /**
+     * 创造/旁观模式下中键取生物（`ServerboundPickItemFromEntityPacket`）。
+     *
+     * <p>原版取的是**刷怪蛋**（`EntityType.byId(...).getDefaultLootItem()` 等价的
+     * spawn egg）；本项目无刷怪蛋体系时退化为同名物品，都没有则什么都不做。
+     */
+    private void handlePickItemFromEntity(int eid) {
+        if (gameMode != 1 && gameMode != 3) return;
+        Entity e = EntityManager.getEntity(eid);
+        if (e == null) return;
+        // ★ `MobEntity` 的名字字段是 `entityName`（final），`Entity.typeName` 对它恒为 null；
+        //   其余实体（箭/珍珠/末影龙…）才用 `typeName`。
+        String name = (e instanceof MobEntity m) ? m.entityName : e.typeName;
+        if (name == null) return;
+        int egg = BlockManager.getItemIdByName(name + "_spawn_egg");
+        int itemId = egg > 0 ? egg : BlockManager.getItemIdByName(name);
+        if (itemId <= 0) return;
+        int held = 36 + heldItemSlot;
+        data.inventoryIds[held] = itemId;
+        data.inventoryCounts[held] = 1;
+        sendSlotUpdate(0, held);
+    }
+
+    /**
+     * 把客户端的书页编辑写回物品（`edit_book` 0x17）。
+     *
+     * <p>槽位映射：原版 `Inventory` 的 0..8=热键栏、9..35=主背包、36..39=盔甲、40=副手；
+     * 本项目背包约定 5..8=盔甲、9..35=主背包、36..44=快捷栏、45=副手。
+     * 所以热键栏要 **+36**，副手 40 → 45，其余一致。
+     *
+     * <p>原版语义（{@code ayi}）：
+     * <ul>
+     *   <li>有 {@code title} ⇒ **签名成书**：物品换成 {@code written_book}，
+     *       写 {@code written_book_content(title, author, generation=0, pages, resolved=true)}；</li>
+     *   <li>无 {@code title} ⇒ 只把页写回 {@code writable_book_pages}。</li>
+     * </ul>
+     */
+    private void applyBookEdit(int slot, java.util.List<String> pages, String title) {
+        int ps;
+        if (slot >= 0 && slot <= 8) ps = 36 + slot;          // 热键栏
+        else if (slot == 40) ps = 45;                        // 副手
+        else if (slot >= 9 && slot <= 39) ps = slot;         // 主背包/盔甲（两套约定一致）
+        else return;                                         // 越界：原版同样直接 return
+
+        int cur = data.inventoryIds[ps];
+        if (cur <= 0) return;
+        String name = BlockManager.itemIdToName(cur);
+        if (name == null) return;
+        boolean writable = "writable_book".equals(name) || "book_and_quill".equals(name);
+        if (!writable && title == null) return;              // 非书与笔且不签名 → 忽略
+
+        if (title != null) {
+            // 签名：换成 written_book（原版 dlx.wl），并把 title 作为第一页并入
+            int writtenId = BlockManager.getItemIdByName("written_book");
+            if (writtenId <= 0) return;
+            data.inventoryIds[ps] = writtenId;
+            data.inventoryPages[ps] = pages.toArray(new String[0]);
+            data.inventoryBookTitle[ps] = title.length() > 32 ? title.substring(0, 32) : title;
+            data.inventoryBookAuthor[ps] = this.username;
+        } else {
+            data.inventoryPages[ps] = pages.toArray(new String[0]);
+            data.inventoryBookTitle[ps] = null;
+            data.inventoryBookAuthor[ps] = null;
+        }
+        // 回写槽位，让客户端立刻看到新内容
+        sendSlotUpdateRaw(0, ps, data.inventoryIds[ps], data.inventoryCounts[ps]);
+    }
+
+    /**
+     * 生物右键交互的**唯一入口**。
+     *
+     * <p>对应原版 {@code Mob.mobInteract} / {@code AbstractHorse.mobInteract} /
+     * {@code BreedableAnimal.mobInteract} / {@code Leashable} 等一串覆写。
+     * 分派顺序基本按原版：拴绳 → 治疗 → 装箱 → 鞍/骑乘 → 命名牌 → 剪/挤 →
+     * 生物特有（猪灵/铁傀儡/雪傀儡）→ 狼猫驯服 → **繁殖求爱**。
+     *
+     * @param secondary {@code usingSecondaryAction}（原版 {@code Player.isSecondaryUseActive()}）
+     *
+     * <p>★★★ 历史教训（务必记住）：这批交互曾有一半挂在 {@code id == 0x3E} 上，
+     * 而 1.21.11 的 {@code interact} 真实 id 是 **0x19**：
+     * 由「{@code aia}(GameProtocols) 服务端 play 列表注册顺序」枚举得
+     * {@code ahz.bM} = 25 = 0x19，并用 {@code ahz.bH}(container_close) = 18 = 0x12
+     * 做双锚点校验。⇒ 0x3E 那条 else-if **永远不会匹配**，
+     * 骑乘/驯服/拴绳/装箱/命名牌在实机里全部无响应。
+     * 现在统一走这里，并用**真实 0x19 包**做端到端用例。
+     */
+    private void handleMobInteract(MobEntity mob, boolean secondary) {
+        // 村民：交易界面（原版 `AbstractVillager.mobInteract`）
+        if ("villager".equals(mob.entityName)) { openMerchant(mob); return; }
+        if (mob.deathTime != 0) return;
+
+        String n = mob.entityName;
+        int held = 36 + heldItemSlot;
+        int heldId = data.inventoryIds[held];
+        String heldName = heldId > 0 ? BlockManager.itemIdToName(heldId) : null;
+
+        // ── ① 拴绳 ────────────────────────────────────────────────────────
+        //    解开 = 潜行右键（原版靠 isSecondaryUseActive）。不能判"手里还有拴绳" ——
+        //    上绳会把它吃掉，最后一根用完就永远解不开。
+        if (mob.leashHolderEid == this.eid && (secondary || "lead".equals(heldName))) {
+            mob.detachLeash();
+            giveItem(BlockManager.getItemIdByName("lead"), 1);
+            sendInventoryUpdate();
+            sendFeedback("已解开拴绳", "gray");
+            return;
+        }
+        if ("lead".equals(heldName)) {
+            if ("ender_dragon".equals(n) || "wither".equals(n)) return;   // boss 不可拴
+            if (mob.leashHolderEid == 0) {
+                mob.leashHolderEid = this.eid;
+                com.CharunCore.server.world.entity.EntityManager.broadcastLeash(mob);
+                if (gameMode == 0) {
+                    data.inventoryCounts[held]--;
+                    if (data.inventoryCounts[held] <= 0) data.inventoryIds[held] = 0;
+                    sendSlotUpdate(0, held);
+                }
+            }
+            return;
+        }
+
+        // ── ② 僵尸村民治疗：先溅射虚弱药水，再金苹果右键 ────────────────────
+        if ("golden_apple".equals(heldName) && "zombie_villager".equals(n)
+                && mob.cureTimer < 0 && mob.hasEffect("weakness")) {
+            mob.beginCure();
+            if (gameMode == 0 || gameMode == 2) {
+                data.inventoryCounts[held]--;
+                if (data.inventoryCounts[held] <= 0) data.inventoryIds[held] = 0;
+                sendSlotUpdate(0, held);
+            }
+            sendSoundAt("minecraft:entity.zombie_villager.cure",
+                mob.x, mob.y, mob.z, 1.0f, 1.0f);
+            return;
+        }
+
+        // ── ③ 坐骑背包（驴/骡/羊驼）：箱子右键装箱；潜行右键开界面 ──────────
+        if (MobEntity.canEquipChest(n)) {
+            if ("chest".equals(heldName) && !mob.hasChest) {
+                mob.hasChest = true;
+                // 驴/骡固定 5 列；羊驼原版按 strength(1..5)，本项目无该字段，按 eid 稳定派生
+                mob.horseChestColumns = ("llama".equals(n) || "trader_llama".equals(n))
+                    ? 1 + Math.floorMod(mob.id, 5) : 5;
+                if (gameMode == 0) {
+                    data.inventoryCounts[held]--;
+                    if (data.inventoryCounts[held] <= 0) data.inventoryIds[held] = 0;
+                    sendSlotUpdate(0, held);
+                }
+                sendFeedback("已装上箱子（" + mob.horseChestSize() + " 格）", "green");
+                return;
+            }
+            if (secondary && mob.hasChest) { openHorseInventory(mob); return; }
+        }
+
+        // ── ④ 鞍 + 骑乘（马/驴/骡/猪/炽足兽）─────────────────────────────
+        boolean rideable = "horse".equals(n) || "donkey".equals(n) || "mule".equals(n)
+            || "pig".equals(n) || "strider".equals(n);
+        if (rideable) {
+            // 马/驴/骡未驯服时骑上去有 1/3 概率驯服成功，否则被甩下
+            if (!mob.tamed && ("horse".equals(n) || "donkey".equals(n) || "mule".equals(n))) {
+                if (java.util.concurrent.ThreadLocalRandom.current().nextInt(3) != 0) return;
+                mob.tamed = true;
+                mob.owner = this.uuid;
+                sendFeedback("已驯服 " + n + "！", "green");
+            }
+            if (mob.passengerEid >= 0) return;                 // 已有乘客
+            int saddleId = BlockManager.getItemIdByName("saddle");
+            if (!mob.saddled) {
+                if (saddleId <= 0 || heldId != saddleId) return;
+                mob.saddled = true;
+                if (gameMode == 0) {
+                    data.inventoryCounts[held]--;
+                    if (data.inventoryCounts[held] <= 0) data.inventoryIds[held] = 0;
+                    sendSlotUpdate(0, held);
+                }
+            }
+            this.riddenEntity = mob;
+            mob.passengerEid = this.eid;
+            broadcastSetPassengers(mob.id, new int[]{ this.eid });
+            return;
+        }
+
+        // ── ⑤ 命名牌：任意生物 ────────────────────────────────────────────
+        if ("name_tag".equals(heldName)) {
+            String custom = data.inventoryCustomName[held];
+            if (custom != null && !custom.isEmpty()) {
+                mob.customName = custom;
+                // 名字要客户端看得见，必须广播 metadata（DATA_CUSTOM_NAME + _VISIBLE）
+                com.CharunCore.server.world.entity.EntityManager.broadcastMetadata(mob);
+                if (gameMode == 0) {
+                    data.inventoryCounts[held]--;
+                    if (data.inventoryCounts[held] <= 0) data.inventoryIds[held] = 0;
+                    sendSlotUpdate(0, held);
+                }
+                sendFeedback("已命名为 " + custom, "green");
+            }
+            return;
+        }
+
+        // ── ⑥ 剪：羊毛 / 哞菇蘑菇 / 雪傀儡南瓜头 ─────────────────────────
+        if ("shears".equals(heldName) && "sheep".equals(n) && !mob.sheared) {
+            mob.sheared = true;
+            int wool = BlockManager.getItemIdByName("white_wool");
+            if (wool > 0) {
+                com.CharunCore.server.world.entity.EntityManager.addEntity(
+                    new com.CharunCore.server.world.entity.ItemEntity(
+                        com.CharunCore.server.world.entity.EntityManager.allocateId(),
+                        mob.x, mob.y + 0.5, mob.z, wool,
+                        1 + java.util.concurrent.ThreadLocalRandom.current().nextInt(3)));
+            }
+            damageHeldItem(held, 1);                          // 扣耐久，不是消耗整把
+            sendSoundAt("minecraft:entity.sheep.shear", mob.x, mob.y, mob.z, 1.0f, 1.0f);
+            return;
+        }
+        if ("shears".equals(heldName) && "mooshroom".equals(n)) {
+            int rm = BlockManager.getItemIdByName("red_mushroom");
+            if (rm > 0) {
+                com.CharunCore.server.world.entity.EntityManager.addEntity(
+                    new com.CharunCore.server.world.entity.ItemEntity(
+                        com.CharunCore.server.world.entity.EntityManager.allocateId(),
+                        mob.x, mob.y + 0.5, mob.z, rm, 5));
+            }
+            damageHeldItem(held, 1);
+            return;
+        }
+        if ("shears".equals(heldName) && "snow_golem".equals(n)) {
+            int cp = BlockManager.getItemIdByName("carved_pumpkin");
+            if (cp > 0) {
+                com.CharunCore.server.world.entity.EntityManager.addEntity(
+                    new com.CharunCore.server.world.entity.ItemEntity(
+                        com.CharunCore.server.world.entity.EntityManager.allocateId(),
+                        mob.x, mob.y + 0.5, mob.z, cp, 1));
+            }
+            damageHeldItem(held, 1);
+            return;
+        }
+
+        // ── ⑦ 挤奶（牛/哞菇）与蘑菇煲（哞菇）──────────────────────────────
+        if ("bucket".equals(heldName) && ("cow".equals(n) || "mooshroom".equals(n))) {
+            int milk = BlockManager.getItemIdByName("milk_bucket");
+            if (milk > 0) {
+                data.inventoryIds[held] = milk;
+                data.inventoryCounts[held] = 1;
+                writePlayerSlotMeta(held, null);
+                sendSlotUpdate(0, held);
+            }
+            sendSoundAt("minecraft:entity.cow.milk", mob.x, mob.y, mob.z, 1.0f, 1.0f);
+            return;
+        }
+        if ("bowl".equals(heldName) && "mooshroom".equals(n)) {
+            int stew = BlockManager.getItemIdByName("mushroom_stew");
+            if (stew > 0) {
+                data.inventoryIds[held] = stew;
+                data.inventoryCounts[held] = 1;
+                writePlayerSlotMeta(held, null);
+                sendSlotUpdate(0, held);
+            }
+            sendSoundAt("minecraft:entity.mooshroom.suspicious_milk",
+                mob.x, mob.y, mob.z, 1.0f, 1.0f);
+            return;
+        }
+
+        // ── ⑧ 生物特有：猪灵以物易物 / 铁傀儡修理 ─────────────────────────
+        if ("piglin".equals(n) && "gold_ingot".equals(heldName)) {
+            if (gameMode == 0) {
+                data.inventoryCounts[held]--;
+                if (data.inventoryCounts[held] <= 0) data.inventoryIds[held] = 0;
+                sendSlotUpdate(0, held);
+            }
+            giveItem(BlockManager.getItemIdByName("gold_nugget"), 2);
+            sendInventoryUpdate();
+            return;
+        }
+        if ("iron_golem".equals(n) && "iron_ingot".equals(heldName)) {
+            if (mob.health < mob.maxHealth) {
+                mob.health = Math.min(mob.maxHealth, mob.health + 25.0f);
+                if (gameMode == 0) {
+                    data.inventoryCounts[held]--;
+                    if (data.inventoryCounts[held] <= 0) data.inventoryIds[held] = 0;
+                    sendSlotUpdate(0, held);
+                }
+            }
+            return;
+        }
+
+        // ── ⑨ 狼 / 猫：驯服、坐下、生肉回血 ──────────────────────────────
+        if ("wolf".equals(n) || "cat".equals(n)) {
+            int pSlot = 36 + heldItemSlot;
+            int pId = data.inventoryIds[pSlot];
+            String pHeld = pId > 0 ? BlockManager.itemIdToName(pId) : null;
+            if (pHeld != null) {
+                if (mob.tamed) {
+                    if (this.isSneaking && !mob.baby) {
+                        mob.sitting = !mob.sitting;
+                        com.CharunCore.server.world.entity.EntityManager.broadcastMetadata(mob);
+                        return;
+                    }
+                    boolean meat = pHeld.equals("beef") || pHeld.equals("porkchop")
+                        || pHeld.equals("chicken") || pHeld.equals("mutton")
+                        || pHeld.equals("rabbit") || pHeld.equals("cod")
+                        || pHeld.equals("salmon");
+                    if (meat && mob.health < mob.maxHealth) {
+                        data.inventoryCounts[pSlot]--;
+                        if (data.inventoryCounts[pSlot] <= 0) data.inventoryIds[pSlot] = 0;
+                        sendSlotUpdate(0, pSlot);
+                        mob.health = Math.min(mob.maxHealth, mob.health + 5.0f);
+                        return;
+                    }
+                } else if (!mob.baby && (("wolf".equals(n) && "bone".equals(pHeld))
+                        || ("cat".equals(n) && ("cod".equals(pHeld) || "salmon".equals(pHeld))))) {
+                    data.inventoryCounts[pSlot]--;
+                    if (data.inventoryCounts[pSlot] <= 0) data.inventoryIds[pSlot] = 0;
+                    sendSlotUpdate(0, pSlot);
+                    if (java.util.concurrent.ThreadLocalRandom.current().nextInt(3) == 0) {
+                        mob.tamed = true;
+                        mob.owner = this.uuid;
+                        mob.sitting = true;
+                        mob.persistRequired = true;   // 驯养宠物永不 despawn
+                        sendSoundAt("minecraft:entity.cat.purr",
+                            mob.x, mob.y, mob.z, 1.0f, 1.0f);
+                        sendFeedback("你驯服了这只" + ("wolf".equals(n) ? "狼" : "猫"), "green");
+                        com.CharunCore.server.world.entity.EntityManager.broadcastMetadata(mob);
+                    }
+                    return;
+                }
+            }
+        }
+
+        // ── ⑩ 繁殖：喂食进入**求爱期**（不是回血！）──────────────────────
+        //     原版 `BreedableAnimal.mobInteract`：消耗食物 → `setInLove(null)`，
+        //     随后两只发情动物靠近才生幼崽。狼/猫在上面已优先处理，不会走到这里。
+        if (mob.isBreedable() && !mob.baby
+                && mob.loveTimer <= 0 && mob.breedCooldown <= 0) {
+            if (heldName != null && MobEntity.isBreedFood(n, heldName)) {
+                if (gameMode == 0) {
+                    data.inventoryCounts[held]--;
+                    if (data.inventoryCounts[held] <= 0) data.inventoryIds[held] = 0;
+                    sendSlotUpdate(0, held);
+                }
+                mob.loveTimer = 600;   // 发情期 30 秒
+                return;
+            }
+        }
+    }
+
     /** 玩家骑上矿车：发送 set_passengers(0x69) 给所有玩家(含自己)。 */
     private void tryMount(MinecartEntity cart) {
         this.riddenEntity = cart;
@@ -4217,19 +5794,39 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         broadcastSetPassengers(cart.id, new int[]{ this.eid });
     }
 
+    /** ★【#62】玩家上船：与矿车同一套 set_passengers(0x69)。 */
+    private void tryMountBoat(BoatEntity boat) {
+        this.riddenEntity = boat;
+        boat.mount(this.eid);
+        broadcastSetPassengers(boat.id, new int[]{ this.eid });
+    }
+
     /** 玩家下车：发送空乘客列表并将玩家传送到矿车上方。 */
     private void dismount() {
-        if (!(this.riddenEntity instanceof MinecartEntity cart)) return;
+        if (this.riddenEntity == null) return;
+        Entity veh = this.riddenEntity;
         this.riddenEntity = null;
-        cart.passengerEid = -1;
-        cart.throttle = 0;
-        cart.speed = 0.0;
-        broadcastSetPassengers(cart.id, new int[0]);
-        teleportPlayer(this, cart.x, cart.y + 1.0, cart.z);
+        double up = 1.0;
+        if (veh instanceof MinecartEntity cart) {
+            cart.passengerEid = -1;
+            cart.throttle = 0;
+            cart.speed = 0.0;
+        } else if (veh instanceof BoatEntity boat) {
+            boat.dismount();
+            up = boat.height + 0.3;
+        } else if (veh instanceof MobEntity mob) {
+            // ★ 动物骑乘：清乘客并让玩家落在坐骑背上
+            mob.passengerEid = -1;
+            up = mob.height + 0.2;
+        } else {
+            return;
+        }
+        broadcastSetPassengers(veh.id, new int[0]);
+        teleportPlayer(this, veh.x, veh.y + up, veh.z);
     }
 
     /** 发送 set_passengers(0x69)：vehicleId + 乘客 eid 列表。 */
-    private void broadcastSetPassengers(int vehicleId, int[] passengers) {
+    public static void broadcastSetPassengers(int vehicleId, int[] passengers) {
         for (NetworkHandler h : players.values()) {
             if (h.ctx == null) continue;
             h.sendPacket(h.ctx, 0x69, pb -> {
@@ -4240,12 +5837,274 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
+    // ── 【#108】`/ride` 支撑 ─────────────────────────────────────────────
+    //
+    // 原版 `RideCommand`(`aqf`，权限等级 2)：
+    //   /ride <target> mount <vehicle>
+    //   /ride <target> dismount
+    // 五类错误（`aqf` 里的异常类型）：
+    //   already_riding   目标已经在骑
+    //   cant_ride_players 载具是玩家
+    //   loop             载具就是目标自己
+    //   wrong_dimension  维度不同（★ 本核心实体不带维度字段 ⇒ 无法检查，见下）
+    //   mount.failure.generic 载具不能骑 / 已被占用
+
+    /** 玩家当前骑着的载具（无则 null）。 */
+    public Entity vehicleEntity() {
+        return this.riddenEntity;
+    }
+
+    /**
+     * 让**本玩家**骑上指定载具（= 原版 `Entity.startRiding(vehicle, force=true, ...)`）。
+     *
+     * @return false = 该载具类型本核心不支持 / 已被别人占着
+     */
+    public boolean mountOn(Entity vehicle) {
+        if (vehicle == null || this.riddenEntity != null) return false;
+        if (vehicle instanceof MinecartEntity cart) {
+            if (cart.passengerEid >= 0) return false;
+            tryMount(cart);
+            return true;
+        }
+        if (vehicle instanceof BoatEntity boat) {
+            if (boat.passengerEid >= 0) return false;
+            tryMountBoat(boat);
+            return true;
+        }
+        if (vehicle instanceof MobEntity mob) {
+            if (mob.passengerEid >= 0) return false;
+            this.riddenEntity = mob;
+            mob.passengerEid = this.eid;
+            broadcastSetPassengers(mob.id, new int[]{ this.eid });
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 让本玩家下坐骑（= 原版 `Entity.stopRiding()`）。
+     *
+     * @return false = 本来就没在骑
+     */
+    public boolean dismountNow() {
+        if (this.riddenEntity == null) return false;
+        dismount();
+        return true;
+    }
+
+    // ── 【#103】世界边界：6 个 s2c 包 ────────────────────────────────────
+    //
+    // 字段顺序逐字节取自原版（`javap -c`）：
+    //   initialize_border(0x2A)        double centerX, double centerZ, double oldSize,
+    //                                  double newSize, long lerpTime, varint absoluteMaxSize,
+    //                                  varint warningBlocks, varint warningTime   （`aep`）
+    //   set_border_center(0x56)        double x, double z                        （`age`）
+    //   set_border_lerp_size(0x57)     double oldSize, double newSize, long lerpTime（`agf`）
+    //   set_border_size(0x58)          double size                               （`agg`）
+    //   set_border_warning_delay(0x59) varint warningTime                        （`agh`）
+    //   set_border_warning_distance(0x5A) varint warningBlocks                   （`agi`）
+    // ★★★ 字段顺序/类型错一个字节客户端就断线（"Failed to decode"），不要凭记忆写。
+
+    /**
+     * 写 `initialize_border` 的包体（纯函数，便于用例逐字段断言）。
+     *
+     * <p>字段序（`aep.write` 字节码）：centerX(D) centerZ(D) oldSize(D) newSize(D)
+     * lerpTime(J) absoluteMaxSize(V) warningBlocks(V) warningTime(V)
+     * ⇒ 固定长度 **40 + 6 = 46 字节**（三个 varint 都 < 2^21 时各占 4/1/1 字节）。
+     */
+    public static void writeInitializeBorder(com.CharunCore.server.network.protocol.PacketBuffer pb) {
+        double size = com.CharunCore.server.world.WorldBorder.size();
+        pb.writeDouble(com.CharunCore.server.world.WorldBorder.centerX());
+        pb.writeDouble(com.CharunCore.server.world.WorldBorder.centerZ());
+        pb.writeDouble(size);
+        pb.writeDouble(size);
+        // ★★★【#149】`lerpTime` 是 **VarLong**（原版 `aep` 读 `m()` 返回 long 但只吃 1 字节；
+        //   用 harness `VanillaBorderFields` 实测：4 个 double 后 pos=32，`m()` 后 pos=**33**）。
+        //   旧实现写定长 `writeLong`（8 字节）⇒ 包体 46 而非 39 ⇒ 客户端读到 36 就停，
+        //   报 "initialize_border 多了 10 字节" 并断线。
+        pb.writeVarLong(0L);
+        pb.writeVarInt(com.CharunCore.server.world.WorldBorder.absoluteMaxSize());
+        pb.writeVarInt(com.CharunCore.server.world.WorldBorder.warningBlocks());
+        pb.writeVarInt(com.CharunCore.server.world.WorldBorder.warningTime());
+    }
+
+    // ── 【#106】Boss 血条：boss_event(0x09) ─────────────────────────────
+    //
+    // 包体（`adk` 的 StreamCodec）：`UUID id` + `varint operation` + `payload`
+    // operation 序号（`adk$d` 枚举声明序）：0 ADD / 1 REMOVE / 2 UPDATE_PROGRESS /
+    //   3 UPDATE_NAME / 4 UPDATE_STYLE / 5 UPDATE_PROPERTIES
+    // payload（`adk$a` / `adk$e` / `adk$f` / `adk$h` / `adk$g` 的 `a(xq)` 逐条读）：
+    //   ADD              Component(name) + float progress + varint color + varint overlay + byte flags
+    //   REMOVE           （无）
+    //   UPDATE_PROGRESS  float progress
+    //   UPDATE_NAME      Component(name)
+    //   UPDATE_STYLE     varint color + varint overlay
+    //   UPDATE_PROPERTIES byte flags
+    //
+    // ★ flags 位（`adk.a(boolean,boolean,boolean)`）：bit0 = darkenScreen、
+    //   bit1 = playBossMusic、bit2 = createWorldFog。
+    // ★★ `progress` 是 **0..1 的比例**，不是 value；比例 = `clamp(value/max, 0, 1)`。
+    // ★★★ 颜色/样式序（`ccs$a` / `ccs$b`）：
+    //   color  PINK(0) BLUE(1) RED(2) GREEN(3) YELLOW(4) PURPLE(5) WHITE(6)
+    //   overlay PROGRESS(0) NOTCHED_6(1) NOTCHED_10(2) NOTCHED_12(3) NOTCHED_20(4)
+    //   注意 `Style` 的第 0 项原版叫 **PROGRESS** 而不是 SOLID。
+    public static final int BOSS_ADD = 0, BOSS_REMOVE = 1, BOSS_UPDATE_PROGRESS = 2,
+        BOSS_UPDATE_NAME = 3, BOSS_UPDATE_STYLE = 4, BOSS_UPDATE_PROPERTIES = 5;
+
+    public static final String[] BOSS_COLORS = {
+        "pink", "blue", "red", "green", "yellow", "purple", "white"};
+    public static final String[] BOSS_OVERLAYS = {
+        "progress", "notched_6", "notched_10", "notched_12", "notched_20"};
+
+    private static org.cloudburstmc.nbt.NbtMap bossText(String s) {
+        return org.cloudburstmc.nbt.NbtMap.builder().putString("text", s == null ? "" : s).build();
+    }
+
+    /**
+     * 写 `boss_event`(0x09) 的包体（纯函数，便于用例逐字段解码）。
+     *
+     * <p>只有该 operation 需要的字段会被写出，其余参数忽略。
+     */
+    public static void writeBossEvent(PacketBuffer pb, java.util.UUID id, int op,
+            String name, float progress, int color, int overlay, int flags) {
+        pb.writeUUID(id);
+        pb.writeVarInt(op);
+        switch (op) {
+            case BOSS_ADD -> {
+                pb.writeAnonymousNbt(bossText(name));
+                pb.writeFloat(progress);
+                pb.writeVarInt(color);
+                pb.writeVarInt(overlay);
+                pb.writeByte(flags);
+            }
+            case BOSS_REMOVE -> { }
+            case BOSS_UPDATE_PROGRESS -> pb.writeFloat(progress);
+            case BOSS_UPDATE_NAME -> pb.writeAnonymousNbt(bossText(name));
+            case BOSS_UPDATE_STYLE -> { pb.writeVarInt(color); pb.writeVarInt(overlay); }
+            case BOSS_UPDATE_PROPERTIES -> pb.writeByte(flags);
+            default -> throw new IllegalArgumentException("未知 boss_event operation: " + op);
+        }
+    }
+
+    // ── 【#104】计分板队伍：set_player_team(0x6B) ─────────────────────────
+    //
+    // 包体（`agz.write` 字节码）：
+    //   name(utf) + method(byte) + [parameters] + [players]
+    //   method: 0 ADD / 1 REMOVE / 2 CHANGE / 3 JOIN / 4 LEAVE
+    //   parameters 出现在 method ∈ {0, 2}；players 出现在 method ∈ {0, 3, 4}
+    //   parameters（`agz$b.write` 字节码）：
+    //     displayName(Component/NBT) + options(byte) + nametagVisibility(varint 序号)
+    //     + collisionRule(varint 序号) + color(varint 序号) + prefix(Component) + suffix(Component)
+    //   ★★ `options` 只有 2 位：bit0=friendlyFire、bit1=seeFriendlyInvisibles（`fum.n()` 只有两个 ior）
+    public static final int TEAM_ADD = 0, TEAM_REMOVE = 1, TEAM_CHANGE = 2,
+        TEAM_JOIN = 3, TEAM_LEAVE = 4;
+
+    private static org.cloudburstmc.nbt.NbtMap teamText(String s) {
+        return org.cloudburstmc.nbt.NbtMap.builder().putString("text", s == null ? "" : s).build();
+    }
+
+    /** 写 `set_player_team` 包体（纯函数，便于用例逐字段解码）。 */
+    public static void writeTeamPacket(PacketBuffer pb, String name, int method,
+                                       com.CharunCore.server.world.TeamManager.Team params,
+                                       java.util.Collection<String> players) {
+        pb.writeString(name);
+        pb.writeByte(method);
+        if (method == TEAM_ADD || method == TEAM_CHANGE) {
+            pb.writeAnonymousNbt(teamText(params.displayName));
+            pb.writeByte(params.options());
+            pb.writeVarInt(params.nametagVisibilityOrdinal());
+            pb.writeVarInt(params.collisionRuleOrdinal());
+            pb.writeVarInt(params.colorOrdinal());
+            pb.writeAnonymousNbt(teamText(params.prefix));
+            pb.writeAnonymousNbt(teamText(params.suffix));
+        }
+        if (method == TEAM_ADD || method == TEAM_JOIN || method == TEAM_LEAVE) {
+            java.util.Collection<String> list = players == null ? java.util.List.of() : players;
+            pb.writeVarInt(list.size());
+            for (String s : list) pb.writeString(s);
+        }
+    }
+
+    /** 广播一条队伍包给所有在线玩家（ctx 为空的测试玩家会被跳过）。 */
+    public static void broadcastTeamPacket(String name, int method,
+                                           com.CharunCore.server.world.TeamManager.Team params,
+                                           java.util.Collection<String> members) {
+        for (NetworkHandler p : players.values()) {
+            if (p.ctx != null && p.ctx.channel().isActive()) {
+                p.sendPacket(p.ctx, 0x6B, pb -> writeTeamPacket(pb, name, method, params, members));
+            }
+        }
+    }
+
+    /** 登录时把已有队伍全部下发（原版 `ClientboundSetPlayerTeamPacket` ADD）。 */
+    public void sendAllTeams() {
+        if (ctx == null) return;
+        for (com.CharunCore.server.world.TeamManager.Team t
+                : com.CharunCore.server.world.TeamManager.all()) {
+            sendPacket(ctx, 0x6B, pb -> writeTeamPacket(pb, t.name, TEAM_ADD, t, t.members));
+        }
+    }
+
+    /** 登录/换维度/重生时下发完整边界（原版 `ClientboundInitializeBorderPacket`）。 */
+    public void sendInitializeBorder() {
+        if (ctx == null) return;
+        sendPacket(ctx, 0x2A, NetworkHandler::writeInitializeBorder);
+    }
+
+    public void sendBorderCenter(double x, double z) {
+        if (ctx == null) return;
+        sendPacket(ctx, 0x56, pb -> { pb.writeDouble(x); pb.writeDouble(z); });
+    }
+
+    public void sendBorderLerpSize(double oldSize, double newSize, long lerpTimeMs) {
+        if (ctx == null) return;
+        sendPacket(ctx, 0x57, pb -> {
+            pb.writeDouble(oldSize);
+            pb.writeDouble(newSize);
+            pb.writeVarLong(lerpTimeMs);   // 【#149】VarLong，不是定长 long
+        });
+    }
+
+    public void sendBorderSize(double size) {
+        if (ctx == null) return;
+        sendPacket(ctx, 0x58, pb -> pb.writeDouble(size));
+    }
+
+    public void sendBorderWarningTime(int ticks) {
+        if (ctx == null) return;
+        sendPacket(ctx, 0x59, pb -> pb.writeVarInt(ticks));
+    }
+
+    public void sendBorderWarningBlocks(int blocks) {
+        if (ctx == null) return;
+        sendPacket(ctx, 0x5A, pb -> pb.writeVarInt(blocks));
+    }
+
+    /** 广播边界变更给所有在线玩家。 */
+    public static void broadcastBorder(java.util.function.Consumer<NetworkHandler> op) {
+        for (NetworkHandler p : players.values()) {
+            if (p.ctx != null && p.ctx.channel().isActive()) op.accept(p);
+        }
+    }
+
     public void sendAbilitiesUpdate() {
         int flags = 0;
+        // #28: 旁观者必须按原版 ServerPlayer.onUpdateAbilities() 语义下发：
+        // mayfly(0x04) + flying(0x02) + invulnerable(0x01)。
+        // 客户端 LocalPlayer.tick() 的"穿墙"(noPhysics) 由 isSpectator() 与 abilities.flying
+        // 共同决定 —— 只把 gamemode 写对还不够，abilities 里 flying 没置位同样会被方块挡住。
+        boolean spectator = gameMode == 3;
         if (godMode) flags |= 0x01;
-        if (allowFlight) flags |= 0x04;
-        if (gameMode == 1) flags |= 0x08;
-        if (flying && allowFlight) flags |= 0x02;
+        // ★★★【创造模式不能飞 · 2026-10-19】原版 `ServerPlayer.setGameMode` → `updateAbilities()`：
+        //   创造(1)/旁观(3) **恒 mayfly=true**，与 `allowFlight` 无关；
+        //   只有生存/冒险才看 `allowFlight`（服务器 op 授权）。
+        //   旧实现写成 `if (allowFlight || spectator)` ⇒ **创造模式默认 mayfly=false
+        //   ⇒ 客户端认为"你没资格飞"，双击空格无效**（实机"创造模式无法飞行"）。
+        boolean canFly = gameMode == 1 || spectator || allowFlight;
+        if (canFly) flags |= 0x04;                     // mayfly
+        if (gameMode == 1) flags |= 0x08;              // instabuild（旁观者不给）
+        if (spectator) flags |= 0x01;                  // 旁观者无可被伤害(invulnerable)
+        if ((flying || spectator) && canFly) flags |= 0x02; // flying
         final int f = flags;
         sendPacket(ctx, 0x3e, pb -> {
             pb.writeByte((byte) f);
@@ -4254,12 +6113,49 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         });
     }
 
+    /**
+     * #28: 登录时向全服广播自己（及他人）的 tab-list 信息 {@code player_info_update(0x44)}。
+     *
+     * <p>★ 修复点：{@code gamemode} 字段此前**硬编码为 1（创造）**。客户端 {@code PlayerInfo}
+     * 里存的 gamemode 是 {@code LocalPlayer.isSpectator()} 的唯一来源，而旁观模式的
+     * "穿墙"({@code noPhysics}) 正是由 {@code isSpectator()} 驱动的 —— 于是旁观者重进后
+     * 被方块挡住。必须写**真实** {@code gameMode}。
+     *
+     * <p>抽成独立方法是为了让无头测试能直接反射调用**生产代码**（在测试里复刻写入格式
+     * 会产生"假绿灯"：把 bug 改回去测试依然通过）。
+     */
+    void broadcastLoginPlayerInfo() {
+        for (NetworkHandler other : players.values()) {
+            other.sendPacket(other.ctx, 0x44, pb -> {
+                pb.writeByte(0x01 | 0x04 | 0x08);
+                pb.writeVarInt(1); pb.writeUUID(this.uuid); pb.writeString(this.username);
+                writeProfileProperties(pb, this.profileProperties);
+                pb.writeVarInt(this.gameMode);          // ★ 真实模式（原为写死的 1）
+                pb.writeBoolean(true);
+            });
+            if (other != this) {
+                final int otherMode = other.gameMode;
+                this.sendPacket(this.ctx, 0x44, pb -> {
+                    pb.writeByte(0x01 | 0x04 | 0x08);
+                    pb.writeVarInt(1); pb.writeUUID(other.uuid); pb.writeString(other.username);
+                    writeProfileProperties(pb, other.profileProperties);
+                    pb.writeVarInt(otherMode);          // ★ 真实模式（原为写死的 1）
+                    pb.writeBoolean(true);
+                });
+            }
+        }
+    }
+
     /** Send a feedback message to this player only. */
     public void sendDeathScreen(String deathMessage) {
         this.isDead = true;
         this.lastDeathX = this.x;
         this.lastDeathY = this.y;
         this.lastDeathZ = this.z;
+        // 记分板判据: deathCount 记本人, playerKillCount/totalKillCount 记最近 PVP 伤害来源
+        {
+            com.CharunCore.server.world.ScoreBoard.onDeath(this, recentKiller());
+        }
         var deathEvent = EVENTS.fire(new PlayerDeathEvent(
                 this, deathMessage, "true".equals(WorldManager.getGameRule("keepInventory"))));
         deathMessage = deathEvent.getDeathMessage();
@@ -4315,14 +6211,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             drop.vy = 0.2;
             drop.vz = (rng.nextDouble() - 0.5) * 0.3;
             drop.pickupDelay = 40;
-            if (!m.isEmpty()) {
-                drop.itemDamage = m.damage();
-                drop.itemEnchants = m.enchants().isEmpty() ? null : new java.util.HashMap<>(m.enchants());
-                drop.itemPotion = m.potion();
-                drop.itemCustomName = m.customName();
-                drop.trimMaterial = m.trimMaterial();
-                drop.trimPattern = m.trimPattern();
-            }
+            drop.applyItemMeta(m);
             EntityManager.addEntity(drop);
         }
         sendInventoryUpdate();
@@ -4425,9 +6314,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         } catch (Exception ignored) {}
     }
 
+    /** 供 /particle 的 tab 补全与参数校验使用(键为不带命名空间的粒子名)。 */
+    public static java.util.Set<String> particleNames() { return PARTICLE_IDS.keySet(); }
+
     /** 粒子 (0x2E level_particles)。无附加数据的粒子类型适用。 */
-    public void sendParticle(String particle, double x, double y, double z, int count,
-                             double offsetX, double offsetY, double offsetZ, double speed) {
+    public void sendParticle(String particle, double x, double y, double z, int count,                             double offsetX, double offsetY, double offsetZ, double speed) {
         Integer id = PARTICLE_IDS.get(particle);
         if (id == null) return;
         sendPacket(ctx, 0x2E, pb -> {
@@ -4468,6 +6359,19 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 .putString("color", color)
                 .build();
         sendPacket(ctx, 0x77, pb -> { pb.writeAnonymousNbt(comp); pb.writeBoolean(false); });
+    }
+
+    /**
+     * 原版容器/界面标题组件：{@code {"translate": key}}。
+     *
+     * <p>★★★【#10 修复】客户端**按自己的语言文件渲染 translate 组件**；若服务端直接发
+     * {@code {"text": "Chest"}} 这类硬编码英文，中文客户端也只能显示英文 ——
+     * 这正是"服务器内 UI 全是英文"。键名取自原版 {@code en_us.json} 的 {@code container.*}。
+     */
+    public static org.cloudburstmc.nbt.NbtMap containerTitle(String translateKey) {
+        return org.cloudburstmc.nbt.NbtMap.builder()
+                .putString("translate", translateKey)
+                .build();
     }
 
     public void sendInventoryUpdate() {
@@ -4512,6 +6416,117 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
+    // MARK_POTION_VARIANT
+    /**
+     * 【#72】按**当前效果串**反查"延长（`long_`）/增强（`strong_`）"变体的效果串。
+     *
+     * <p>★★★ 旧实现用 `时长 × 2` / `等级 + 1` 近似，而原版是**逐药水显式时长**：
+     * 夜视 3600 → 9600（×2.67，不是 7200）、神龟 400 → 1200（×3）。
+     * 项目本就有 {@link #POTION_NAME_TO_EFFECTS} 这张权威表，直接反查即可。
+     *
+     * @param currentEffects 当前效果串（如 `night_vision|0|3600`）
+     * @param prefix         `"long_"` 或 `"strong_"`
+     * @return 变体效果串；该药水没有对应变体时返回 {@code null}
+     */
+    public static String potionVariantEffects(String currentEffects, String prefix) {
+        if (currentEffects == null || prefix == null) return null;
+        for (java.util.Map.Entry<String, String> e : POTION_NAME_TO_EFFECTS.entrySet()) {
+            if (!e.getValue().equals(currentEffects)) continue;
+            String v = POTION_NAME_TO_EFFECTS.get(prefix + e.getKey());
+            if (v != null) return v;
+        }
+        return null;
+    }
+
+    /** 根据原版药水名（可带 minecraft: 前缀）返回效果串；基础无效果药水或未知名返回 null。 */
+    public static String potionEffectsOfName(String potionName) {
+        if (potionName == null || potionName.isEmpty()) return null;
+        String k = potionName.startsWith("minecraft:") ? potionName.substring(10) : potionName;
+        return POTION_NAME_TO_EFFECTS.get(k);
+    }
+
+    /** 根据内部效果串或基础药水名反查原版 minecraft:potion 注册名；非标准组合返回 null。 */
+    public static String potionNameForEffects(String effects) {
+        if (effects == null || effects.isEmpty()) return null;
+        String k = effects.startsWith("minecraft:") ? effects.substring(10) : effects;
+        if (POTION_TYPE_IDS.containsKey(k)) return k;
+        for (java.util.Map.Entry<String, String> e : POTION_NAME_TO_EFFECTS.entrySet()) {
+            if (e.getValue().equals(k)) return e.getKey();
+        }
+        return null;
+    }
+
+    /**
+     * 规范化酿造/槽位持有的药水值：标准药水名（如 "strong_healing"）转为 "effect|amp|dur"，
+     * 基础无效果药水（"water"/"awkward"/"mundane"/"thick"）与已有 "|" 的效果串保持原样。
+     */
+    public static String canonicalPotionValue(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        String k = raw.startsWith("minecraft:") ? raw.substring(10) : raw;
+        if (k.contains("|")) return k;
+        String mapped = POTION_NAME_TO_EFFECTS.get(k);
+        if (mapped != null) return mapped;
+        if ("water".equals(k) || "awkward".equals(k) || "mundane".equals(k) || "thick".equals(k)) return k;
+        return k;
+    }
+
+    /**
+     * 药水名 → 效果串（`effect|amplifier|duration`，amp 为 0 基，与原版 Potions 定义一致）。
+     *
+     * <p>★★【药水无效果修复 · 2026-10-19】`inventoryPotion` 之前直接存**药水名**
+     * （`POTION_ID_TO_NAME`，如 "swiftness"），而所有消费方
+     * （饮用结算 `parsePotion`、`PotionEntity.smash`）都按 `"effect|amp|dur"` 解析 ——
+     * `split("|")` 只有 1 段 → 全部被 `kv.length < 3` 跳过
+     * ⇒ **喝药水/喷溅/滞留全都没有任何效果**（正是实机 1~3 条）。
+     * 这里按原版 `Potions.java` 的定义做一张权威映射表。
+     */
+    private static final java.util.Map<String, String> POTION_NAME_TO_EFFECTS = new java.util.HashMap<>();
+    static {
+        POTION_NAME_TO_EFFECTS.put("night_vision", "night_vision|0|3600");
+        POTION_NAME_TO_EFFECTS.put("long_night_vision", "night_vision|0|9600");
+        POTION_NAME_TO_EFFECTS.put("invisibility", "invisibility|0|3600");
+        POTION_NAME_TO_EFFECTS.put("long_invisibility", "invisibility|0|9600");
+        POTION_NAME_TO_EFFECTS.put("leaping", "jump_boost|0|3600");
+        POTION_NAME_TO_EFFECTS.put("long_leaping", "jump_boost|0|9600");
+        POTION_NAME_TO_EFFECTS.put("strong_leaping", "jump_boost|1|1800");
+        POTION_NAME_TO_EFFECTS.put("fire_resistance", "fire_resistance|0|3600");
+        POTION_NAME_TO_EFFECTS.put("long_fire_resistance", "fire_resistance|0|9600");
+        POTION_NAME_TO_EFFECTS.put("swiftness", "speed|0|3600");
+        POTION_NAME_TO_EFFECTS.put("long_swiftness", "speed|0|9600");
+        POTION_NAME_TO_EFFECTS.put("strong_swiftness", "speed|1|1800");
+        POTION_NAME_TO_EFFECTS.put("slowness", "slowness|0|1800");
+        POTION_NAME_TO_EFFECTS.put("long_slowness", "slowness|0|4800");
+        POTION_NAME_TO_EFFECTS.put("strong_slowness", "slowness|3|400");
+        POTION_NAME_TO_EFFECTS.put("turtle_master", "resistance|0|400,slowness|3|400");
+        POTION_NAME_TO_EFFECTS.put("long_turtle_master", "resistance|0|1200,slowness|3|1200");
+        POTION_NAME_TO_EFFECTS.put("strong_turtle_master", "resistance|1|400,slowness|3|400");
+        POTION_NAME_TO_EFFECTS.put("water_breathing", "water_breathing|0|3600");
+        POTION_NAME_TO_EFFECTS.put("long_water_breathing", "water_breathing|0|9600");
+        POTION_NAME_TO_EFFECTS.put("healing", "instant_health|0|1");
+        POTION_NAME_TO_EFFECTS.put("strong_healing", "instant_health|1|1");
+        POTION_NAME_TO_EFFECTS.put("harming", "instant_damage|0|1");
+        POTION_NAME_TO_EFFECTS.put("strong_harming", "instant_damage|1|1");
+        POTION_NAME_TO_EFFECTS.put("poison", "poison|0|900");
+        POTION_NAME_TO_EFFECTS.put("long_poison", "poison|0|1800");
+        POTION_NAME_TO_EFFECTS.put("strong_poison", "poison|1|432");
+        POTION_NAME_TO_EFFECTS.put("regeneration", "regeneration|0|900");
+        POTION_NAME_TO_EFFECTS.put("long_regeneration", "regeneration|0|1800");
+        POTION_NAME_TO_EFFECTS.put("strong_regeneration", "regeneration|1|450");
+        POTION_NAME_TO_EFFECTS.put("strength", "strength|0|3600");
+        POTION_NAME_TO_EFFECTS.put("long_strength", "strength|0|9600");
+        POTION_NAME_TO_EFFECTS.put("strong_strength", "strength|1|1800");
+        POTION_NAME_TO_EFFECTS.put("weakness", "weakness|0|1800");
+        POTION_NAME_TO_EFFECTS.put("long_weakness", "weakness|0|4800");
+        POTION_NAME_TO_EFFECTS.put("luck", "luck|0|6000");
+        POTION_NAME_TO_EFFECTS.put("slow_falling", "slow_falling|0|1800");
+        POTION_NAME_TO_EFFECTS.put("long_slow_falling", "slow_falling|0|4800");
+        POTION_NAME_TO_EFFECTS.put("wind_charged", "wind_charged|0|3600");
+        POTION_NAME_TO_EFFECTS.put("weaving", "weaving|0|3600");
+        POTION_NAME_TO_EFFECTS.put("oozing", "oozing|0|3600");
+        POTION_NAME_TO_EFFECTS.put("infested", "infested|0|3600");
+        // water / mundane / thick / awkward 无效果 → 查不到即空串
+    }
+
     /** 药水效果名 -> 客户端 mob_effect 注册表 id (与 effectProtocolId 一致)。 */
     private static final java.util.Map<String, Integer> EFFECT_PROTOCOL_IDS = new java.util.HashMap<>();
     static {
@@ -4525,7 +6540,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         for (int i = 0; i < ids.length; i++) EFFECT_PROTOCOL_IDS.put(names[i], ids[i]);
     }
 
-    private int[] parsePotion(String p) {
+    private static int[] parsePotion(String p) {
         if (p == null) return new int[]{0, 0, 0};
         String[] a = p.split("\\|");
         if (a.length < 3) return new int[]{0, 0, 0};
@@ -4535,14 +6550,37 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         catch (NumberFormatException e) { return new int[]{0, 0, 0}; }
     }
 
-    /** 解析药水字符串: 返回 [特效id, 等级, 持续刻, 药水类型id(-1=无)]。
-     *  支持两种格式: "效果|等级|持续刻"(自定义效果) 与 "water|awkward|..."(基础药水类型标记)。 */
-    private int[] parsePotionEx(String p) {
-        if (p == null) return new int[]{0, 0, 0, -1};
-        Integer typeId = POTION_TYPE_IDS.get(p.trim());
-        if (typeId != null) return new int[]{0, 0, 0, typeId};
-        int[] e = parsePotion(p);
-        return new int[]{e[0], e[1], e[2], -1};
+    /** 解析逗号分隔的全部自定义药水效果: 每项为 [effectId(0-based,含 speed=0), amp, dur]。 */
+    private static java.util.List<int[]> parseAllCustomEffects(String p) {
+        if (p == null || p.isEmpty()) return java.util.Collections.emptyList();
+        java.util.List<int[]> list = new java.util.ArrayList<>();
+        for (String part : p.split(",")) {
+            String[] a = part.trim().split("\\|");
+            if (a.length < 3) continue;
+            int eid = effectProtocolId(a[0]);
+            if (eid < 0) continue;
+            try {
+                list.add(new int[]{eid, Integer.parseInt(a[1]), Integer.parseInt(a[2])});
+            } catch (NumberFormatException ignored) {}
+        }
+        return list;
+    }
+
+    /** 解析药水字符串: 返回 [特效id(-1=无), 等级, 持续刻, 药水类型id(-1=无)]。
+     *  标准药水统一解析为 potionRegistryId，自定义效果串保留 effectId(含 speed=0)。 */
+    private static int[] parsePotionEx(String p) {
+        if (p == null || p.isEmpty()) return new int[]{-1, 0, 0, -1};
+        String stdName = potionNameForEffects(p.trim());
+        if (stdName != null) {
+            Integer typeId = POTION_TYPE_IDS.get(stdName);
+            if (typeId != null) return new int[]{-1, 0, 0, typeId};
+        }
+        java.util.List<int[]> custom = parseAllCustomEffects(p);
+        if (!custom.isEmpty()) {
+            int[] first = custom.get(0);
+            return new int[]{first[0], first[1], first[2], -1};
+        }
+        return new int[]{-1, 0, 0, -1};
     }
 
     private void writePlayerSlot(PacketBuffer pb, int slot) {
@@ -4564,21 +6602,36 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
     /** Bug4/33 + B1: 按物品组件写一个完整槽位(count+id+全部组件):
      *  damage(3)/unbreakable(4)/custom_name(6)/lore(11)/enchantments(13)/glint(21)/potion(49)/trim(54)。 */
-    private void writeStackWithMeta(PacketBuffer pb, int id, int count, ItemMeta m) {
+    /** 带组件写物品栈(DataComponentPatch, 1.21.11 wire 格式)。
+     *  背包/容器/光标同步与**实体元数据 DATA_ITEM** 共用; static 化以便
+     *  EntityManager(世界层)给掉落物写组件(附魔光效/书名/书页客户端可见)。 */
+    public static void writeStackWithMeta(PacketBuffer pb, int id, int count, ItemMeta m) {
         ItemMeta mm = m == null ? ItemMeta.EMPTY : m;
-        int[] pot = parsePotionEx(mm.potion());
-        boolean book = "enchanted_book".equals(BlockManager.itemIdToName(id));
         if (count <= 0 || id <= 0) { pb.writeVarInt(0); return; }
+        String itemName = BlockManager.itemIdToName(id);
+        boolean book = "enchanted_book".equals(itemName);
+        boolean isPotionItem = "potion".equals(itemName) || "splash_potion".equals(itemName)
+                || "lingering_potion".equals(itemName);
+        int[] pot = parsePotionEx(mm.potion());
+        java.util.List<int[]> customEffs = (pot[3] < 0)
+                ? parseAllCustomEffects(mm.potion()) : java.util.Collections.emptyList();
+        if (isPotionItem && pot[3] < 0 && customEffs.isEmpty()
+                && (mm.potion() == null || mm.potion().isEmpty())) {
+            pot[3] = 0; // water holder，避免空组件显示“不可合成的药水”
+        }
         boolean hasEnch = !mm.enchants().isEmpty();
-        boolean hasPotion = pot[0] > 0 || pot[3] >= 0;
+        boolean hasPotion = pot[3] >= 0 || !customEffs.isEmpty();
         boolean hasName = mm.customName() != null && !mm.customName().isEmpty();
         boolean hasLore = mm.lore() != null && !mm.lore().isEmpty();
         boolean hasDamage = mm.damage() > 0;
         boolean hasTrim = mm.trimMaterial() >= 0 && mm.trimPattern() >= 0;
         boolean hasUnbreak = mm.unbreakable();
         boolean hasGlint = mm.glint() != 0;
+        // 书页：有标题 ⇒ written_book_content(53)；否则 writable_book_pages(52)
+        boolean hasBook = (mm.pages() != null && !mm.pages().isEmpty()) || mm.bookTitle() != null;
         int nSet = (hasDamage ? 1 : 0) + (hasUnbreak ? 1 : 0) + (hasName ? 1 : 0) + (hasLore ? 1 : 0)
-                + (hasEnch ? 1 : 0) + (hasPotion ? 1 : 0) + (hasTrim ? 1 : 0) + (hasGlint ? 1 : 0);
+                + (hasEnch ? 1 : 0) + (hasPotion ? 1 : 0) + (hasTrim ? 1 : 0) + (hasGlint ? 1 : 0)
+                + (hasBook ? 1 : 0);
         pb.writeVarInt(count);
         pb.writeVarInt(id);
         pb.writeVarInt(nSet);
@@ -4623,16 +6676,18 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 pb.writeBoolean(false);
             }
             pb.writeBoolean(false); // customColor absent
-            if (pot[0] > 0) {
-                // MobEffectInstance: effectId + amplifier + duration + ambient + showParticles + showIcon + hiddenEffect
-                pb.writeVarInt(1);
-                pb.writeVarInt(pot[0]);
-                pb.writeVarInt(pot[1]);
-                pb.writeVarInt(pot[2]);
-                pb.writeBoolean(false);
-                pb.writeBoolean(true);
-                pb.writeBoolean(true);
-                pb.writeBoolean(false);
+            if (!customEffs.isEmpty()) {
+                pb.writeVarInt(customEffs.size());
+                for (int[] ce : customEffs) {
+                    // MobEffectInstance: effectId + amplifier + duration + ambient + showParticles + showIcon + hiddenEffect
+                    pb.writeVarInt(ce[0]);
+                    pb.writeVarInt(ce[1]);
+                    pb.writeVarInt(ce[2]);
+                    pb.writeBoolean(false);
+                    pb.writeBoolean(true);
+                    pb.writeBoolean(true);
+                    pb.writeBoolean(false);
+                }
             } else {
                 pb.writeVarInt(0);
             }
@@ -4645,8 +6700,20 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             pb.writeVarInt(mm.trimPattern() + 1);
         }
         if (hasGlint) {
-            pb.writeVarInt(21);
+            pb.writeVarInt(20);
             pb.writeBoolean(mm.glint() > 0);
+        }
+        if (hasBook) {
+            if (mm.bookTitle() != null) {
+                // 53 = written_book_content（已签名成书）
+                pb.writeVarInt(53);
+                pb.writeWrittenBookContent(mm.bookTitle(), mm.bookAuthor(), 0,
+                    mm.pages(), true);
+            } else {
+                // 52 = writable_book_pages（书与笔）
+                pb.writeVarInt(52);
+                pb.writeWritableBookPages(mm.pages());
+            }
         }
     }
 
@@ -4682,12 +6749,16 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             int dataLen = in.readVarInt();
             int start = in.getBuffer().readerIndex();
             Pair parsed = parseClientComponent(type, dataLen, in);
-            if (parsed == null) { in.getBuffer().readerIndex(start + dataLen); continue; }
-            damage = parsed.damage; customName = parsed.customName;
-            if (parsed.enchants != null) enchants = parsed.enchants;
-            trimMaterial = parsed.trimMaterial; trimPattern = parsed.trimPattern;
-            potionTypeId = parsed.potionTypeId;
-            effects = parsed.effects;
+            if (parsed != null) {
+                if (parsed.hasDamage) damage = parsed.damage;
+                if (parsed.hasCustomName) customName = parsed.customName;
+                if (parsed.enchants != null) enchants = parsed.enchants;
+                if (parsed.hasTrim) { trimMaterial = parsed.trimMaterial; trimPattern = parsed.trimPattern; }
+                if (parsed.hasPotion) {
+                    if (parsed.potionTypeId >= 0) potionTypeId = parsed.potionTypeId;
+                    if (!parsed.effects.isEmpty()) effects.addAll(parsed.effects);
+                }
+            }
             in.getBuffer().readerIndex(start + dataLen);
         }
         for (int c = 0; c < removedComponents; c++) in.readVarInt();
@@ -4698,18 +6769,32 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         data.inventoryCustomName[slot] = customName;
         data.inventoryTrimMaterial[slot] = trimMaterial;
         data.inventoryTrimPattern[slot] = trimPattern;
-        if (potionTypeId >= 0) {
-            data.inventoryPotion[slot] = POTION_ID_TO_NAME.getOrDefault(potionTypeId, "water");
-        } else if (!effects.isEmpty()) {
-            int[] eff = effects.get(0); // [effectId, amplifier, duration]
-            String en = effectNameById(eff[0]);
-            data.inventoryPotion[slot] = en != null ? (en + "|" + (eff[1] + 1) + "|" + eff[2]) : null;
+        if (!effects.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (int[] eff : effects) {
+                String en = effectNameById(eff[0]);
+                if (en == null) continue;
+                if (sb.length() > 0) sb.append(',');
+                sb.append(en).append('|').append(Math.max(0, eff[1])).append('|').append(Math.max(1, eff[2]));
+            }
+            if (sb.length() > 0) {
+                data.inventoryPotion[slot] = sb.toString();
+            } else if (potionTypeId >= 0) {
+                String pname = POTION_ID_TO_NAME.getOrDefault(potionTypeId, "water");
+                data.inventoryPotion[slot] = canonicalPotionValue(pname);
+            } else {
+                data.inventoryPotion[slot] = null;
+            }
+        } else if (potionTypeId >= 0) {
+            String pname = POTION_ID_TO_NAME.getOrDefault(potionTypeId, "water");
+            data.inventoryPotion[slot] = canonicalPotionValue(pname);
         } else {
             data.inventoryPotion[slot] = null;
         }
     }
 
     private static final class Pair {
+        boolean hasDamage = false, hasCustomName = false, hasTrim = false, hasPotion = false;
         int damage = 0;
         String customName = null;
         java.util.Map<Integer, Integer> enchants = null;
@@ -4723,10 +6808,12 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         Pair p = new Pair();
         switch (type) {
             case 3: { // minecraft:damage
+                p.hasDamage = true;
                 p.damage = in.readVarInt();
                 return p;
             }
             case 6: { // minecraft:custom_name (Text Component as anonymous NBT)
+                p.hasCustomName = true;
                 p.customName = readClientNbtText(in);
                 return p;
             }
@@ -4742,6 +6829,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 return p;
             }
             case 49: { // minecraft:potion_contents
+                p.hasPotion = true;
                 boolean hasPotion = in.getBuffer().readBoolean();
                 if (hasPotion) {
                     p.potionTypeId = in.readVarInt();
@@ -4755,7 +6843,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     int dur = in.readVarInt();
                     in.getBuffer().readBoolean(); in.getBuffer().readBoolean(); in.getBuffer().readBoolean();
                     boolean hasHidden = in.getBuffer().readBoolean();
-                    if (!hasHidden) p.effects.add(new int[]{eid, amp, dur});
+                    p.effects.add(new int[]{eid, amp, dur});
+                    if (hasHidden) break; // dataLen seek skips remaining nested payload safely
                 }
                 boolean hasName = in.getBuffer().readBoolean();
                 if (hasName) in.readString();
@@ -4764,6 +6853,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             case 54: { // minecraft:trim — 原版 ByteBufCodecs.holder(REFERENCE) 编码为 VarInt(registryId+1)
                 int m = in.readVarInt();
                 int pt = in.readVarInt();
+                p.hasTrim = true;
                 p.trimMaterial = m > 0 ? m - 1 : -1;
                 p.trimPattern = pt > 0 ? pt - 1 : -1;
                 return p;
@@ -4923,6 +7013,27 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 itemCount = pluginInv.slotCount(slot);
             } else {
                 int playerSlot = pluginMenuPlayerSlot(pluginInv, slot);
+                if (playerSlot < 0 || playerSlot >= 46) return;
+                itemId = data.inventoryIds[playerSlot];
+                itemCount = data.inventoryCounts[playerSlot];
+            }
+        } else if (openEnchanting.containsKey(windowId) || openAnvil.containsKey(windowId)
+                || openSmithing.containsKey(windowId) || openBeacons.containsKey(windowId)
+                || openBrewing.containsKey(windowId) || openMerchants.containsKey(windowId)
+                || openStonecutters.containsKey(windowId) || openGrindstones.containsKey(windowId)
+                || openHorses.containsKey(windowId)) {
+            // #16 根因：这些"处理器类"窗口在此前的 else-if 链里**完全没有分支**，
+            // 落到最后的 `else { return; }` → 容器槽/玩家槽的更新一个都不发。
+            // 客户端于是保留自己的预测结果，表现为"shift 拿出后物品出现两个；
+            // 关闭 UI 后正常"（关窗时有一次全量同步，把服务端真值覆盖回去）。
+            // 各窗口容器槽数(原版菜单): 附魔 2 / 铁砧 3 / 锻造 4 / 信标 1 / 酿造 5
+            // 石切 2 / 砂轮 3(含 1 个玩家背包槽) / 商人 3。
+            int containerCount = processorContainerCount(windowId);
+            if (slot >= 0 && slot < containerCount) {
+                itemId = processorSlotId(windowId, slot);
+                itemCount = processorSlotCount(windowId, slot);
+            } else {
+                int playerSlot = processorToPlayerSlot(windowId, slot, containerCount);
                 if (playerSlot < 0 || playerSlot >= 46) return;
                 itemId = data.inventoryIds[playerSlot];
                 itemCount = data.inventoryCounts[playerSlot];
@@ -5190,15 +7301,36 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             || name.equals("smooth_stone") || name.endsWith("_bricks");
     }
 
-    /** BUG2: 仅开启配方书面板(不推送任何配方); 配方由 checkRecipeUnlocks 渐进解锁。 */
+    /** BUG2: 仅开启配方书面板(不推送任何配方); 配方由 checkRecipeUnlocks 渐进解锁。
+     *
+     * <p>★ 开/关与过滤状态改为读 {@code PlayerData.recipeBookOpenMask/FilterMask}
+     * （由 0x2D 包回写），不再硬编码 —— 否则玩家关掉面板后下次同步又被服务端强行打开。
+     * 顺序必须与 {@code RecipeBookType} 声明序一致：CRAFTING/SMELTING/BLAST_FURNACE/SMOKER。 */
     private void sendRecipeBookSettings(ChannelHandlerContext ctx) {
-        sendPacket(ctx, 0x4A, pb -> {
-            pb.writeBoolean(true); pb.writeBoolean(false);  // crafting: open / filtering
-            pb.writeBoolean(false); pb.writeBoolean(false); // furnace
-            pb.writeBoolean(false); pb.writeBoolean(false); // blast
-            pb.writeBoolean(false); pb.writeBoolean(false); // smoker
-        });
+        sendPacket(ctx, 0x4A, pb ->
+            writeRecipeBookSettings(pb, new PlayerDataMask(data.recipeBookOpenMask, data.recipeBookFilterMask)));
     }
+
+    /**
+     * 写 `recipe_book_settings`(0x4A) 的包体：4 类 × (open, filtering)，共 8 个 boolean。
+     *
+     * <p>类别顺序必须与 {@code RecipeBookType} 声明序一致：
+     * CRAFTING / SMELTING / BLAST_FURNACE / SMOKER。
+     * 抽成静态方法是为了让无头用例能对**真实产出字节**做解码断言。
+     */
+    static void writeRecipeBookSettings(com.CharunCore.server.network.protocol.PacketBuffer pb,
+                                        PlayerDataMask src) {
+        for (int i = 0; i < 4; i++) {
+            pb.writeBoolean((src.openMask & (1 << i)) != 0);
+            pb.writeBoolean((src.filterMask & (1 << i)) != 0);
+        }
+    }
+
+    /** 供 {@link #writeRecipeBookSettings} 读取的掩码来源（便于测试注入）。 */
+    record PlayerDataMask(int openMask, int filterMask) {}
+
+
+
 
     /** #13/#35: declare_recipes(0x83) — 原版 RecipePropertySet(7 个槽位过滤集) + 切石机配方列表。
      *  1.21.2+ 客户端切石机界面的样式列表数据源就是本包的 stoneCutterRecipes 段,
@@ -5315,48 +7447,181 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         sendPacket(ctx, 0x48, pb -> {
             pb.writeVarInt(toSend.size());
             for (int d : toSend) {
-                RecipeRegistry.Recipe r = RECIPE_BOOK_ENTRIES.get(BOOK_DISPLAY_TO_RECIPE.get(d));
-                pb.writeVarInt(d); // displayId (与登录站台配方的 id 空间不冲突)
-                if (r.shapeless) {
-                    pb.writeVarInt(0); // shapeless
-                    int ingCount = 0;
-                    for (int g = 0; g < 9; g++) if (r.grid[g] != 0) ingCount++;
-                    pb.writeVarInt(ingCount);
-                    for (int g = 0; g < 9; g++)
-                        if (r.grid[g] != 0) writeIngredientSlotDisplay(pb, r.grid[g]);
-                } else {
-                    pb.writeVarInt(1); // shaped
-                    int minR = 3, maxR = -1, minC = 3, maxC = -1;
-                    for (int rr = 0; rr < 3; rr++) for (int cc = 0; cc < 3; cc++) {
-                        if (r.grid[rr * 3 + cc] != 0) {
-                            minR = Math.min(minR, rr); maxR = Math.max(maxR, rr);
-                            minC = Math.min(minC, cc); maxC = Math.max(maxC, cc);
-                        }
-                    }
-                    if (maxR < 0) {
-                        pb.writeVarInt(1); pb.writeVarInt(1);
-                        pb.writeVarInt(1); writeIngredientSlotDisplay(pb, null);
-                    } else {
-                        int w = maxC - minC + 1, h = maxR - minR + 1;
-                        pb.writeVarInt(w); pb.writeVarInt(h);
-                        pb.writeVarInt(w * h);
-                        for (int rr = minR; rr <= maxR; rr++)
-                            for (int cc = minC; cc <= maxC; cc++)
-                                writeIngredientSlotDisplay(pb, r.grid[rr * 3 + cc]);
-                    }
-                }
-                writeResultSlotDisplay(pb, r.resultItemId, r.resultCount);
-                writeResultSlotDisplay(pb, "crafting_table", 1);
-                // group = ByteBufCodecs.OPTIONAL_VAR_INT(移位式: 0=无分组, present=值+1)。
-                // 曾写 varint(-1) -> 客户端解出 OptionalInt.of(-2) -> 所有解锁配方共享同一分组,
-                // 全部折叠进一个格子轮换显示。
-                pb.writeVarInt(0);
-                pb.writeVarInt(r.category);
-                pb.writeBoolean(false);
-                pb.writeByte(0);
+                writeCraftingDisplayEntry(pb, d, RECIPE_BOOK_ENTRIES.get(BOOK_DISPLAY_TO_RECIPE.get(d)));
             }
             pb.writeBoolean(false); // replace = false (增量)
         });
+    }
+
+    /**
+     * 写一条**合成配方**的 `RecipeDisplayEntry`（`recipe_book_add` 的列表元素）。
+     *
+     * <p>★★★ 抽成方法是为了让 `/recipe give`（#107）与 `checkRecipeUnlocks` **共用同一份
+     * 线格式** —— 这条 entry 的字段序极易写错（`group` 是移位式 `OPTIONAL_VAR_INT`、
+     * 末尾还有一个 `show_notification` boolean + `highlight` byte），两处各写一遍必然漂移。
+     *
+     * <p>字段序：`varint displayId` + `RecipeDisplay` + `varint group` + `varint category`
+     * + `boolean showNotification` + `byte highlight`。
+     */
+    private void writeCraftingDisplayEntry(PacketBuffer pb, int displayId, RecipeRegistry.Recipe r) {
+        pb.writeVarInt(displayId);
+        if (r.shapeless) {
+            pb.writeVarInt(0); // shapeless
+            int ingCount = 0;
+            for (int g = 0; g < 9; g++) if (r.grid[g] != 0) ingCount++;
+            pb.writeVarInt(ingCount);
+            for (int g = 0; g < 9; g++)
+                if (r.grid[g] != 0) writeIngredientSlotDisplay(pb, r.grid[g]);
+        } else {
+            pb.writeVarInt(1); // shaped
+            int minR = 3, maxR = -1, minC = 3, maxC = -1;
+            for (int rr = 0; rr < 3; rr++) for (int cc = 0; cc < 3; cc++) {
+                if (r.grid[rr * 3 + cc] != 0) {
+                    minR = Math.min(minR, rr); maxR = Math.max(maxR, rr);
+                    minC = Math.min(minC, cc); maxC = Math.max(maxC, cc);
+                }
+            }
+            if (maxR < 0) {
+                pb.writeVarInt(1); pb.writeVarInt(1);
+                pb.writeVarInt(1); writeIngredientSlotDisplay(pb, null);
+            } else {
+                int w = maxC - minC + 1, h = maxR - minR + 1;
+                pb.writeVarInt(w); pb.writeVarInt(h);
+                pb.writeVarInt(w * h);
+                for (int rr = minR; rr <= maxR; rr++)
+                    for (int cc = minC; cc <= maxC; cc++)
+                        writeIngredientSlotDisplay(pb, r.grid[rr * 3 + cc]);
+            }
+        }
+        writeResultSlotDisplay(pb, r.resultItemId, r.resultCount);
+        writeResultSlotDisplay(pb, "crafting_table", 1);
+        // group = ByteBufCodecs.OPTIONAL_VAR_INT(移位式: 0=无分组, present=值+1)。
+        // 曾写 varint(-1) -> 客户端解出 OptionalInt.of(-2) -> 所有解锁配方共享同一分组,
+        // 全部折叠进一个格子轮换显示。
+        pb.writeVarInt(0);
+        pb.writeVarInt(r.category);
+        pb.writeBoolean(false);
+        pb.writeByte(0);
+    }
+
+    // ── 【#107】`/recipe give|take` 支撑 ────────────────────────────────
+    //
+    // 原版 `RecipeCommand`(`aqc`，权限等级 2)：
+    //   /recipe give <targets> <recipe>      |  /recipe give <targets> *
+    //   /recipe take <targets> <recipe>      |  /recipe take <targets> *
+    // 对应 `ServerPlayer.a(Collection<Recipe>)` / `.b(...)`（返回值 = 实际变动条数，
+    // **为 0 时原版直接抛 failed 异常**）。
+    //
+    // ★ 本项目的配方**没有原版那种 ResourceLocation**（`recipes.json` 是整数 key 的紧凑格式），
+    //   但配方书展示条目已按**产物物品去重**（`BOOK_DISPLAY_TO_RECIPE`）⇒ 一条展示条目恰好
+    //   对应一个产物物品 ⇒ 用 `minecraft:<产物名>` 当配方 id，1:1 且可读。
+    //
+    // 包：
+    //   recipe_book_add(0x48)    = varint 条数 + 每条 RecipeDisplayEntry + boolean replace
+    //   recipe_book_remove(0x49) = varint 条数 + 每条 varint displayId
+    //   （`aft` 的 codec = `aam.a()` 集合包 `dsa.a`，而 `dsa.a` = `aam.h` = **VAR_INT**）
+
+    /** 配方 id（`minecraft:<产物名>`）→ 配方书 displayId；找不到返回 -1。 */
+    public static int displayIdForRecipeResult(String raw) {
+        if (raw == null) return -1;
+        String n = raw.trim();
+        if (n.startsWith("minecraft:")) n = n.substring(10);
+        int itemId = BlockManager.getItemIdByName(n);
+        if (itemId <= 0) return -1;
+        for (int d = 0; d < BOOK_DISPLAY_TO_RECIPE.size(); d++) {
+            RecipeRegistry.Recipe r = RECIPE_BOOK_ENTRIES.get(BOOK_DISPLAY_TO_RECIPE.get(d));
+            if (r != null && r.resultItemId == itemId) return d;
+        }
+        return -1;
+    }
+
+    /** 某 displayId 对应的配方 id（`minecraft:<产物名>`）；无效返回 null。 */
+    public static String recipeIdOf(int displayId) {
+        if (displayId < 0 || displayId >= BOOK_DISPLAY_TO_RECIPE.size()) return null;
+        RecipeRegistry.Recipe r = RECIPE_BOOK_ENTRIES.get(BOOK_DISPLAY_TO_RECIPE.get(displayId));
+        if (r == null || r.resultItemId <= 0) return null;
+        String n = BlockManager.itemIdToName(r.resultItemId);
+        return n == null ? null : (n.startsWith("minecraft:") ? n : "minecraft:" + n);
+    }
+
+    /** 全部**合成**配方的 displayId（`*` 用；站台配方不参与按玩家的解锁状态）。 */
+    public static java.util.List<Integer> allCraftingDisplayIds() {
+        java.util.List<Integer> l = new java.util.ArrayList<>(BOOK_DISPLAY_TO_RECIPE.size());
+        for (int d = 0; d < BOOK_DISPLAY_TO_RECIPE.size(); d++) l.add(d);
+        return l;
+    }
+
+    /** 合成配方展示条目总数（= displayId 上界，站台配方从它开始编号）。 */
+    public static int craftingDisplayCount() {
+        return BOOK_DISPLAY_TO_RECIPE.size();
+    }
+
+    /**
+     * 把指定配方解锁给本玩家（= 原版 `ServerPlayer.a(Collection<Recipe>)`）。
+     *
+     * @return 实际**新增**的条数（已解锁的不计）
+     */
+    public int giveRecipes(java.util.Collection<Integer> displayIds) {
+        java.util.List<Integer> newly = new java.util.ArrayList<>();
+        for (int d : displayIds) {
+            if (d < 0 || d >= BOOK_DISPLAY_TO_RECIPE.size()) continue;
+            if (unlockedRecipes.add(d)) newly.add(d);
+        }
+        if (newly.isEmpty()) return 0;
+        sendRecipeBookAdd(newly);
+        return newly.size();
+    }
+
+    /**
+     * 收回指定配方（= 原版 `ServerPlayer.b(Collection<Recipe>)`）。
+     *
+     * @return 实际**移除**的条数
+     */
+    public int takeRecipes(java.util.Collection<Integer> displayIds) {
+        java.util.List<Integer> gone = new java.util.ArrayList<>();
+        for (int d : displayIds) {
+            if (unlockedRecipes.remove(d)) gone.add(d);
+        }
+        if (gone.isEmpty()) return 0;
+        sendRecipeBookRemove(gone);
+        return gone.size();
+    }
+
+    /** 增量下发 `recipe_book_add`(0x48)（`replace=false`，不覆盖客户端已有条目）。 */
+    public void sendRecipeBookAdd(java.util.List<Integer> displayIds) {
+        if (ctx == null || displayIds.isEmpty()) return;
+        final java.util.List<Integer> ids = new java.util.ArrayList<>(displayIds);
+        sendPacket(ctx, 0x48, pb -> {
+            pb.writeVarInt(ids.size());
+            for (int d : ids) {
+                writeCraftingDisplayEntry(pb, d, RECIPE_BOOK_ENTRIES.get(BOOK_DISPLAY_TO_RECIPE.get(d)));
+            }
+            pb.writeBoolean(false); // replace = false
+        });
+    }
+
+    /**
+     * 写 `recipe_book_remove`(0x49) 的包体（纯函数，便于用例逐字段解码）。
+     *
+     * <p>形状：`varint 条数` + 每条 `varint displayId`。
+     * ★ `aft` 的 codec = `aam.a()`（集合）包 `dsa.a`，而 `dsa.a` = `aam.h` = **VAR_INT**
+     * —— 不是 UUID、不是字符串。
+     */
+    public static void writeRecipeBookRemove(PacketBuffer pb, java.util.List<Integer> displayIds) {
+        pb.writeVarInt(displayIds.size());
+        for (int d : displayIds) pb.writeVarInt(d);
+    }
+
+    /** 下发 `recipe_book_remove`(0x49)。 */
+    public void sendRecipeBookRemove(java.util.List<Integer> displayIds) {
+        if (ctx == null || displayIds.isEmpty()) return;
+        final java.util.List<Integer> ids = new java.util.ArrayList<>(displayIds);
+        sendPacket(ctx, 0x49, pb -> writeRecipeBookRemove(pb, ids));
+    }
+
+    /** 已解锁的合成配方 displayId 快照（用例断言用）。 */
+    public java.util.Set<Integer> unlockedRecipeIds() {
+        return java.util.Set.copyOf(unlockedRecipes);
     }
 
     private void sendCraftingTableContent(int windowId) {
@@ -5391,8 +7656,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         int windowId = nextWindowId();
         openCraftingGrids.put(windowId, new String[9]);
         openCraftingCounts.put(windowId, new int[9]);
-        org.cloudburstmc.nbt.NbtMap title = org.cloudburstmc.nbt.NbtMap.builder()
-            .putString("text", "Crafting Table").build();
+        org.cloudburstmc.nbt.NbtMap title = containerTitle("container.crafting");
         sendPacket(this.ctx, 0x39, pb -> {
             pb.writeVarInt(windowId);
             pb.writeVarInt(RegistryHelper.menuType("crafting"));
@@ -5431,6 +7695,73 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (slot >= 0 && slot < 27) return openChests.get(windowId);
         if (isPartnerChestSlot(windowId, slot)) return openChestPartners.get(windowId);
         return null;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // #16: "处理器类"窗口(附魔台/铁砧/锻造台/信标/酿造台/石切机/砂轮/商人)的统一槽位读写。
+    // 这些窗口此前在 sendSlotUpdate 的 else-if 链里没有分支 → 槽位更新一个都不发,
+    // 客户端保留自己的预测 → "shift 拿出物品变两个 / 放入装备栏变两个"(关窗后全量同步才恢复)。
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /** 各处理器窗口的容器槽数(原版菜单布局)。-1 = 非处理器窗口。 */
+    private int processorContainerCount(int windowId) {
+        if (openEnchanting.containsKey(windowId)) return 2;    // 0=输入 1=青金石
+        if (openAnvil.containsKey(windowId)) return 3;         // 0/1=输入 2=结果
+        if (openSmithing.containsKey(windowId)) return 4;      // 0模板 1装备 2材料 3结果
+        if (openBeacons.containsKey(windowId)) return 1;       // 0=支付物
+        if (openBrewing.containsKey(windowId)) return 5;       // 0-2药水 3材料 4燃料
+        if (openStonecutters.containsKey(windowId)) return 2;  // 0=输入 1=结果
+        if (openGrindstones.containsKey(windowId)) return 3;   // 0/1=输入 2=结果
+        if (openMerchants.containsKey(windowId)) return 3;     // 0/1=交易格 2=结果
+        if (openHorses.containsKey(windowId)) {                // 0=鞍 1=甲 2..=箱子
+            MobEntity hm = horseFor(windowId);
+            return hm == null ? -1 : hm.horseContainerSlots();
+        }
+        return -1;
+    }
+
+    /** 处理器窗口容器槽的物品 id/数量(交替数组)。 */
+    private int[] processorSlots(int windowId) {
+        if (openEnchanting.containsKey(windowId)) return getEnchantingContents(windowId);
+        if (openAnvil.containsKey(windowId)) return getAnvilContents(windowId);
+        if (openSmithing.containsKey(windowId)) return getSmithingContents(windowId);
+        if (openBeacons.containsKey(windowId)) return getBeaconContents(windowId);
+        if (openBrewing.containsKey(windowId)) return getBrewingContents(windowId);
+        if (openStonecutters.containsKey(windowId)) return getStonecutterContents(windowId);
+        if (openGrindstones.containsKey(windowId)) return getGrindstoneContents(windowId);
+        if (openMerchants.containsKey(windowId)) return getMerchantContents(windowId);
+        if (openHorses.containsKey(windowId)) {
+            MobEntity hm = horseFor(windowId);
+            return hm == null ? null : hm.horseInv;
+        }
+        return null;
+    }
+
+    /** 处理器窗口容器槽 slot 的物品 id(0 = 空)。slot 为该窗口的裸容器槽下标。 */
+    private int processorSlotId(int windowId, int slot) {
+        int[] arr = processorSlots(windowId);
+        int i = slot * 2;
+        return (arr != null && i >= 0 && i < arr.length) ? arr[i] : 0;
+    }
+
+    /** 处理器窗口容器槽 slot 的物品数量。 */
+    private int processorSlotCount(int windowId, int slot) {
+        int[] arr = processorSlots(windowId);
+        int i = slot * 2 + 1;
+        return (arr != null && i >= 0 && i < arr.length) ? arr[i] : 0;
+    }
+
+    /**
+     * 处理器窗口的玩家背包区槽位 -> data.inventoryIds 下标（协议槽位号）。
+     *
+     * <p>原版菜单统一布局：前 containerCount 个是容器槽，随后 27 个主背包（协议槽 9..35）、
+     * 再 9 个快捷栏（36..44）。商人菜单的玩家区起点不同（单独映射）。
+     * 该式与项目既有的 {@code furnaceToPlayerSlot}/{@code anvil 分支} 完全同构。
+     */
+    private int processorToPlayerSlot(int windowId, int slot, int containerCount) {
+        if (openMerchants.containsKey(windowId)) return merchantToPlayerSlot(slot);
+        int ps = 9 + (slot - containerCount);
+        return ps > 44 ? -1 : ps;
     }
 
     private int chestToPlayerSlot(int windowId, int containerSlot) {
@@ -5526,27 +7857,19 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         return ContainerStore.brewing(p).slots;
     }
 
+    /** #16: 信标只有 1 个容器槽(支付物)，与其它处理器窗口的 slots 数组形状对齐。 */
+    private int[] getBeaconContents(int windowId) {
+        ContainerStore.Pos p = openBeacons.get(windowId);
+        if (p == null) return new int[2];
+        return ContainerStore.beacon(p).paymentSlot;
+    }
+
     /** #15 信标: 计算金字塔层数 0-4 (原版 BeaconBlockEntity.getLevels: 4x4 基座 + 逐层收窄, 层高 1)。 */
     private int computeBeaconLevels(DimensionType dim, int x, int y, int z) {
-        java.util.Set<String> pyramid = java.util.Set.of(
-            "iron_block", "gold_block", "diamond_block", "emerald_block", "netherite_block");
-        int levels = 0;
-        // Bug11 修复: 原版金字塔层尺寸为 3x3 / 5x5 / 7x7 / 9x9 (半宽 = 层数 l)。
-        // 曾用 4/6/8/10 的偶数环 -> 只有把信标"包进" oversized 一层才判定通过。
-        for (int l = 1; l <= 4; l++) {
-            boolean ok = true;
-            for (int dx = -l; dx <= l && ok; dx++) {
-                for (int dz = -l; dz <= l && ok; dz++) {
-                    int by = y - l;
-                    if (by < -64) { ok = false; break; }
-                    int st = WorldManager.getBlockStateCached(dim, x + dx, by, z + dz);
-                    if (!pyramid.contains(BlockStateHelper.getName(st))) { ok = false; break; }
-                }
-            }
-            if (ok) levels = l; else break;
-        }
-        return levels;
+        // 统一委托 ContainerStore.beaconLevels（纯函数，便于无头对拍）
+        return ContainerStore.beaconLevels(dim, x, y, z);
     }
+
     private ContainerStore.BrewingData getBrewingData(int windowId) {
         ContainerStore.Pos p = openBrewing.get(windowId);
         return p == null ? null : ContainerStore.brewing(p);
@@ -5842,6 +8165,129 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         return COMPOST_CHANCE.getOrDefault(itemName, 0);
     }
 
+    /**
+     * 【#156】作物/植物的土壤判据（原版 `canSurvive` 的最小实现）。
+     *
+     * @param crop     即将放置的方块名（无命名空间）
+     * @param soilSt   下方方块 stateId
+     * @return true = 允许放置；对**非作物**一律返回 true（不影响普通方块）
+     */
+    private static boolean cropSoilOk(String crop, int soilSt) {
+        if (crop == null) return true;
+        String soil = BlockStateHelper.getName(soilSt);
+        if (soil == null) soil = "air";
+        if (soil.startsWith("minecraft:")) soil = soil.substring(10);
+        switch (crop) {
+            // 原版 `CropBlock`：**只认 farmland**
+            case "wheat", "carrots", "potatoes", "beetroots",
+                 "melon_stem", "pumpkin_stem", "torchflower_crop", "pitcher_crop":
+                return soil.equals("farmland");
+            // 下界疣：只认 soul_sand（1.21 也允许 soul_soil）
+            case "nether_wart":
+                return soil.equals("soul_sand") || soil.equals("soul_soil");
+            // 甜浆果：`#dirt` 家族
+            case "sweet_berry_bush":
+                return switch (soil) {
+                    case "grass_block", "dirt", "coarse_dirt", "podzol", "moss_block",
+                         "farmland", "rooted_dirt", "mycelium", "mud", "muddy_mangrove_roots" -> true;
+                    default -> false;
+                };
+            // 甘蔗：水/含水方块旁（原版判据是"相邻有水"，这里只挡住明显不合法）
+            case "sugar_cane":
+                return true;   // 相邻水判据在别处处理
+            // 仙人掌：sand / red_sand（且四邻不能是固体，另处处理）
+            case "cactus":
+                return soil.equals("sand") || soil.equals("red_sand");
+            // 竹子：`#bamboo_plantable_on`
+            case "bamboo":
+                return switch (soil) {
+                    case "sand", "red_sand", "dirt", "grass_block", "gravel", "podzol",
+                         "coarse_dirt", "mycelium", "moss_block", "mud", "bamboo_sapling" -> true;
+                    default -> false;
+                };
+            default:
+                return true;
+        }
+    }
+
+    /** 【#157】容器开/关音效 id（原版各容器的 `SoundType`/`SoundEvents`）。 */
+    private static String chestDoorSound(String blockName, boolean open) {
+        String n = blockName == null ? "chest" : blockName;
+        if (n.startsWith("minecraft:")) n = n.substring(10);
+        if (n.endsWith("shulker_box")) {
+            return open ? "minecraft:block.shulker_box.open" : "minecraft:block.shulker_box.close";
+        }
+        if (n.equals("barrel")) {
+            return open ? "minecraft:block.barrel.open" : "minecraft:block.barrel.close";
+        }
+        if (n.equals("ender_chest")) {
+            return open ? "minecraft:block.ender_chest.open" : "minecraft:block.ender_chest.close";
+        }
+        return open ? "minecraft:block.chest.open" : "minecraft:block.chest.close";
+    }
+
+    /**
+     * ★★★【#158】敲钟（原版 `BellBlock.onHit` + `BellBlockEntity`）。
+     *
+     * <p>旧实现完全没有 `bell` 的交互分支 ⇒ 右键钟**毫无反应**（不响、不亮、不发光）。
+     * 原版行为：
+     * <ol>
+     *   <li>若 `powered` 已是 true（正在响）则忽略；</li>
+     *   <li>置 `powered=true` 并广播方块状态（客户端据此渲染摆动）；</li>
+     *   <li>播 `block.bell.use`（音量 2.0）；</li>
+     *   <li>**50 tick 后**把 `powered` 复位（`BellBlockEntity` 的响铃时长）。</li>
+     * </ol>
+     */
+    private void ringBell(int x, int y, int z, int stateId) {
+        String powered = BlockStateHelper.getProp(stateId, "powered");
+        if ("true".equals(powered)) return;      // 正在响，原版忽略重复敲击
+        int ns = BlockStateHelper.withProp(stateId, "powered", "true");
+        if (ns != stateId) {
+            WorldManager.setBlock(this.currentDim, x, y, z, ns);
+            broadcastBlockChange(this.currentDim, x, y, z, ns);
+        }
+        broadcastSoundAt(this.currentDim, x + 0.5, y + 0.5, z + 0.5,
+            "minecraft:block.bell.use", 2.0f, 1.0f);
+        final int px = x, py = y, pz = z;
+        com.CharunCore.server.plugin.scheduler.ServerScheduler.INSTANCE.runTaskLater(
+            com.CharunCore.server.plugin.scheduler.ServerScheduler.ref(this), () -> {
+                int cur = WorldManager.getBlockState(this.currentDim, px, py, pz);
+                if (!"bell".equals(BlockStateHelper.getName(cur))) return;
+                int reset = BlockStateHelper.withProp(cur, "powered", "false");
+                WorldManager.setBlock(this.currentDim, px, py, pz, reset);
+                broadcastBlockChange(this.currentDim, px, py, pz, reset);
+            }, 50L);
+    }
+
+    /**
+     * 【#171】把方块变成耕地/泥土（原版 `HoeItem.useOn` + `TillableBlockRegistry`）。
+     *
+     * @return true = 真的改变了方块（调用方据此播声音/扣耐久）
+     */
+    private boolean tillSoil(int x, int y, int z, int stateId) {
+        String n = BlockStateHelper.getName(stateId);
+        if (n == null) return false;
+        if (n.startsWith("minecraft:")) n = n.substring(10);
+        String out = switch (n) {
+            case "grass_block", "dirt", "coarse_dirt", "dirt_path", "farmland" -> "farmland";
+            case "rooted_dirt", "podzol", "mycelium" -> "dirt";
+            case "crimson_nylium", "warped_nylium" -> "netherrack";
+            default -> null;
+        };
+        if (out == null) return false;
+        // 上方必须是空气（原版 `level.isEmptyBlock(pos.above())`）
+        int above = WorldManager.getBlockState(currentDim, x, y + 1, z);
+        if (above != 0) {
+            String an = BlockStateHelper.getName(above);
+            if (an != null && !an.endsWith("air")) return false;
+        }
+        int ns = BlockStateHelper.getDefault(out);
+        if (ns == 0) return false;
+        WorldManager.setBlock(currentDim, x, y, z, ns);
+        broadcastBlockChange(currentDim, x, y, z, ns);
+        return true;
+    }
+
     private void persistChest(ContainerStore.Pos p) {
         ContainerStore.ChestData d =
             ContainerStore.peekChest(p);
@@ -6020,6 +8466,13 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (slot >= 0 && slot < 5) return new int[]{c[slot * 2], c[slot * 2 + 1]};
             int ps = 9 + (slot - 5); if (ps > 44) return new int[]{0, 0};
             return new int[]{data.inventoryIds[ps], data.inventoryCounts[ps]};
+        } else if (openHorses.containsKey(windowId)) {
+            MobEntity hm = horseFor(windowId);
+            int cc = hm == null ? 0 : hm.horseContainerSlots();
+            if (slot >= 0 && slot < cc) return new int[]{hm.horseInv[slot * 2], hm.horseInv[slot * 2 + 1]};
+            int ps = processorToPlayerSlot(windowId, slot, cc);
+            if (ps < 0) return new int[]{0, 0};
+            return new int[]{data.inventoryIds[ps], data.inventoryCounts[ps]};
         } else if (openMerchants.containsKey(windowId)) {
             int[] c = getMerchantContents(windowId);
             if (slot >= 0 && slot < 3) return new int[]{c[slot * 2], c[slot * 2 + 1]};
@@ -6038,16 +8491,29 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     // "读源组件 → 写目标(setSlotItemFull) → 清源", 光标字段只作为中转。
 
     private static ItemMeta contMeta(ContainerStore.SlotMeta sm, int s) {
-        return ItemMeta.of(sm.slotEnchants[s], sm.slotPotion[s], sm.slotCustomName[s], sm.slotDamage[s], -1, -1,
+        ItemMeta m = ItemMeta.of(sm.slotEnchants[s], sm.slotPotion[s], sm.slotCustomName[s], sm.slotDamage[s], -1, -1,
                 sm.slotLore[s], sm.slotUnbreakable[s], sm.slotGlint[s]);
+        if (sm.slotPages[s] != null || sm.slotBookTitle[s] != null) {
+            m = m.withBook(
+                sm.slotPages[s] == null ? null : java.util.Arrays.asList(sm.slotPages[s]),
+                sm.slotBookTitle[s], sm.slotBookAuthor[s]);
+        }
+        return m;
     }
 
     private ItemMeta playerSlotMeta(int ps) {
         if (ps < 0 || ps >= 46) return ItemMeta.EMPTY;
-        return ItemMeta.of(data.inventoryEnchants[ps], data.inventoryPotion[ps],
+        ItemMeta m = ItemMeta.of(data.inventoryEnchants[ps], data.inventoryPotion[ps],
                 data.inventoryCustomName[ps], data.inventoryDamage[ps],
                 data.inventoryTrimMaterial[ps], data.inventoryTrimPattern[ps],
                 data.inventoryLore[ps], data.inventoryUnbreakable[ps], data.inventoryGlint[ps]);
+        if (data.inventoryPages[ps] != null || data.inventoryBookTitle[ps] != null) {
+            m = m.withBook(
+                data.inventoryPages[ps] == null ? null
+                    : java.util.Arrays.asList(data.inventoryPages[ps]),
+                data.inventoryBookTitle[ps], data.inventoryBookAuthor[ps]);
+        }
+        return m;
     }
 
     private void writePlayerSlotMeta(int ps, ItemMeta m) {
@@ -6063,6 +8529,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             data.inventoryLore[ps] = null;
             data.inventoryUnbreakable[ps] = false;
             data.inventoryGlint[ps] = 0;
+            data.inventoryPages[ps] = null;
+            data.inventoryBookTitle[ps] = null;
+            data.inventoryBookAuthor[ps] = null;
         } else {
             data.inventoryEnchants[ps] = new java.util.HashMap<>(m.enchants());
             data.inventoryPotion[ps] = m.potion();
@@ -6073,6 +8542,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             data.inventoryLore[ps] = m.lore();
             data.inventoryUnbreakable[ps] = m.unbreakable();
             data.inventoryGlint[ps] = m.glint();
+            java.util.List<String> pg = m.pages();
+            data.inventoryPages[ps] = (pg == null || pg.isEmpty()) ? null : pg.toArray(new String[0]);
+            data.inventoryBookTitle[ps] = m.bookTitle();
+            data.inventoryBookAuthor[ps] = m.bookAuthor();
         }
     }
 
@@ -6152,9 +8625,23 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (openAnvil.containsKey(windowId)) {
             ContainerStore.AnvilData ad = getAnvilData(windowId);
             if (ad != null && slot >= 0 && slot < 3) {
-                if (slot == 0) return ItemMeta.of(ad.leftEnchants, ad.leftPotion, ad.leftName, ad.leftDamage, -1, -1);
-                if (slot == 1) return ItemMeta.of(ad.rightEnchants, ad.rightPotion, ad.rightName, ad.rightDamage, -1, -1);
-                return ItemMeta.of(ad.outEnchants, ad.outPotion, ad.outName, ad.outDamage, -1, -1);
+                // 书页跟随输入/输出槽: 铁砧里给成书改名, 取走结果时页不丢
+                if (slot == 0) {
+                    ItemMeta m = ItemMeta.of(ad.leftEnchants, ad.leftPotion, ad.leftName, ad.leftDamage, -1, -1);
+                    return (ad.leftPages != null || ad.leftBookTitle != null)
+                        ? m.withBook(ad.leftPages == null ? null : java.util.Arrays.asList(ad.leftPages),
+                            ad.leftBookTitle, ad.leftBookAuthor) : m;
+                }
+                if (slot == 1) {
+                    ItemMeta m = ItemMeta.of(ad.rightEnchants, ad.rightPotion, ad.rightName, ad.rightDamage, -1, -1);
+                    return (ad.rightPages != null || ad.rightBookTitle != null)
+                        ? m.withBook(ad.rightPages == null ? null : java.util.Arrays.asList(ad.rightPages),
+                            ad.rightBookTitle, ad.rightBookAuthor) : m;
+                }
+                ItemMeta m = ItemMeta.of(ad.outEnchants, ad.outPotion, ad.outName, ad.outDamage, -1, -1);
+                return (ad.outPages != null || ad.outBookTitle != null)
+                    ? m.withBook(ad.outPages == null ? null : java.util.Arrays.asList(ad.outPages),
+                        ad.outBookTitle, ad.outBookAuthor) : m;
             }
             return playerSlotMeta(9 + (slot - 3));
         }
@@ -6168,6 +8655,12 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 return contMeta(bd.meta, slot);
             }
             return playerSlotMeta(9 + (slot - 5));
+        }
+        if (openHorses.containsKey(windowId)) {
+            MobEntity hm = horseFor(windowId);
+            int cc = hm == null ? 0 : hm.horseContainerSlots();
+            if (slot < cc) return ItemMeta.EMPTY;
+            return playerSlotMeta(processorToPlayerSlot(windowId, slot, cc));
         }
         if (openMerchants.containsKey(windowId)) {
             if (slot < 3) return ItemMeta.EMPTY;
@@ -6205,11 +8698,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             ContainerStore.ChestData cd = chestDataForSlot(windowId, slot);
             if (cd != null) {
                 int ls = isPartnerChestSlot(windowId, slot) ? slot - 27 : slot;
-                cd.meta.slotDamage[ls] = empty ? 0 : m.damage();
-                cd.meta.slotEnchants[ls] = (empty || m.enchants().isEmpty())
-                        ? new java.util.HashMap<>() : new java.util.HashMap<>(m.enchants());
-                cd.meta.slotPotion[ls] = empty ? null : m.potion();
-                cd.meta.slotCustomName[ls] = empty ? null : m.customName();
+                // 原来这里只内联写 4 个组件(damage/enchants/potion/customName) ——
+                // lore/unbreakable/glint/书页全部漏写, 放进箱子的附魔书重启即丢。
+                // 统一走 writeContMeta(与熔炉/漏斗/发射器同一语义)。
+                writeContMeta(cd.meta, ls, m);
                 return;
             }
         }
@@ -6269,16 +8761,25 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 ad.leftDamage = empty ? 0 : m.damage();
                 ad.leftPotion = empty ? null : m.potion();
                 ad.leftName = empty ? null : m.customName();
+                ad.leftPages = (empty || m.pages() == null) ? null : m.pages().toArray(new String[0]);
+                ad.leftBookTitle = empty ? null : m.bookTitle();
+                ad.leftBookAuthor = empty ? null : m.bookAuthor();
             } else if (slot == 1) {
                 ad.rightEnchants = empty ? new java.util.HashMap<>() : new java.util.HashMap<>(m.enchants());
                 ad.rightDamage = empty ? 0 : m.damage();
                 ad.rightPotion = empty ? null : m.potion();
                 ad.rightName = empty ? null : m.customName();
+                ad.rightPages = (empty || m.pages() == null) ? null : m.pages().toArray(new String[0]);
+                ad.rightBookTitle = empty ? null : m.bookTitle();
+                ad.rightBookAuthor = empty ? null : m.bookAuthor();
             } else if (slot == 2) {
                 ad.outEnchants = empty ? new java.util.HashMap<>() : new java.util.HashMap<>(m.enchants());
                 ad.outDamage = empty ? 0 : m.damage();
                 ad.outPotion = empty ? null : m.potion();
                 ad.outName = empty ? null : m.customName();
+                ad.outPages = (empty || m.pages() == null) ? null : m.pages().toArray(new String[0]);
+                ad.outBookTitle = empty ? null : m.bookTitle();
+                ad.outBookAuthor = empty ? null : m.bookAuthor();
             } else {
                 writePlayerSlotMeta(9 + (slot - 3), m);
             }
@@ -6294,13 +8795,32 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     bd.meta.slotEnchants[slot] = (empty || m.enchants().isEmpty())
                             ? new java.util.HashMap<>() : new java.util.HashMap<>(m.enchants());
                     bd.meta.slotCustomName[slot] = empty ? null : m.customName();
-                    bd.meta.slotPotion[slot] = null;
+                    // 书页字段补齐(酿造台瓶子槽理论上不放书, 但数据模型要完整:
+                    // flushAll 新建 SlotMeta 时会拷这三个字段)
+                    bd.meta.slotPages[slot] = (empty || m.pages() == null) ? null
+                        : m.pages().toArray(new String[0]);
+                    bd.meta.slotBookTitle[slot] = empty ? null : m.bookTitle();
+                    bd.meta.slotBookAuthor[slot] = empty ? null : m.bookAuthor();
+                    // ★★★【酿造台取出的药水无效果 · 2026-10-19】这里原来写 `= null`，
+                    //   于是 `slotPotion` 永远为空 → 玩家从酿造台**取出**时
+                    //   `writePlayerSlotMeta(ItemMeta.of(sm.slotPotion...))` 拿到 null
+                    //   → 背包里的药水没有效果数据（喝下去/喷溅都没反应）。
+                    //   `potionType[]` 存的就是效果串，直接同步到 slotPotion 即可
+                    //   （酿造逻辑仍读 potionType，互不影响）。
+                    bd.meta.slotPotion[slot] = empty ? null : m.potion();
                 } else {
                     writeContMeta(bd.meta, slot, m);
                 }
                 return;
             }
             writePlayerSlotMeta(9 + (slot - 5), m);
+            return;
+        }
+        if (openHorses.containsKey(windowId)) {
+            MobEntity hm = horseFor(windowId);
+            int cc = hm == null ? 0 : hm.horseContainerSlots();
+            if (slot < cc) return;
+            writePlayerSlotMeta(processorToPlayerSlot(windowId, slot, cc), m);
             return;
         }
         if (openMerchants.containsKey(windowId)) {
@@ -6319,6 +8839,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         sm.slotLore[s] = empty ? null : m.lore();
         sm.slotUnbreakable[s] = !empty && m.unbreakable();
         sm.slotGlint[s] = empty ? 0 : m.glint();
+        // 书页: 放进箱子的书与笔/成书, 取出/重启都不得丢页
+        sm.slotPages[s] = (empty || m.pages() == null) ? null : m.pages().toArray(new String[0]);
+        sm.slotBookTitle[s] = empty ? null : m.bookTitle();
+        sm.slotBookAuthor[s] = empty ? null : m.bookAuthor();
     }
 
     /** 写槽位并携带组件(物品移动的规范入口)。元数据经 pendingWriteMeta 在 setSlotItem
@@ -6403,7 +8927,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     pendingWriteMeta != null && !pendingWriteMeta.isEmpty() ? pendingWriteMeta.customName() : null,
                     pendingWriteMeta != null ? pendingWriteMeta.lore() : null,
                     pendingWriteMeta != null && pendingWriteMeta.unbreakable(),
-                    pendingWriteMeta != null ? pendingWriteMeta.glint() : 0);
+                    pendingWriteMeta != null ? pendingWriteMeta.glint() : 0,
+                    pendingWriteMeta != null ? pendingWriteMeta.pages() == null ? null
+                        : pendingWriteMeta.pages().toArray(new String[0]) : null,
+                    pendingWriteMeta != null ? pendingWriteMeta.bookTitle() : null,
+                    pendingWriteMeta != null ? pendingWriteMeta.bookAuthor() : null);
                 cd.version++;
                 // #14: 容器内容变化 -> 邻接比较器(满度信号)重算。普通点击与 shift 均经此处写入。
                 ContainerStore.Pos notifyPos = chestDataPosForSlot(windowId, slot);
@@ -6590,6 +9118,22 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
             return;
         }
+        if (openHorses.containsKey(windowId)) {
+            MobEntity hm = horseFor(windowId);
+            if (hm == null) return;
+            int cc = hm.horseContainerSlots();
+            if (slot >= 0 && slot < cc) {
+                hm.horseInv[slot * 2] = itemId;
+                hm.horseInv[slot * 2 + 1] = count;
+            } else {
+                int ps = processorToPlayerSlot(windowId, slot, cc);
+                if (ps < 0) return;
+                writePlayerSlotMeta(ps, pendingWriteMeta);
+                data.inventoryIds[ps] = itemId; data.inventoryCounts[ps] = count;
+                sendSlotUpdateRaw(0, ps, itemId, count);
+            }
+            return;
+        }
         if (openMerchants.containsKey(windowId)) {
             MerchantSession ms = openMerchants.get(windowId);
             if (ms == null) return;
@@ -6607,7 +9151,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
-    private int getMaxStackSize(int itemId) {
+    /** 原版堆叠上限（`items.json` stackSize）；纯函数 ⇒ 供 `/item` 校验数量用。 */
+    public static int getMaxStackSize(int itemId) {
         if (itemId <= 0) return 0;
         // 原版堆叠上限 (items.json stackSize): 末影珍珠/箭 16, 桶/药水 1, 其余 64
         return BlockManager.getStackSize(itemId);
@@ -6662,7 +9207,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             takeProcessorResult(windowId, button);
             return;
         }
-        if (openMerchants.containsKey(windowId) && slot == 0) {
+        if (openMerchants.containsKey(windowId) && slot == 2) {   // ★ 原版结果槽 = 2
             executeTrade(windowId, button);
             return;
         }
@@ -6768,8 +9313,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 || (windowId == 0 && slot >= 1 && slot <= 4)) {
             updateCraftingResult(windowId);
         }
-        // Bug39/40/41 诊断: 玩家 2x2 合成格的点击/放置/回显全链路日志(定位"归零"根因用)
-        if (windowId == 0 && slot >= 1 && slot <= 4) {
+        // Bug39/40/41 诊断: 玩家 2x2 合成格的点击/放置/回显全链路日志(定位"归零"根因用)。
+        // #1/#8: 移到 DEBUG_INTERACT 开关后 —— 这是**每次点击**都会走的路径，
+        // 常开 println 会同步阻塞主线程，正是"合成有延迟/服务器停顿一下"的直接来源。
+        if (DEBUG_INTERACT && windowId == 0 && slot >= 1 && slot <= 4) {
             System.out.println("[2x2诊断] click slot=" + slot + " button=" + button
                 + " -> id=" + data.inventoryIds[slot] + " cnt=" + data.inventoryCounts[slot]
                 + " carried=" + carriedItemId + "x" + carriedItemCount);
@@ -6840,6 +9387,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 ad.outCount = 0;
                 ad.leftName = null;
                 ad.rightName = null;
+                // 书页字段一并清空(否则下一次放入别的书会残留上一本的页)
+                ad.leftPages = null; ad.rightPages = null; ad.outPages = null;
+                ad.leftBookTitle = null; ad.rightBookTitle = null; ad.outBookTitle = null;
+                ad.leftBookAuthor = null; ad.rightBookAuthor = null; ad.outBookAuthor = null;
                 ad.rename = "";
                 ad.slots[0] = 0; ad.slots[1] = 0; ad.slots[2] = 0; ad.slots[3] = 0; ad.version++;
                 recomputeAnvil(windowId);
@@ -6993,8 +9544,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (openSmithing.containsKey(windowId) && i == 3) continue;
             if (openStonecutters.containsKey(windowId) && i == 1) continue;
             if (openGrindstones.containsKey(windowId) && i == 2) continue;
-            if (i == 0 && (windowId == 0 || openCraftingGrids.containsKey(windowId)
-                    || openMerchants.containsKey(windowId))) continue; // 结果槽不收
+            if (i == 0 && (windowId == 0 || openCraftingGrids.containsKey(windowId))) continue; // 结果槽不收
+            if (i == 2 && openMerchants.containsKey(windowId)) continue;   // 商人结果槽在 2
             int[] si;
             try {
                 si = getSlotItem(windowId, i);
@@ -7125,7 +9676,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (openSmithing.containsKey(windowId) && slot == 3) { takeProcessorResult(windowId, 0); return; }
         if (openStonecutters.containsKey(windowId) && slot == 1) { takeProcessorResult(windowId, 0); return; }
         if (openGrindstones.containsKey(windowId) && slot == 2) { takeProcessorResult(windowId, 0); return; }
-        if (openMerchants.containsKey(windowId) && slot == 0) {
+        if (openMerchants.containsKey(windowId) && slot == 2) {   // ★ 原版结果槽 = 2
             // 快捷栏(shift)点击结果槽 = 重复交易直至背包满或次数用尽
             if (carriedItemCount <= 0) {
                 int guard = 0;
@@ -7176,8 +9727,13 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 containerCount = 3; forbidden = new int[]{2};
             } else if (openBrewing.containsKey(windowId)) {
                 containerCount = 5;
+            } else if (openHorses.containsKey(windowId)) {
+                MobEntity hm = horseFor(windowId);
+                containerCount = hm == null ? 2 : hm.horseContainerSlots();
+                forbidden = new int[]{0, 1};      // 鞍/甲槽不作为 shift 目的地
             } else if (openMerchants.containsKey(windowId)) {
-                containerCount = 3; forbidden = new int[]{0};
+                // ★ 结果槽是 2（槽位顺序修正后），不是 0
+                containerCount = 3; forbidden = new int[]{2};
             } else {
                 return;
             }
@@ -7329,6 +9885,39 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             else if (cell.equals(name)) return s;
         }
         return -1;
+    }
+
+    /**
+     * 配方书一个产物只显示一个条目, 但原版常有多个同产物配方(白桦木板也能合木棍/工作台)。
+     * 曾只登记第一个变体 -> 玩家背包里是别的木材时点选静默无效, 这里改为按实际材料挑可做的变体。
+     */
+    private RecipeRegistry.Recipe pickCraftableVariant(RecipeRegistry.Recipe representative,
+                                                       boolean require2x2) {
+        if (representative == null) return null;
+        for (RecipeRegistry.Recipe r : RecipeRegistry.byResult(representative.resultItemId)) {
+            if (require2x2 && !r.fits2x2()) continue;
+            if (canSupplyFromInventory(r)) return r;
+        }
+        return representative;
+    }
+
+    /** 配方每种原料的需求量是否都能从背包(9..44)取到。 */
+    private boolean canSupplyFromInventory(RecipeRegistry.Recipe r) {
+        java.util.Map<Integer, Integer> need = new java.util.HashMap<>();
+        for (int gi = 0; gi < 9; gi++) {
+            if (r.grid[gi] > 0) need.merge(r.grid[gi], 1, Integer::sum);
+        }
+        if (need.isEmpty()) return false;
+        java.util.Map<Integer, Integer> have = new java.util.HashMap<>();
+        for (int s = 9; s <= 44; s++) {
+            if (data.inventoryIds[s] > 0 && data.inventoryCounts[s] > 0) {
+                have.merge(data.inventoryIds[s], data.inventoryCounts[s], Integer::sum);
+            }
+        }
+        for (var e : need.entrySet()) {
+            if (have.getOrDefault(e.getKey(), 0) < e.getValue()) return false;
+        }
+        return true;
     }
 
     /** 新配方引擎: 按 itemId 精确找背包槽 */
@@ -7490,17 +10079,129 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         return null;
     }
 
+    /**
+     * #5：返回玩家所在 {@code end_gateway} 方块的坐标（用于读它的 BE）。
+     *
+     * <p>原版折跃门的落点由方块实体决定（{@code ExitPortal} + {@code ExactTeleport}），
+     * 而不是"随机外岛"。{@code end_gateway_return}（exact=true / exit=[100,50,0]）就是
+     * 末地外岛回主岛的那扇门 —— 不读 BE 就只能随机扔，玩家回不到主岛。
+     */
+    private int[] scanPortalBlockPos() {
+        int minX = (int) Math.floor(x - 0.3), maxX = (int) Math.floor(x + 0.3);
+        int minZ = (int) Math.floor(z - 0.3), maxZ = (int) Math.floor(z + 0.3);
+        int minY = (int) Math.floor(y) - 1, maxY = (int) Math.floor(y + 1.8);
+        for (int bx = minX; bx <= maxX; bx++) {
+            for (int bz = minZ; bz <= maxZ; bz++) {
+                for (int by = minY; by <= maxY; by++) {
+                    String n = BlockStateHelper.getName(
+                        WorldManager.getBlockState(this.currentDim, bx, by, bz));
+                    if ("end_gateway".equals(n)) return new int[]{bx, by, bz};
+                }
+            }
+        }
+        return null;
+    }
+
+    /** #26: tickPortalState 的返回值 —— 本 tick 不需要传送。 */
+    static final int PORTAL_ACTION_NONE = 0;
+    /** #26: 触发末地折跃门（瞬时传送，用负计时器冷却）。 */
+    static final int PORTAL_ACTION_GATEWAY = 1;
+    /** #26: 触发下界门 ↔ 主世界传送。 */
+    static final int PORTAL_ACTION_NETHER = 2;
+    /** #26: 走出末地出口传送门 → 播终末 Credits。 */
+    static final int PORTAL_ACTION_END_CREDITS = 3;
+    /** #26: 进入末地传送门 → 去末地。 */
+    static final int PORTAL_ACTION_END = 4;
+
+    /**
+     * #26: 传送门状态机（每 tick 调用一次），返回本 tick 应执行的动作。
+     *
+     * <p>对齐原版 {@code PortalProcessor} 的语义：
+     * <ul>
+     *   <li>{@code nether_portal}/{@code end_portal}：站着不动累积 80 tick 才传送；</li>
+     *   <li><b>传送后必须先离开传送门才能再次触发</b>（{@code portalArmed}）。
+     *       这正是修复"进入传送门消失"的关键 —— 此前只靠 {@code portalTimer = -300}
+     *       做 5 秒冷却，而目的地恰好把人放在门里，冷却一过倒计时立刻攒满 → 来回震荡。</li>
+     *   <li>{@code end_gateway}：瞬时传送，用负计时器做冷却。</li>
+     * </ul>
+     *
+     * <p>提取成独立方法是为了让无头测试能直接驱动真实判定逻辑，
+     * 而不是在测试里复刻一份可能漂移的实现。
+     */
+    int tickPortalState(String portalName) {
+        boolean inEndGateway = "end_gateway".equals(portalName);
+        boolean inNetherPortal = "nether_portal".equals(portalName);
+        boolean inEndPortal = "end_portal".equals(portalName);
+
+        if (inEndGateway) {
+            if (portalTimer >= 0) {
+                portalTimer = -100;      // gateway 是瞬时传送, 用负计时器作冷却
+                return PORTAL_ACTION_GATEWAY;
+            }
+            portalTimer++;
+            return PORTAL_ACTION_NONE;
+        }
+
+        if (inNetherPortal || inEndPortal) {
+            portalTimer++;
+            if (portalTimer < 80) return PORTAL_ACTION_NONE;
+            portalTimer = 0;
+            // 传送后必须"先离开传送门"才能再次触发（对齐原版 PortalProcessor）。
+            // 若不这样：目的地就在门里/门口，冷却一过就会反复传送 → 玩家消失。
+            if (!portalArmed) {
+                portalTimer = 79;        // 仍站在门里: 只重置倒计时, 不传送
+                return PORTAL_ACTION_NONE;
+            }
+            portalArmed = false;
+            if (inNetherPortal) return PORTAL_ACTION_NETHER;
+            return this.currentDim == DimensionType.THE_END
+                    ? PORTAL_ACTION_END_CREDITS : PORTAL_ACTION_END;
+        }
+
+        // 不在任何传送门里: 冷却回涨, 并重新武装
+        if (portalTimer < 0) portalTimer++;
+        else portalTimer = 0;
+        portalArmed = true;
+        return PORTAL_ACTION_NONE;
+    }
+
     public void tickSurvival() {
+        // Bug34: 传送确认超时重发（原版 updateAwaitingTeleport, 混淆名 u()）。
+        // ★ 必须放在 isDead 判断之前：原版的 tickCount(q) 是全局单调递增的，
+        //死亡期间同样推进；若在这里 return 之前不递增, 玩家死亡时超时重发会跟着停摆。
+        clientTick++;
+        updateAwaitingTeleport();
+
         if (isDead) return;
+
+        // #6：睡觉中的每 tick 维护（天亮/怪物/床被破坏 → 唤醒；全员入睡 → 跳夜）
+        if (sleeping) tickSleeping();
+
+        // 【#199】折跃门落点区块一加载完成就落地（绝不往虚空里 tp）
+        tickPendingGatewayTeleport();
+
+        // 二轮 #2：inventory_changed 的周期检查（原版是事件驱动，这里 20 tick 扫一次背包）
+        if (clientTick % 20 == 0) AdvancementManager.tickInventory(this);
+        // 【#96】location 触发器（群系/结构/脚下方块/靴子）：原版 65 个 criterion 靠它，
+        //   旧实现没有触发点 ⇒ adventuring_time / explore_nether / find_* 永远完成不了。
+        if (clientTick % 20 == 0) AdvancementManager.tickLocation(this);
+        // 【#96】location 触发器（群系/结构/脚下方块/靴子）：原版 65 个 criterion 靠它，
+        //   旧实现没有触发点 ⇒ adventuring_time / explore_nether / find_* 永远完成不了。
+        if (clientTick % 20 == 0) AdvancementManager.tickLocation(this);
 
         // Bug44: 每 tick 泵送限量区块(生成在 IO 线程逐个做, 压缩/光照负载摊平),
         // 替代曾一次性倾泻全部视距区块造成的进服初期帧率剧烈波动。
         pumpChunkSends();
 
+        // #27: 视距区块加载每 tick 驱动一次(对齐原版 ServerChunkCache.move)。
+        // 必须与"是否收到移动包"解耦 —— 见 updateViewCentre 的注释。
+        updateViewCentre();
+
         if (invulnTicks > 0) {
             invulnTicks--;
             if (invulnTicks == 0) lastDamageAmount = 0.0f;
         }
+        if (shieldCooldownTicks > 0) shieldCooldownTicks--;
 
         // 用 Math.floor 而非 (int): (int) 对负数向零取整, 负坐标/洞底玩家脚部 Y 会取到错误方块,
         // 导致"挖空区域走进去还受窒息"(eyeBlockY 落到上方实心方块)。
@@ -7510,41 +10211,24 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         // 传送门对所有游戏模式生效(旁观除外), 不能因为创造模式提前 return
         if (gameMode != 3) {
-            // 玩家站在传送门里时, 中心列(脚/头所在 XZ)是空气, 传送门方块在侧列(x±1/z±1)。
-            // 因此必须扫描玩家碰撞箱(AABB)覆盖的所有方块, 而非只看脚/头单一方块。
             String portalName = scanPortalBlock();
-            boolean inEndGateway = "end_gateway".equals(portalName);
-            boolean inNetherPortal = "nether_portal".equals(portalName);
-            boolean inEndPortal = "end_portal".equals(portalName);
-            if (inEndGateway) {
-                if (portalTimer >= 0) {
-                    portalTimer = -100; // gateway 是瞬时传送, 用负计时器作冷却
-                    teleportViaEndGateway(ctx);
-                    return;
-                }
-                portalTimer++;
-            } else if (inNetherPortal || inEndPortal) {
-                portalTimer++;
-                if (portalTimer >= 80) {
-                    portalTimer = 0;
-                    if (inNetherPortal) {
-                        DimensionType dest =
-                            this.currentDim == DimensionType.THE_NETHER
-                                ? DimensionType.OVERWORLD
-                                : DimensionType.THE_NETHER;
-                        teleportToDimension(ctx, dest, true);
-                    } else {
-                        DimensionType dest =
-                            this.currentDim == DimensionType.THE_END
-                                ? DimensionType.OVERWORLD
-                                : DimensionType.THE_END;
-                        teleportToDimension(ctx, dest, false);
-                    }
-                    return;
-                }
-            } else {
-                if (portalTimer < 0) portalTimer++;
-                else portalTimer = 0;
+            int portalAction = tickPortalState(portalName);
+            if (portalAction == PORTAL_ACTION_GATEWAY) {
+                teleportViaEndGateway(ctx);
+                return;
+            } else if (portalAction == PORTAL_ACTION_NETHER) {
+                DimensionType dest =
+                    this.currentDim == DimensionType.THE_NETHER
+                        ? DimensionType.OVERWORLD
+                        : DimensionType.THE_NETHER;
+                teleportToDimension(ctx, dest, true);
+                return;
+            } else if (portalAction == PORTAL_ACTION_END_CREDITS) {
+                EndDragonFight.triggerEndCredits(this);
+                return;
+            } else if (portalAction == PORTAL_ACTION_END) {
+                teleportToDimension(ctx, DimensionType.THE_END, false);
+                return;
             }
         }
 
@@ -7572,6 +10256,22 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 int range = 10 + bd.levels * 10;
                 if (dx * dx + dz * dz <= range * range) {
                     applyBeaconEffectToPlayers(bp);
+                }
+            }
+        }
+
+        // 鞘翅：落地 / 入水 / 卸下鞘翅 / 创造飞行 / 睡觉 / 漂浮 / 耐久耗尽 → 停止滑翔（所有模式均需执行）
+        boolean elytraWasFlying = fallFlying;
+        if (fallFlying) {
+            boolean inWater = "water".equals(feetName);
+            if (onGround || inWater || sleeping || this.flying || !hasElytraEquipped()
+                    || effectLevel("levitation") >= 0
+                    || (gameMode != 1 && !hasUsableElytraDurability())) {
+                stopElytra();
+            } else {
+                elytraFlightTicks++;
+                if (elytraFlightTicks % 20 == 0 && gameMode != 1) {
+                    damageElytraOne();
                 }
             }
         }
@@ -7612,17 +10312,20 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if ("water".equals(headName)) {
             if (hasEffect("water_breathing") || hasEffect("conduit_power")) {
                 data.airTicks = 300;
-            } else if (data.airTicks > 0) data.airTicks--;
+            } else if (data.airTicks > 0) {
+                // 水下呼吸(Respiration): 原版 nextInt(2*等级+1)==0 才扣气泡 -> I 级约 3 倍续航
+                int resp = maxArmorEnchant("respiration");
+                if (resp <= 0 || java.util.concurrent.ThreadLocalRandom.current()
+                        .nextInt(2 * resp + 1) == 0) {
+                    data.airTicks--;
+                }
+            }
             if (data.airTicks <= 0 && applyEnvSecond) {
-                health -= 2.0f;
-                this.lastDamageType = "drown";
-                sendHealthUpdate();
+                damagePlayer(2.0f, "drown");
             }
         } else if (!fireImmune && ("lava".equals(headName) || "lava".equals(feetName))) {
             if (applyEnvSecond) {
-                health -= 4.0f;
-                this.lastDamageType = "lava";
-                sendHealthUpdate();
+                damagePlayer(4.0f, "lava");
             }
         } else {
             data.airTicks = 300;
@@ -7635,9 +10338,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         int eyeState = WorldManager.getBlockState(this.currentDim, blockX, eyeBlockY, blockZ);
         if (applyEnvSecond && eyeState != 0 && isSolidOpaque(eyeState)
                 && !"water".equals(headName) && !"lava".equals(headName)) {
-            health -= 1.0f;
-            this.lastDamageType = "suffocate";
-            sendHealthUpdate();
+            damagePlayer(1.0f, "suffocate");
         }
 
         int blockBelow = WorldManager.getBlockState(this.currentDim,blockX, blockY - 1, blockZ);
@@ -7652,9 +10353,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             syncOnFire();
         }
         if (applyEnvSecond && (standingInFire || standingInLava)) {
-            health -= 1.0f;
-            this.lastDamageType = "inFire";
-            sendHealthUpdate();
+            damagePlayer(1.0f, "inFire");
             int newFire = standingInLava ? 300 : 160;
             if (fireTicks < newFire) {
                 boolean wasOff = fireTicks <= 0;
@@ -7665,18 +10364,12 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         // 岩浆块: 即时灼伤但不点燃(抗火免疫)
         if (applyEnvSecond && !fireImmune && "magma_block".equals(belowName)) {
-            health -= 1.0f;
-            this.lastDamageType = "inFire";
-            sendHealthUpdate();
+            damagePlayer(1.0f, "inFire");
         }
 
         // 持续燃烧: 离开火/岩浆后仍按每秒灼伤(原版 fireTicks)
         if (fireTicks > 0 && !standingInFire && !standingInLava) {
-            if (applyEnvSecond) {
-                health -= 1.0f;
-                this.lastDamageType = "onFire";
-                sendHealthUpdate();
-            }
+            if (applyEnvSecond) damagePlayer(1.0f, "onFire");
             fireTicks--;
             if (fireTicks == 0) syncOnFire();
         }
@@ -7684,35 +10377,43 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (applyEnvSecond && ("cactus".equals(feetName) || "cactus".equals(belowName) ||
             "sweet_berry_bush".equals(feetName) || "campfire".equals(belowName) ||
             "soul_campfire".equals(belowName) || "wither_rose".equals(feetName))) {
-            health -= 1.0f;
-            if ("cactus".equals(feetName) || "cactus".equals(belowName)) this.lastDamageType = "cactus";
-            else if ("wither_rose".equals(feetName)) this.lastDamageType = "witherRose";
-            else this.lastDamageType = "sweetBerry";
-            sendHealthUpdate();
+            if ("cactus".equals(feetName) || "cactus".equals(belowName)) damagePlayer(1.0f, "cactus");
+            else if ("wither_rose".equals(feetName)) damagePlayer(1.0f, "witherRose");
+            else if ("campfire".equals(belowName) || "soul_campfire".equals(belowName))
+                damagePlayer(1.0f, "inFire");
+            else damagePlayer(1.0f, "sweetBerry");
         }
 
-        if (y < -64) {
-            health = 0;
-            sendHealthUpdate();
+        // 掉出世界: 原版 outOfWorld 伤害无视护甲且会立刻致死。曾用 y<-64 硬编码 +
+        // 直接 health=0(不设 lastDamageType) -> 末地/下界 minY 不同, 死亡消息也是错的。
+        if (y < this.currentDim.minY - 4) {
+            damagePlayer(1000.0f, "void");
         }
 
         tickFoodSystem();
-
-        // 鞘翅：落地 / 入水 / 卸下鞘翅 → 停止滑翔；并据此抑制落地摔伤
-        boolean elytraWasFlying = fallFlying;
-        if (fallFlying) {
-            String elytraFeet = BlockStateHelper.getName(
-                WorldManager.getBlockState(this.currentDim, blockX, blockY, blockZ));
-            boolean inWater = "water".equals(elytraFeet);
-            if (onGround || inWater || !hasElytraEquipped()) stopElytra();
-        }
+        // 失眠计时(原版 player.timeSinceRest): 生存/冒险累计, 创造/旁观不累计
+        if (gameMode == 0 || gameMode == 2) data.ticksSinceRest++;
 
         if (fallDistance > 3.0f && onGround && gameMode == 0 && !elytraWasFlying) {
             float damage = fallDistance - 3.0f;
             int blockBelowFall = WorldManager.getBlockState(this.currentDim,blockX, blockY - 1, blockZ);
             String belowFallName = BlockStateHelper.getName(blockBelowFall);
             if (!"water".equals(belowFallName) && !"hay_block".equals(belowFallName)
-                && !"honey_block".equals(belowFallName) && !"slime_block".equals(belowFallName)) {
+                && !"honey_block".equals(belowFallName) && !"slime_block".equals(belowFallName)
+                && effectLevel("slow_falling") < 0) {
+                // 缓慢下降完全免疫摔落伤害(原版)
+                // ★【#125】原版 `Player.getFallDamageSound`：`dmg > 4 ? player.big_fall : player.small_fall`，
+                //   紧接着 `playBlockFallSound()`（`floor(y-0.2)` 那格的 fall 音，音量×0.5、音高×0.75）。
+                //   此前玩家落地**完全无声**。
+                int fdmg = (int) Math.ceil(damage);
+                broadcastSoundAt(currentDim, x, y, z,
+                    fdmg > 4 ? "minecraft:entity.player.big_fall" : "minecraft:entity.player.small_fall",
+                    1.0f, 1.0f);
+                String fallBlock = BlockStateHelper.getName(blockBelowFall);
+                if (fallBlock != null) {
+                    String fs = com.CharunCore.server.utils.BlockManager.blockSound(fallBlock, "fall");
+                    if (fs != null) broadcastSoundAt(currentDim, x, y, z, fs, 0.5f, 0.75f);
+                }
                 // Bug42: 摔落伤害走 damagePlayer —— 曾直接 health-=damage 绕过全部减伤,
                 // 摔落缓冲/保护附魔完全无效("附魔的工具和普通工具没差别"的组成部分)。
                 damagePlayer(damage, "fall");
@@ -7729,6 +10430,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         // soul_speed: 灵魂沙/灵魂土加速(架构限制: 客户端权威位移, 这里对实体速度做最佳近似)
         applySoulSpeed();
+        // 气泡柱(灵魂沙上推 / 岩浆块下吸) —— 经验塔/史莱姆塔的回程电梯全靠它
+        applyBubbleColumn();
 
         if (health <= 0 && !isDead) {
             isDead = true;
@@ -7737,6 +10440,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             sendDeathScreen(deathMessageFor(this.lastDamageType));
         }
 
+        // 记分板状态型判据 (health/food/air/level/xp) 跟随玩家属性
+        com.CharunCore.server.world.ScoreBoard.tickStats(this);
+
         lastY = y;
     }
 
@@ -7744,37 +10450,61 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private static final int ARMOR_SLOT_FIRST = 5;
     private static final int ARMOR_SLOT_LAST = 8;
 
+    /** 护甲值/韧性统一走 {@link BlockManager}, 玩家与生物装备(Bug38)共用同一张表。 */
     private static int armorPointsOf(String n) {
-        return switch (n) {
-            case "leather_helmet", "leather_boots", "golden_boots", "chainmail_boots" -> 1;
-            case "leather_leggings" -> 2;
-            case "leather_chestplate", "golden_leggings" -> 3;
-            case "chainmail_helmet", "iron_helmet", "golden_helmet",
-                 "iron_boots", "turtle_helmet" -> 2;
-            case "diamond_helmet", "netherite_helmet",
-                 "diamond_boots", "netherite_boots" -> 3;
-            case "chainmail_leggings" -> 4;
-            case "chainmail_chestplate", "golden_chestplate", "iron_leggings" -> 5;
-            case "iron_chestplate", "diamond_leggings", "netherite_leggings" -> 6;
-            case "diamond_chestplate", "netherite_chestplate" -> 8;
-            default -> 0;
-        };
+        return BlockManager.armorPointsOf(n);
     }
 
     private static int armorToughnessOf(String n) {
-        if (n.startsWith("diamond_")) return 2;
-        if (n.startsWith("netherite_")) return 3;
-        if (n.startsWith("turtle_")) return 2;
-        return 0;
+        return BlockManager.armorToughnessOf(n);
     }
 
     /** 伤害是否无视护甲。 */
-    private static boolean bypassesArmor(String source) {
+    /**
+     * 盾牌能挡下的伤害类型。原版语义: 只挡实体直击与弹射物,
+     * 爆炸/火/岩浆/魔法/凋零/饥饿/窒息/虚空都属 minecraft:bypasses_shield。
+     * 曾把 "explosion" 列为可格挡、又漏掉箭("arrow")与三叉戟("trident")
+     * -> 弓箭完全无视盾牌。
+     */
+    /** 【#83 红测开关】复现旧行为：盾牌 7 条白名单、无敌帧不穿透、受伤不消耗饥饿。 */
+    private static final boolean LEGACY_COMBAT_FINISH = Boolean.getBoolean("charun.legacyCombatFinish");
+
+    /** 【#89 红测开关】复现旧行为：`/spreadplayers` 没有 case、控制台专属命令不拦截。 */
+    private static final boolean LEGACY_CONSOLE_CMD = Boolean.getBoolean("charun.legacyConsoleCmd");
+
+    /** 【#88 红测开关】复现旧行为：`tppa`/`tphere`/`tp2`/`rename` 没有 case。 */
+    private static final boolean LEGACY_CMD_FILL = Boolean.getBoolean("charun.legacyCmdFill");
+
+    /** 【#87 红测开关】复现旧行为：`/home` 传到世界出生点，`sethome`/`delhome` 不存在。 */
+    private static final boolean LEGACY_HOME = Boolean.getBoolean("charun.legacyHome");
+
+    /** 【#84 红测开关】复现旧行为：破坏/放置方块完全没有音效。 */
+    private static final boolean LEGACY_BLOCK_SOUND = Boolean.getBoolean("charun.legacyBlockSound");
+
+    private static boolean shieldBlocks(String source) {
+        // MARK_COMBAT_FINISH
+        // ★★★【#83】原版是**黑名单** `#bypasses_shield`（含嵌套的 `#bypasses_armor`，展开后 28 条），
+        //   不是 7 条白名单。差别在于：**爆炸能被盾牌挡**（旧白名单漏了 `explosion`），
+        //   而摔落/魔法/岩浆/仙人掌/虚空（都在 `#bypasses_armor` 里）依旧挡不住 —— 与旧行为一致。
+        if (source == null) return false;
+        return !com.CharunCore.server.world.DamageTypes.bypassesShield(source);
+    }
+
+    /** 弹射物类伤害(用于 projectile_protection 附魔减免)。 */
+    private static boolean isProjectileSource(String source) {
         if (source == null) return false;
         return switch (source) {
-            case "void", "starve", "magic", "wither", "ender_pearl", "suffocate", "drown" -> true;
+            case "projectile", "arrow", "trident", "fireball", "firework" -> true;
             default -> false;
         };
+    }
+
+    private static boolean bypassesArmor(String source) {
+        // MARK_DAMAGE_TAGS
+        // ★★★【#80】原版由 `#minecraft:bypasses_armor`（**19** 条）决定，不是 7 个字符串。
+        //   旧实现漏了 `fall`（摔落）/`on_fire`（着火）/`dragon_breath`/`freeze`/`stalagmite`/
+        //   `cramming`/`generic`… ⇒ 穿甲从 30 格摔下来只掉一半血、着火伤害被护甲吃掉。
+        return com.CharunCore.server.world.DamageTypes.bypassesArmor(source);
     }
 
     private boolean isBlockingFrom(double srcX, double srcZ) {
@@ -7786,6 +10516,128 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         double yawRad = Math.toRadians(this.yaw);
         double fx = -Math.sin(yawRad), fz = Math.cos(yawRad);
         return (fx * dx + fz * dz) > -0.5;
+    }
+
+    /** 主/副手持有不死图腾则消耗 1 个并返回 true(原版 TotemItem.useTotem)。 */
+    private boolean tryUseTotemOfUndying() {
+        if (gameMode == 1 || gameMode == 3) return false;
+        int totemId = BlockManager.getItemIdByName("totem_of_undying");
+        if (totemId <= 0) return false;
+        for (int s : new int[]{36 + heldItemSlot, 45}) {
+            if (data.inventoryIds[s] == totemId && data.inventoryCounts[s] > 0) {
+                data.inventoryCounts[s]--;
+                if (data.inventoryCounts[s] <= 0) {
+                    data.inventoryIds[s] = 0;
+                    data.inventoryCounts[s] = 0;
+                    writePlayerSlotMeta(s, null);
+                }
+                sendInventoryUpdate();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 亡灵族生物类型(瞬间治疗/伤害互换、亡灵克星加成适用)。原版 Tag: minecraft:undead。 */
+    public static boolean isUndeadType(String typeName) {
+        if (typeName == null) return false;
+        return typeName.contains("zombie") || typeName.contains("skeleton")
+            || typeName.equals("husk") || typeName.equals("stray") || typeName.equals("phantom")
+            || typeName.equals("drowned") || typeName.equals("wither")
+            || typeName.equals("wither_skeleton") || typeName.equals("zoglin")
+            || typeName.equals("ghast") || typeName.equals("magma_cube")
+            || typeName.equals("creeper");
+    }
+
+    /** 亡灵族(亡灵克星 smite 加成、瞬间治疗/伤害反转适用)。 */
+    private static boolean isUndeadMob(LivingEntity e) {
+        String t = e instanceof MobEntity m ? m.typeName : null;
+        if (t == null) return false;
+        return t.contains("zombie") || t.contains("skeleton") || t.contains("husk")
+            || t.contains("stray") || t.contains("drowned") || t.contains("phantom")
+            || t.contains("wither") || t.equals("zoglin")
+            || t.equals("ghast") || t.equals("magma_cube");
+    }
+
+    /** 节肢类(节肢克星 bane_of_arthropods 加成)。 */
+    private static boolean isArthropod(LivingEntity e) {
+        String t = e instanceof MobEntity m ? m.typeName : null;
+        if (t == null) return false;
+        return t.contains("spider") || t.contains("silverfish") || t.contains("endermite")
+            || t.contains("bee") || t.contains("bug");
+    }
+
+    /** 急速每级 +20% 挖掘速度, 挖掘疲劳每级 -20%(原版 DIG_SPEED 属性乘数)。 */
+    /** 【#84b】眼睛所在格是否水（原版 `isEyeInFluid(WATER)`，眼睛高度 +1.62）。 */
+    private boolean isEyeInWater() {
+        int bx = (int) Math.floor(x);
+        int by = (int) Math.floor(y + 1.62);
+        int bz = (int) Math.floor(z);
+        String n = BlockStateHelper.getName(WorldManager.getBlockState(currentDim, bx, by, bz));
+        return "water".equals(n);
+    }
+
+    private float miningSpeedMultiplier() {
+        int haste = effectLevel("haste");
+        if (haste >= 0) return 1.0f + 0.2f * (haste + 1);
+        int fatigue = effectLevel("mining_fatigue");
+        if (fatigue >= 0) return Math.max(0.05f, 1.0f - 0.2f * (fatigue + 1));
+        return 1.0f;
+    }
+
+    /** 原版力量 +3*(等级+1) 近战伤害; 虚弱 -4。曾完全没有实现(力量药水只显图标)。 */
+    private float effectMeleeBonus() {
+        int str = effectLevel("strength");
+        if (str >= 0) return 3.0f * (str + 1);
+        if (effectLevel("weakness") >= 0) return -4.0f;
+        return 0.0f;
+    }
+
+    /** 距上次入眠的游戏刻数(幻翼生成判定用)。 */
+    public int insomniaTicks() { return data == null ? 0 : data.ticksSinceRest; }
+
+    /** 头盔槽是否戴雕刻南瓜(原版末影人不会攻击戴南瓜的玩家)。护甲槽 5=头盔。 */
+    public boolean wearingCarvedPumpkin() {
+        // data 在登录早期/登出后可能为 null; 曾无判空 -> 附近末影人每刻 tick 抛 NPE,
+        // 被 EntityManager 捕获后整只末影人当刻的 AI/物理全被跳过。
+        if (data == null) return false;
+        int id = data.inventoryIds[ARMOR_SLOT_FIRST];
+        if (id <= 0) return false;
+        return "carved_pumpkin".equals(BlockManager.itemIdToName(id));
+    }
+
+    /** 4 个护甲槽中某附魔的最高等级(原版按槽位取最大值而非求和)。 */
+    private int maxArmorEnchant(String enchantName) {
+        int id = BlockManager.getEnchantId(enchantName);
+        if (id < 0) return 0;
+        int best = 0;
+        for (int s = ARMOR_SLOT_FIRST; s <= ARMOR_SLOT_LAST; s++) {
+            if (data.inventoryIds[s] <= 0) continue;
+            best = Math.max(best, data.getSlotEnchant(s, id));
+        }
+        return best;
+    }
+
+    /**
+     * 棘刺(Thorns): 近战攻击者按 15%×等级 概率被反弹 1-4 点伤害(无视护甲)。
+     * damagePlayer 只拿到攻击者坐标, 故按坐标回查最近的敌对生物作为攻击者。
+     */
+    private void applyThornsToAttacker(double srcX, double srcZ) {
+        int thorns = maxArmorEnchant("thorns");
+        if (thorns <= 0) return;
+        if (java.util.concurrent.ThreadLocalRandom.current().nextFloat() >= 0.15f * thorns) return;
+        MobEntity attacker = null;
+        double bestSq = Double.MAX_VALUE;
+        for (Entity e : EntityManager.getAllEntities()) {
+            if (!(e instanceof MobEntity m) || m.deathTime > 0 || m.health <= 0) continue;
+            if (m.dim != this.currentDim) continue;
+            double dx = m.x - srcX, dz = m.z - srcZ;
+            double sq = dx * dx + dz * dz;
+            if (sq < 3.24 && sq < bestSq) { bestSq = sq; attacker = m; }
+        }
+        if (attacker == null) return;
+        attacker.damage(1.0f + java.util.concurrent.ThreadLocalRandom.current().nextInt(4), "thorns");
+        sendSoundAt("minecraft:enchant.thorns.hit", attacker.x, attacker.y, attacker.z, 1.0f, 1.0f);
     }
 
     private int getShieldSlot() {
@@ -7810,6 +10662,12 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         damagePlayer(damage, source, Double.NaN, Double.NaN);
     }
 
+    /** 测试/插件用：清掉无敌帧，让下一次伤害完整结算（原版 `invulnerableTime = 0`）。 */
+    public void clearInvulnerability() {
+        this.invulnTicks = 0;
+        this.lastDamageAmount = 0.0f;
+    }
+
     /** Bug42: 火矢点燃玩家(火抗药水免疫点燃, 与原版 setRemainingFire 一致)。 */
     public void ignite(int ticks) {
         if (gameMode == 1 || gameMode == 3 || hasEffect("fire_resistance")) return;
@@ -7820,15 +10678,21 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
+    /** 目标盾牌是否挡得住来自 (srcX,srcZ) 的这次攻击(攻击方据此判定斧头破盾)。 */
+    public boolean shieldWillBlock(double srcX, double srcZ, String source) {
+        return this.isBlocking && this.shieldCooldownTicks <= 0 && !Double.isNaN(srcX)
+            && this.isBlockingFrom(srcX, srcZ) && shieldBlocks(source);
+    }
+
     public void damagePlayer(float damage, String source, double srcX, double srcZ) {
         if (gameMode == 1 || gameMode == 3) return;
         if (isDead) return;
         if (godMode) return;
+        // #6：原版 LivingEntity.hurt 会 stopSleeping —— 睡着被打立刻起身
+        if (sleeping) stopSleeping();
 
-        // 盾牌格挡 (近战/弹射物/部分爆炸, 且攻击者在正面锥内); 无盾返回 -1 跳过扣耐久
-        if (this.isBlocking && !Double.isNaN(srcX) && isBlockingFrom(srcX, srcZ)
-                && ("player".equals(source) || "mob".equals(source)
-                    || "projectile".equals(source) || "explosion".equals(source))) {
+        // 盾牌格挡 (实体直击/弹射物, 且攻击者在正面锥内); 无盾返回 -1 跳过扣耐久
+        if (shieldWillBlock(srcX, srcZ, source)) {
             int ss = getShieldSlot();
             if (ss >= 0) damageHeldItem(ss, 1);
             return;
@@ -7836,8 +10700,18 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         if (damage <= 0) return;
 
+        // 插件钩子: 玩家侧伤害此前完全不触发 EntityDamageEvent(只有生物走 LivingEntity.damage 会触发),
+        // 环境伤害(溺水/岩浆/摔落/饥饿/虚空)更是直接改血量。
+        var dmgEvent = EVENTS.fire(new EntityDamageEvent(this, damage, source));
+        if (dmgEvent.isCancelled()) return;
+        damage = dmgEvent.getAmount();
+        if (damage <= 0) return;
+
         // 无敌帧: 同一次伤害窗口内只有更强的伤害才能穿透 (原版语义)
-        if (invulnTicks > 0) {
+        // ★【#83】`#bypasses_invulnerability`（`generic_kill`/`out_of_world`）**完全无视无敌帧**
+        //   —— 否则掉虚空时每 10 刻才掉一次血（原版是每 tick 掉）。
+        if (invulnTicks > 0
+                && !com.CharunCore.server.world.DamageTypes.bypassesInvulnerability(source)) {
             if (damage <= lastDamageAmount) return;
             damage -= lastDamageAmount;
         }
@@ -7857,7 +10731,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
 
         float armor = 0.0f, toughness = 0.0f;
-        if (!bypassesArmor(source)) {
+        // 【修复】data 可能为 null（登录尚未完成 / 无头测试的假玩家）——
+        // 原先直接 data.inventoryIds 抛 NPE，被实体 tick 的 try/catch 吞成海量日志，
+        // 且**整段伤害结算被中断**（连血量都不扣）。data 为 null 时按"无护甲"处理。
+        if (data != null && !bypassesArmor(source)) {
             for (int s = ARMOR_SLOT_FIRST; s <= ARMOR_SLOT_LAST; s++) {
                 int aid = data.inventoryIds[s];
                 if (aid <= 0 || data.inventoryCounts[s] <= 0) continue;
@@ -7867,6 +10744,12 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 armor += armorPointsOf(an);
                 toughness += armorToughnessOf(an);
             }
+            // 【#105】再叠加 `/attribute` 的覆盖值与修饰符（原版 = 基础值 + 修饰符）。
+            // 无覆盖/无修饰符时与上面算出来的整数**完全相等**，对既有行为零影响。
+            armor = (int) Math.round(data.attributes.total(
+                com.CharunCore.server.world.AttributeRegistry.ARMOR, armor));
+            toughness = (int) Math.round(data.attributes.total(
+                com.CharunCore.server.world.AttributeRegistry.ARMOR_TOUGHNESS, toughness));
             if (armor > 0) {
                 float reduce = Math.min(20.0f,
                     Math.max(armor / 5.0f, armor - damage / (2.0f + toughness / 4.0f)));
@@ -7878,7 +10761,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
 
         // 附魔保护 (protection / fire_protection / blast_protection / projectile_protection / feather_falling)
-        if (!bypassesArmor(source) && !"void".equals(source)) {
+        // ★【#80】附魔的门是 `#bypasses_enchantments`（原版只有 `sonic_boom`），
+        //   不是"穿甲就全跳过"。旧实现让**魔法/凋灵/摔落**都不吃保护附魔（原版是吃的）。
+        if (data != null && !com.CharunCore.server.world.DamageTypes.bypassesEnchantments(source)) {
             int prot = 0, fireProt = 0, blastProt = 0, projProt = 0, featherFall = 0;
             for (int s = ARMOR_SLOT_FIRST; s <= ARMOR_SLOT_LAST; s++) {
                 if (data.inventoryIds[s] <= 0) continue;
@@ -7890,15 +10775,55 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 featherFall += data.getSlotEnchant(s, BlockManager.getEnchantId("feather_falling"));
             }
             int epf = prot;
-            if ("lava".equals(source) || "fire".equals(source) || "onFire".equals(source)) epf += fireProt;
-            if ("explosion".equals(source)) epf += blastProt;
-            if ("projectile".equals(source)) epf += projProt;
-            if ("fall".equals(source)) epf += featherFall * 3;
+            // ★【#80】分类改读 `#is_fire` / `#is_explosion` / `#is_projectile` / `#is_fall`
+            //   （`is_fire` 含 campfire/hot_floor/fireball，旧实现只认 lava/fire/onFire）。
+            if (com.CharunCore.server.world.DamageTypes.isFire(source)) epf += fireProt;
+            if (com.CharunCore.server.world.DamageTypes.isExplosion(source)) epf += blastProt;
+            if (com.CharunCore.server.world.DamageTypes.isProjectile(source)) epf += projProt;
+            if (com.CharunCore.server.world.DamageTypes.isFall(source)) epf += featherFall * 3;
             if (epf > 0) {
                 damage -= damage * Math.min(epf, 20) / 25.0f;
             }
         }
 
+        // 抗性提升: 原版 LivingEntity.getDamageAfterMagicAbsorb
+        //   damage *= max(1 - (25 - (level+1)*5) / 25, 0)
+        // 即抗性 I 减伤 20%、IV 减伤 80%; 仅 outOfWorld(虚空) 属 bypasses_invulnerability 可穿透。
+        // 【修复】原式误写成 (level+1)*20 -> 抗性 I 只剩 ×0.2(减伤 80%, 与原版相反),
+        // 且抗性 II 及以上直接归零变成**完全免疫**。曾用金苹果/信标只发图标, 服务端完全不加。
+        int resistance = effectLevel("resistance");
+        // ★【#80】`#bypasses_resistance` = `generic_kill` / `out_of_world`（旧实现只挡 void）。
+        if (resistance >= 0 && !com.CharunCore.server.world.DamageTypes.bypassesResistance(source)) {
+            int reductionPercent = 25 - (resistance + 1) * 5;
+            damage = reductionPercent <= 0 ? 0.0f : damage * reductionPercent / 25.0f;
+        }
+        if (damage <= 0) return;
+
+        // 不死图腾: 原版在致死伤害结算前检查主/副手图腾, 命中则保命 1 点血并消耗图腾。
+        // 曾完全没有实现 -> 图腾只能合成/拿成就, 实际照样死。
+        if (this.health - damage <= 0.0f && tryUseTotemOfUndying()) {
+            this.health = 1.0f;
+            this.invulnTicks = 10;
+            this.lastDamageTime = System.currentTimeMillis();
+            this.lastDamageAmount = 0.0f;
+            addEffect("regeneration", 1, 800);    // 再生 II 40s
+            addEffect("absorption", 1, 100);      // 吸收 II 5s(8 点黄心)
+            addEffect("fire_resistance", 0, 800); // 火抗 40s
+            sendHealthUpdate();
+            sendSoundAt("minecraft:item.totem.use", this.x, this.y, this.z, 1.0f, 1.0f);
+            broadcastSoundAt(this.currentDim, this.x, this.y, this.z,
+                "minecraft:item.totem.use", 1.0f, 1.0f);
+            AdvancementManager.onConsumeItem(this, "totem_of_undying");
+            return;
+        }
+
+        // 【#83】原版 `Player.hurt` 里 `causeFoodExhaustion(damageType.exhaustion())`：
+        //   50 个 damage_type 中 **31 个是 0.1**（近战/弹射物/火/岩浆/爆炸…），
+        //   19 个是 0（摔落/溺水/饥饿/魔法/凋灵/虚空…）。项目此前完全没接。
+        if (!LEGACY_COMBAT_FINISH) {
+            float ex = com.CharunCore.server.world.DamageTypes.exhaustion(source);
+            if (ex > 0) addExhaustion(ex);
+        }
         this.health -= damage;
         this.lastDamageTime = System.currentTimeMillis();
         this.lastDamageType = source;
@@ -7914,6 +10839,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             });
         }
         sendSoundAt("minecraft:entity.player.hurt", this.x, this.y, this.z, 1.0f, 1.0f);
+
+        // 棘刺反弹(仅近战直击, 有攻击者坐标才有意义)
+        if (("mob".equals(source) || "player".equals(source)) && !Double.isNaN(srcX)) {
+            applyThornsToAttacker(srcX, srcZ);
+        }
 
         if (this.health <= 0 && !isDead) {
             isDead = true;
@@ -7943,13 +10873,41 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         };
     }
 
+    /**
+     * 【#81】玩家总击退抗性 = Σ 护甲物品的 `knockback_resistance`（下界合金每件 0.1，全套 0.4）。
+     *
+     * <p>原版 `LivingEntity.knockback`：`strength *= 1 - getAttributeValue(KNOCKBACK_RESISTANCE)`。
+     * 项目此前**完全没有这个概念**（属性包里 id16 恒写 0）。
+     */
+    public double knockbackResistance() {
+        if (LEGACY_KNOCKBACK || data == null) return 0;
+        double kr = 0;
+        for (int s = ARMOR_SLOT_FIRST; s <= ARMOR_SLOT_LAST; s++) {
+            if (data.inventoryIds[s] <= 0 || data.inventoryCounts[s] <= 0) continue;
+            kr += com.CharunCore.server.utils.ItemCombat.knockbackResistance(
+                    BlockManager.itemIdToName(data.inventoryIds[s]));
+        }
+        return Math.min(1.0, kr);
+    }
+
+    /** 【#81 红测开关】复现旧行为：击退完全不受抗性影响。 */
+    private static final boolean LEGACY_KNOCKBACK = Boolean.getBoolean("charun.legacyKnockback");
+
+    // MARK_KB
     public void knockback(double kx, double kz, double ky) {
+        if (!Double.isFinite(kx) || !Double.isFinite(kz) || !Double.isFinite(ky)) return;
+        // 【#81】击退抗性：全套下界合金 0.4 ⇒ 只推动 60%
+        double keep = 1.0 - knockbackResistance();
+        if (keep <= 0) return;
+        final double fx = Math.max(-10.0, Math.min(10.0, kx * keep));
+        final double fz = Math.max(-10.0, Math.min(10.0, kz * keep));
+        final double fy = Math.max(-10.0, Math.min(10.0, ky));
         // entity_velocity/set_entity_motion = 0x63 (服务端 jar GameProtocols 注册序确认;
         // 0x64=entity_equipment —— 曾误用 0x64 导致击退速度被客户端当装备数据静默吞掉)。
         // velocity 必须用 lpVec3 编码, 不能用 3×Short(旧格式), 否则客户端 lpVec3 解码器越界崩溃。
         sendPacket(ctx, 0x63, pb -> {
             pb.writeVarInt(this.eid);
-            pb.writeLpVec3(kx, ky, kz);
+            pb.writeLpVec3(fx, fy, fz);
         });
     }
 
@@ -7960,6 +10918,19 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
     private void tickFoodSystem() {
         if (gameMode == 1 || gameMode == 3) return;
+
+        // 饥饿效果: 原版 HungerMobEffect 每 tick causeFoodExhaustion(0.005 × (level+1))。
+        // 【修复】原写 0.1 —— 那是"疾跑每**移动一格**"的消耗量, 被当成"每 tick"用了,
+        // 于是饥饿 I 每 40 刻就吃掉 1 点饱和度(原版要 800 刻), 一瓶饥饿药水足以清空食物条。
+        int hunger = effectLevel("hunger");
+        if (hunger >= 0) addExhaustion(0.005f * (hunger + 1));
+        // 饱和效果: 每 5 tick 回补 (等级+1) 点食物与饱和度
+        int sat = effectLevel("saturation");
+        if (sat >= 0 && Main.worldAge % 5 == 0) {
+            data.food = Math.min(20, data.food + sat + 1);
+            data.saturation = Math.min((float) data.food, data.saturation + (sat + 1));
+            sendHealthUpdate();
+        }
 
         while (data.exhaustion >= 4.0f) {
             data.exhaustion -= 4.0f;
@@ -7981,25 +10952,26 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         boolean naturalRegen = "true".equals(
             WorldManager.getGameRule("naturalRegeneration"));
         if (naturalRegen) {
-            if (data.food >= 20 && data.saturation > 0.0f && health < 20.0f) {
+            // 【修复】上限曾硬编码 20.0f —— health_boost 生效时自然恢复只能补到 20 就卡住。
+            if (data.food >= 20 && data.saturation > 0.0f && health < effectiveMaxHealth()) {
                 foodTickTimer++;
                 if (foodTickTimer >= 10) {
                     float heal = Math.min(data.saturation, 6.0f) / 6.0f;
                     var regainEvent = EVENTS.fire(new com.CharunCore.server.plugin.event.events.EntityRegainHealthEvent(
-                            this, Math.min(20.0f - health, heal)));
+                            this, Math.min(effectiveMaxHealth() - health, heal)));
                     if (regainEvent.isCancelled()) {
                         foodTickTimer = 0;
                     } else {
-                        health = Math.min(20.0f, health + heal);
+                        health = Math.min(effectiveMaxHealth(), health + heal);
                         addExhaustion(heal);
                         foodTickTimer = 0;
                         sendHealthUpdate();
                     }
                 }
-            } else if (data.food >= 18 && health < 20.0f) {
+            } else if (data.food >= 18 && health < effectiveMaxHealth()) {
                 foodTickTimer++;
                 if (foodTickTimer >= 80) {
-                    health = Math.min(20.0f, health + 1.0f);
+                    health = Math.min(effectiveMaxHealth(), health + 1.0f);
                     addExhaustion(6.0f);
                     foodTickTimer = 0;
                     sendHealthUpdate();
@@ -8024,8 +10996,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                         default -> 0.0f; // hard
                     };
                     if (health > floor) {
-                        health -= 1.0f;
-                        sendHealthUpdate();
+                        float amount = Math.min(1.0f, health - floor);
+                        if (amount > 0) damagePlayer(amount, "starve");
                     }
                 }
             }
@@ -8089,33 +11061,108 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     }
 
     // ── 村民交易（merchant 容器 + trade_list 包）────────────────────────────
+    /**
+     * 打开坐骑背包（驴/骡/羊驼）。
+     *
+     * <p>★★ 原版**不用** `open_screen`(0x39)，而是独立包 `horse_screen_open`：
+     * `aez`(ClientboundHorseScreenOpenPacket) 反编译为
+     * `w()`=containerId(varint) + `l()`=size(varint) + `readInt()`=**实体 eid**。
+     * 包 id **0x28 = 40**，由「按 `aia`(GameProtocols) 客户端 play 列表注册顺序枚举」得到
+     * （同法锚点自检：open_screen=57=0x39、set_entity_link=98=0x62）。
+     *
+     * <p>客户端收到后自己 `new HorseInventoryMenu(containerId, inv, horse, size)`，
+     * 槽位布局 = [鞍, 甲, 箱子 3×columns ...]，与 `MobEntity.horseInv` 完全一致。
+     * 注意 `size` 只是**箱子槽数**（不含鞍/甲）。
+     */
+    private void openHorseInventory(MobEntity horse) {
+        int windowId = nextWindowId();
+        openHorses.put(windowId, horse.id);
+        sendPacket(ctx, 0x28, pb -> {
+            pb.writeVarInt(windowId);
+            pb.writeVarInt(horse.horseChestSize());
+            pb.writeInt(horse.id);
+        });
+        sendProcessorContent(windowId, horse.horseInv, horse.horseContainerSlots());
+    }
+
+    /** 窗口对应的坐骑（已卸载/死亡则 null）。 */
+    private MobEntity horseFor(int windowId) {
+        Integer eid = openHorses.get(windowId);
+        if (eid == null) return null;
+        Entity e = EntityManager.getEntity(eid);
+        return (e instanceof MobEntity m) ? m : null;
+    }
+
     private void openMerchant(MobEntity villager) {
+        // ★★★【#164】原版：**无业村民不能交易**（`Villager.mobInteract` 里
+        //   `getVillagerData().getProfession() == NONE` 时直接返回 PASS）。
+        //   旧实现 `initVillager()` 会随机塞一个职业 ⇒ "无业村民也能交易"。
+        if (villager.profession == null && !villager.tryClaimJob()) {
+            sendFeedback("这个村民还没有职业（附近需要工作站点方块）", "gray");
+            return;
+        }
         if (villager.villagerTrades == null) villager.initVillager();
         int windowId = nextWindowId();
         MerchantSession s = new MerchantSession(villager.id);
         openMerchants.put(windowId, s);
         merchantWindowId = windowId;
-        org.cloudburstmc.nbt.NbtMap title = org.cloudburstmc.nbt.NbtMap.builder()
-                .putString("text", villager.profession == null ? "Villager" : villager.profession).build();
+        // 原版交易界面标题 = `merchant.title`（客户端渲染为"交易"）；这里保留职业名的
+        // 语义但走 translate：`entity.minecraft.villager.<profession>`。
+        org.cloudburstmc.nbt.NbtMap title = containerTitle(villager.profession == null
+                ? "entity.minecraft.villager"
+                : "entity.minecraft.villager." + villager.profession);
         sendPacket(ctx, 0x39, pb -> {
             pb.writeVarInt(windowId);
             pb.writeVarInt(RegistryHelper.menuType("merchant"));
             pb.writeAnonymousNbt(title);
         });
-        sendProcessorContent(windowId, s.slots, 3); // 结果 + 输入1 + 输入2 + 36 玩家
+        fillMerchantResult(s, villager);
+        sendProcessorContent(windowId, s.slots, 3); // 输入1 + 输入2 + 结果 + 36 玩家
         sendTradeList(windowId, villager);
+    }
+
+    /**
+     * 把当前选中报价的产物填进容器**结果槽（槽 2 / 内部索引 4,5）**。
+     *
+     * <p>旧实现从不写结果槽 ⇒ 结果格永远是空的（客户端只能靠 `MerchantScreen`
+     * 自己画的浮层提示，实际点击取物还会因槽位反序而落到输入格上）。
+     * 售罄（`uses >= maxUses`）时不显示产物。
+     */
+    private void fillMerchantResult(MerchantSession s, MobEntity villager) {
+        s.slots[4] = 0;
+        s.slots[5] = 0;
+        java.util.List<MobEntity.VillagerTrade> trades = villager.visibleTrades();
+        if (s.selectedTrade < 0 || s.selectedTrade >= trades.size()) return;
+        MobEntity.VillagerTrade tr = trades.get(s.selectedTrade);
+        if (!tr.available()) return;
+        s.slots[4] = tr.resultId;
+        s.slots[5] = tr.resultCount;
     }
 
     /** 发送 trade_list(0x32)：列出已解锁的全部报价（含禁用状态）。
      *  774 线格式: ItemCost = [物品id varint][数量 varint][组件谓词列表 varint(0)];
      *  结果 = 完整 ItemStack(不可为空); costB = boolean 前缀的 Optional<ItemCost>。 */
     private void sendTradeList(int windowId, MobEntity villager) {
-        java.util.List<MobEntity.VillagerTrade> trades = villager.unlockedTrades();
-        java.util.List<MobEntity.VillagerTrade> valid = new java.util.ArrayList<>();
-        for (MobEntity.VillagerTrade tr : trades) {
-            if (tr.costAId > 0 && tr.resultId > 0 && tr.resultCount > 0) valid.add(tr);
-        }
-        sendPacket(ctx, 0x32, pb -> {
+        sendPacket(ctx, 0x32, pb -> writeTradeList(pb, windowId, villager));
+    }
+
+    /**
+     * 编码 `merchant_offers`（客户端包 id **0x32 = 50**）的包体。
+     *
+     * <p>★ 包 id 用「按原版协议注册顺序枚举」验证过：`aia`(GameProtocols) 的 clientbound
+     * play 列表里 `ahz.a`=0、`ahz.ac`(open_screen)=57=0x39、`ahz.aL`(set_entity_link)=98=0x62
+     * —— 三个锚点全部与项目既有值吻合，同法得到 `ahz.V`(merchant_offers)=**50**。
+     *
+     * <p>★ 字段顺序逐条来自 `aey`(ClientboundMerchantOffersPacket) 与 `dvl`(MerchantOffer) 的
+     * 读写字节码。抽成静态方法是为了让无头用例能对**真实产出字节**做解码往返
+     * （发送侧 `ctx == null` 会提前 return，抓不到包）。
+     */
+    static void writeTradeList(
+            com.CharunCore.server.network.protocol.PacketBuffer pb,
+            int windowId, MobEntity villager) {
+        // ★ 必须与 `executeTrade` 用同一份列表（下标要对得上）
+        java.util.List<MobEntity.VillagerTrade> valid = villager.visibleTrades();
+        {
             pb.writeVarInt(windowId);
             pb.writeVarInt(valid.size());
             for (MobEntity.VillagerTrade tr : valid) {
@@ -8134,7 +11181,13 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 } else {
                     pb.writeBoolean(false);
                 }
-                pb.writeBoolean(!tr.available()); // tradeDisabled
+                // ★★★ 这个 boolean 是 **rewardExp**（交易后是否掉经验球），
+                //   由 `dvl`(MerchantOffer) 的写侧第 4 个字段 `$$0.a($$1.r())` 与
+                //   读侧 `boolean $$4 = readBoolean(); if ($$4) offer.s();` 共同确认。
+                //   旧实现写成 `!tr.available()`（"交易已用尽"）—— 语义完全错位：
+                //   新交易反而 rewardExp=false（不掉经验），用尽的交易却掉经验。
+                //   「禁用/售罄」是**客户端**根据 uses>=maxUses 自己算的，不需要这个字段。
+                pb.writeBoolean(true);
                 pb.writeInt(tr.uses);
                 pb.writeInt(tr.maxUses);
                 pb.writeInt(tr.xp);
@@ -8144,9 +11197,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
             pb.writeVarInt(villager.villagerLevel);
             pb.writeVarInt(villager.villagerXp);
-            pb.writeBoolean(true); // isRegularVillager
-            pb.writeBoolean(true); // canRestock
-        });
+            pb.writeBoolean(true);   // showProgress（村民才显示等级进度条）
+            pb.writeBoolean(true);   // canRestock
+        }
     }
 
     /** 执行当前选中交易：从输入槽/背包扣料、给产出、加经验、升级、补货状态回写。返回是否成交。 */
@@ -8157,19 +11210,19 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             (MobEntity) EntityManager
                 .getEntities().get(s.villagerEid);
         if (villager == null) return false;
-        java.util.List<MobEntity.VillagerTrade> trades = villager.unlockedTrades();
+        java.util.List<MobEntity.VillagerTrade> trades = villager.visibleTrades();
         if (s.selectedTrade < 0 || s.selectedTrade >= trades.size()) return false;
         MobEntity.VillagerTrade tr = trades.get(s.selectedTrade);
         if (!tr.available()) return false;
 
         // 1. 优先从容器输入槽扣料（客户端自动填入的），不足再从背包补
         int needA = tr.costACount;
-        int gotA = takeFromMerchantOrInventory(s, tr.costAId, needA, 2); // in1 在 slots[2,3]
+        int gotA = takeFromMerchantOrInventory(s, tr.costAId, needA, 0); // in1 = 容器槽 0
         if (gotA < needA) return false;
         int needB = tr.costBId > 0 ? tr.costBCount : 0;
         int gotB = 0;
         if (needB > 0) {
-            gotB = takeFromMerchantOrInventory(s, tr.costBId, needB, 4); // in2 在 slots[4,5]
+            gotB = takeFromMerchantOrInventory(s, tr.costBId, needB, 2); // in2 = 容器槽 1
             if (gotB < needB) {
                 refundToInventory(tr.costAId, gotA); // 回退刚才扣的 A
                 return false;
@@ -8182,7 +11235,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         tr.uses++;
         tr.demand++;
         villager.addVillagerXp(tr.xp);
-        // 4. 回写界面
+        // 4. 回写界面（先刷新结果槽，售罄后要变成空）
+        fillMerchantResult(s, villager);
         sendProcessorContent(windowId, s.slots, 3);
         sendTradeList(windowId, villager);
         return true;
@@ -8386,32 +11440,41 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (p.ctx == null || !p.ctx.channel().isActive() || p.currentDim != pos.dim()) continue;
             int dx = (int) (p.x - pos.x()), dz = (int) (p.z - pos.z());
             if (dx * dx + dz * dz > range * range) continue;
-            applyEffectToPlayer(p, bd.primary, 1, 4 * 20);
-            if (bd.secondary > 0) applyEffectToPlayer(p, bd.secondary, 2, 4 * 20);
+            // 原版：主效果 amp 0、副效果只有 4 层才有、主副相同则主效果升 II 级
+            int[] eff = ContainerStore.beaconEffectsFor(bd.primary, bd.secondary, levels);
+            if (eff[0] < 0) continue;
+            applyEffectToPlayer(p, eff[0], eff[1], ContainerStore.beaconDuration(levels));
+            if (eff[2] >= 0) applyEffectToPlayer(p, eff[2], eff[3], ContainerStore.beaconDuration(levels));
         }
     }
 
     /** Bug11: 信标 buff 周期性重施加(原版 BeaconBlockEntity 每 80 tick 给范围内玩家上效果,
      *  曾只在点击确认瞬间施加一次 4 秒 -> 玩家几乎察觉不到 buff = "无法受到该效果的 buff")。 */
     public static void beaconEffectTick() {
+        if ((int) (com.CharunCore.server.Main.worldAge % 80) != 0) return;
         for (var e : ContainerStore.beaconEntries()) {
             ContainerStore.BeaconData bd = e.getValue();
-            if (bd == null || bd.primary < 0 || bd.levels < 1) continue;
-            if ((int) (com.CharunCore.server.Main.worldAge % 80) != 0) continue;
+            if (bd == null || bd.primary < 0) continue;
             ContainerStore.Pos pos = e.getKey();
-            int range = 10 + bd.levels * 10;
-            int duration = (8 + bd.levels * 2) * 20;
+            // ★★★【#11】每轮**从世界重算**金字塔层数（原版 `BeaconBlockEntity.tick` → `updateBase`）。
+            //   旧实现读 BE 里的 `Levels`（只在"打开 UI / 确认效果"时写一次）⇒ 金字塔后补、
+            //   或从未确认过效果（BE 无 `Levels`）时层数恒 0 ⇒ **效果永远不生效**。
+            int levels = ContainerStore.beaconLevels(pos.dim(), pos.x(), pos.y(), pos.z());
+            if (levels != bd.levels) { bd.levels = levels; bd.version++; }
+            if (levels < 1) continue;
+
+            int[] eff = ContainerStore.beaconEffectsFor(bd.primary, bd.secondary, levels);
+            if (eff[0] < 0) continue;
+            int range = 10 + levels * 10;
+            int duration = ContainerStore.beaconDuration(levels);
             for (NetworkHandler p : players.values()) {
                 if (p.ctx == null || !p.ctx.channel().isActive() || p.isDead
                         || p.currentDim != pos.dim()) continue;
                 double dx = p.x - pos.x(), dz = p.z - pos.z();
                 double dy = p.y - pos.y();
                 if (dx * dx + dy * dy + dz * dz > (double) range * range) continue;
-                int primaryAmp = (bd.secondary > 0 && bd.secondary == bd.primary && bd.levels >= 4) ? 1 : 0;
-                p.applyEffectToPlayer(p, bd.primary, primaryAmp, duration);
-                if (bd.secondary > 0 && bd.secondary != bd.primary) {
-                    p.applyEffectToPlayer(p, bd.secondary, 1, duration);
-                }
+                p.applyEffectToPlayer(p, eff[0], eff[1], duration);
+                if (eff[2] >= 0) p.applyEffectToPlayer(p, eff[2], eff[3], duration);
             }
         }
     }
@@ -8703,6 +11766,71 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             && !name.startsWith("leather_");
     }
 
+    // ────────────────────────── #17 盔甲穿戴 ──────────────────────────
+
+    /**
+     * #17 盔甲物品 -> 玩家装备槽号（原版 {@code Player#getEquipmentSlotForItem} 的盔甲分支）。
+     *
+     * <p>玩家背包槽位约定（46 格）：{@code 5}=头盔 {@code 6}=胸甲 {@code 7}=护腿 {@code 8}=靴子，
+     * {@code 9..35}=主背包 {@code 36..44}=快捷栏 {@code 45}=副手。
+     *
+     * <p>注意 {@code elytra} 在原版走 {@code EquipmentSlot.CHEST}，但它**不以
+     * {@code _chestplate} 结尾**，必须单独判；{@code turtle_helmet} / {@code netherite_helmet}
+     * 等以 {@code _helmet} 结尾，已被通配覆盖。{@code wolf_armor} 是给狼的，不属于玩家槽位。
+     *
+     * @return 装备槽号；不是玩家可穿戴的盔甲时返回 {@code -1}
+     */
+    public static int armorSlotForItem(String name) {
+        if (name == null) return -1;
+        if (name.equals("elytra")) return 6;
+        if (name.endsWith("_helmet")) return 5;
+        if (name.endsWith("_chestplate")) return 6;
+        if (name.endsWith("_leggings")) return 7;
+        if (name.endsWith("_boots")) return 8;
+        return -1;
+    }
+
+    /**
+     * #17 原版 {@code ArmorItem#swapWithEquipmentSlot}：把主手物品与**它自己对应的**装备槽
+     * 整体互换 —— id / 数量 / 全部物品组件（附魔、药水、自定义名、耐久、纹饰、lore、
+     * 不可破坏、光效）一起换，随后同步两个槽位并把装备广播给周围玩家。
+     *
+     * <p>装备槽由物品名**内部推导**（{@link #armorSlotForItem}），所以不存在"把头盔塞进
+     * 胸甲槽"这种误用；非盔甲物品直接返回 {@code false} 且不改动任何状态。
+     *
+     * <p>互换而非"复制"：手上换下来的是原先穿在身上的那件，装备槽换上的是主手那件。
+     * 因此手上原本为空时，装备后主手自然变空（原版行为）。
+     *
+     * <p>测试钩子：从 {@code use_item} 分支抽出，使无头测试能走**同一条**链路。
+     *
+     * @param heldSlot 主手所在背包槽（{@code 36 + heldItemSlot}）
+     * @return 是否真的发生了穿戴
+     */
+    boolean equipArmorFromHand(int heldSlot) {
+        if (data == null) return false;
+        if (heldSlot < 0 || heldSlot >= 46) return false;
+        if (data.inventoryCounts[heldSlot] <= 0) return false;
+        int armorSlot = armorSlotForItem(BlockManager.itemIdToName(data.inventoryIds[heldSlot]));
+        if (armorSlot < 0) return false;
+
+        int hi = data.inventoryIds[heldSlot],  hc = data.inventoryCounts[heldSlot];
+        int ai = data.inventoryIds[armorSlot], ac = data.inventoryCounts[armorSlot];
+        ItemMeta hm = playerSlotMeta(heldSlot);
+        ItemMeta am = playerSlotMeta(armorSlot);
+
+        data.inventoryIds[heldSlot] = ai;
+        data.inventoryCounts[heldSlot] = ac;
+        data.inventoryIds[armorSlot] = hi;
+        data.inventoryCounts[armorSlot] = hc;
+        writePlayerSlotMeta(heldSlot, am);
+        writePlayerSlotMeta(armorSlot, hm);
+
+        sendSlotUpdate(0, heldSlot);
+        sendSlotUpdate(0, armorSlot);
+        broadcastEquipment();
+        return true;
+    }
+
     /** #19 纹饰材料(原版 TrimMaterials, 简化映射): emerald/diamond/iron/gold/quartz/redstone/lapis/copper/amethyst/netherite/resin。 */
     private static boolean isTrimMaterial(String name) {
         return switch (name) {
@@ -8777,6 +11905,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         ad.outEnchants = freshOut;
         ad.outName = null;
         ad.outDamage = 0;
+        // 书页跟随左槽(改名/附魔合并都不改内容); 无书则保持 null
+        ad.outPages = ad.leftPages == null ? null : ad.leftPages.clone();
+        ad.outBookTitle = ad.leftBookTitle;
+        ad.outBookAuthor = ad.leftBookAuthor;
 
         if (leftId <= 0) { ad.version++; sendAnvilContent(windowId); return; }
 
@@ -8876,29 +12008,44 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         sendAnvilContent(windowId);
     }
 
-    /** 铁砧窗口内容: 3 个铁砧槽带完整组件(耐久/附魔/改名/药水)下发,
+    /** 铁砧窗口内容: 3 个铁砧槽带完整组件(耐久/附魔/改名/药水/书页)下发,
      *  修复"铁砧里工具显示全耐久 / 输出端不显示改名"(曾用 writeSlot 丢组件)。 */
     private void sendAnvilContent(int windowId) {
         ContainerStore.AnvilData ad = getAnvilData(windowId);
         if (ad == null) return;
         int[] c = ad.slots;
         int li = c[0], lc = c[1], ri = c[2], rc = c[3], oi = c[4], oc = c[5];
-        boolean lBook = "enchanted_book".equals(BlockManager.itemIdToName(li));
-        boolean rBook = "enchanted_book".equals(BlockManager.itemIdToName(ri));
-        boolean oBook = "enchanted_book".equals(BlockManager.itemIdToName(oi));
-        int[] lp = parsePotionEx(ad.leftPotion);
-        int[] rp = parsePotionEx(ad.rightPotion);
-        int[] op = parsePotionEx(ad.outPotion);
         sendPacket(ctx, 0x12, pb -> {
             pb.writeVarInt(windowId);
             pb.writeVarInt(0);
             pb.writeVarInt(3 + 36);
-            pb.writeStackWithComponents(li, lc, ad.leftEnchants, lBook, lp[0], lp[1], lp[2], ad.leftName, ad.leftDamage, -1, -1, lp[3]);
-            pb.writeStackWithComponents(ri, rc, ad.rightEnchants, rBook, rp[0], rp[1], rp[2], ad.rightName, ad.rightDamage, -1, -1, rp[3]);
-            pb.writeStackWithComponents(oi, oc, ad.outEnchants, oBook, op[0], op[1], op[2], ad.outName, ad.outDamage, -1, -1, op[3]);
+            // 走统一 writeStackWithMeta: 比旧 writeStackWithComponents 多写
+            // unbreakable/lore/glint/书页(52/53) —— 铁砧里的成书悬浮提示才有内容
+            writeStackWithMeta(pb, li, lc, anvilSlotMeta(ad, 0));
+            writeStackWithMeta(pb, ri, rc, anvilSlotMeta(ad, 1));
+            writeStackWithMeta(pb, oi, oc, anvilSlotMeta(ad, 2));
             for (int ps = 9; ps <= 44; ps++) writePlayerSlot(pb, ps);
             writeCarriedSlot(pb);
         });
+    }
+
+    /** 铁砧第 slot(0=左/1=右/2=输出)槽的内部 ItemMeta(与 readSlotMeta 铁砧分支同源)。 */
+    private static ItemMeta anvilSlotMeta(ContainerStore.AnvilData ad, int slot) {
+        ItemMeta m;
+        String[] pg;
+        String bt, ba;
+        if (slot == 0) {
+            m = ItemMeta.of(ad.leftEnchants, ad.leftPotion, ad.leftName, ad.leftDamage, -1, -1);
+            pg = ad.leftPages; bt = ad.leftBookTitle; ba = ad.leftBookAuthor;
+        } else if (slot == 1) {
+            m = ItemMeta.of(ad.rightEnchants, ad.rightPotion, ad.rightName, ad.rightDamage, -1, -1);
+            pg = ad.rightPages; bt = ad.rightBookTitle; ba = ad.rightBookAuthor;
+        } else {
+            m = ItemMeta.of(ad.outEnchants, ad.outPotion, ad.outName, ad.outDamage, -1, -1);
+            pg = ad.outPages; bt = ad.outBookTitle; ba = ad.outBookAuthor;
+        }
+        return (pg != null || bt != null)
+            ? m.withBook(pg == null ? null : java.util.Arrays.asList(pg), bt, ba) : m;
     }
 
     // ── 酿造台进度同步 ─────────────────────────────────────────────────────
@@ -8909,10 +12056,13 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             ContainerStore.BrewingData b =
                 ContainerStore.peekBrewing(pos);
             if (b == null) continue;
-            sendContainerProperty(windowId, 0, b.brewTime);
-            // 原版属性1 = fuel(0-20 刻度), 客户端气泡按它渲染
-            sendContainerProperty(windowId, 1, b.fuelTotal > 0
-                ? (int) Math.min(20, (long) b.fuelTime * 20 / b.fuelTotal) : 0);
+            // ★ 原版 `BrewingStandMenu` 只有 **2** 个 data 槽
+            //   （`checkContainerDataCount(containerData, 2)`）：0 = brewTime、1 = 燃料**次数**(0..20)。
+            //   旧实现把槽1 发成 `fuelTime*20/fuelTotal`（连续衰减）⇒ 燃料条平滑滑落而不是一格一格掉；
+            //   另外还多发了一个槽2（客户端没有该槽，属无效写）。
+            int[] bp2 = ContainerStore.brewingProperties(b);
+            sendContainerProperty(windowId, 0, bp2[0]);
+            sendContainerProperty(windowId, 1, bp2[1]);
             int known = containerSyncVersion.getOrDefault(windowId, -1);
             if (known != b.version) {
                 containerSyncVersion.put(windowId, b.version);
@@ -8949,25 +12099,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
     /** 同步自身 onFire 元数据标志(索引0 bit0), 同时保留潜行(bit1)与姿态(索引6)。 */
     public void syncOnFire() {
-        byte flags = 0;
-        if (isSneaking) flags |= 0x02;
-        if (fireTicks > 0) flags |= 0x01;
-        byte pose = (byte)(isSneaking ? 5 : 0); // 5=crouching, 0=standing
-        final byte fFlags = flags, fPose = pose;
-        this.sendPacket(this.ctx, 0x61, pb -> { // entity_metadata/set_entity_data=0x61 (0x62=attach_entity/set_entity_link 栓绳包,固定 8 字节 2×i32; 曾误用 0x62 -> eid 大于 127 时载荷超出 8 字节, 客户端报 "N bytes extra" 断线)
-            pb.writeVarInt(this.eid);
-            pb.writeByte(0); pb.writeVarInt(0); pb.writeByte(fFlags);
-            pb.writeByte(6); pb.writeVarInt(20); pb.writeVarInt(fPose);
-            pb.writeByte(0xFF);
-        });
+        this.sendPacket(this.ctx, 0x61, pb -> writePlayerPoseAndSleepMeta(pb, this, false));
         for (NetworkHandler h : players.values()) {
             if (h == this || h.ctx == null) continue;
-            h.sendPacket(h.ctx, 0x61, pb -> { // entity_metadata/set_entity_data=0x61 (0x62=attach_entity/set_entity_link 栓绳包,固定 8 字节 2×i32; 曾误用 0x62 -> eid 大于 127 时载荷超出 8 字节, 客户端报 "N bytes extra" 断线)
-                pb.writeVarInt(this.eid);
-                pb.writeByte(0); pb.writeVarInt(0); pb.writeByte(fFlags);
-                pb.writeByte(6); pb.writeVarInt(20); pb.writeVarInt(fPose);
-                pb.writeByte(0xFF);
-            });
+            h.sendPacket(h.ctx, 0x61, pb -> writePlayerPoseAndSleepMeta(pb, this, false));
         }
     }
 
@@ -8984,8 +12119,24 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             case "levitation" -> 24; case "luck" -> 25; case "bad_luck" -> 26; case "slow_falling" -> 27;
             case "conduit_power" -> 28; case "dolphins_grace" -> 29; case "bad_omen" -> 30;
             case "hero_of_the_village" -> 31; case "darkness" -> 32;
+            case "trial_omen" -> 33; case "raid_omen" -> 34; case "wind_charged" -> 35;
+            case "weaving" -> 36; case "oozing" -> 37; case "infested" -> 38;
+            case "breath_of_the_nautilus" -> 39;
             default -> -1;
         };
+    }
+
+    /** 状态效果等级(不存在返回 -1)。原版以 amplifier 索引, 每级效果线性增强。 */
+    private int effectLevel(String name) {
+        int[] v = activeEffects.get(name);
+        return v == null ? -1 : v[0];
+    }
+
+    /** 原版 MobEffectInstance.shouldOverwrite: 仅"等级更高"或"同级且剩余时间更长"才覆盖。 */
+    private static boolean effectShouldReplace(int[] existing, int newAmplifier, int newDurationTicks) {
+        if (existing[0] < newAmplifier) return true;
+        if (existing[0] > newAmplifier) return false;
+        return existing[1] < newDurationTicks;
     }
 
     /** 给予/刷新一个状态效果。durationTicks 为剩余刻数(20=1秒)。 */
@@ -8996,23 +12147,23 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         // health_boost / absorption: 调整上限/吸收心(立即同步)
         if (n.equals("health_boost")) {
             maxHealth = 20.0f + 4.0f * (amplifier + 1);
-            health = Math.min(maxHealth, health + 4.0f * (amplifier + 1));
+            health = Math.min(effectiveMaxHealth(), health + 4.0f * (amplifier + 1));
         }
         if (n.equals("absorption")) absorption = 4.0f * (amplifier + 1);
         // 瞬时效果: 立即结算一次(指数缩放 4*2^amp / 6*2^amp, 亡灵反转)
         if (n.equals("instant_health")) {
-            if (isUndeadTarget()) { health -= 6.0f * (1 << amplifier); this.lastDamageType = "magic"; }
-            else { health = Math.min(maxHealth, health + 4.0f * (1 << amplifier)); }
-            sendHealthUpdate();
+            if (isUndeadTarget()) damagePlayer(6.0f * (1 << amplifier), "magic");
+            else { health = Math.min(effectiveMaxHealth(), health + 4.0f * (1 << amplifier)); sendHealthUpdate(); }
             return;
         }
         if (n.equals("instant_damage")) {
-            if (isUndeadTarget()) { health = Math.min(maxHealth, health + 4.0f * (1 << amplifier)); }
-            else { health -= 6.0f * (1 << amplifier); this.lastDamageType = "magic"; }
+            if (isUndeadTarget()) { health = Math.min(effectiveMaxHealth(), health + 4.0f * (1 << amplifier)); }
+            else damagePlayer(6.0f * (1 << amplifier), "magic");
             sendHealthUpdate();
-            if (health <= 0 && !isDead) { isDead = true; health = 0; sendDeathScreen(deathMessageFor("magic")); }
             return;
         }
+        int[] existing = activeEffects.get(n);
+        if (existing != null && !effectShouldReplace(existing, amplifier, durationTicks)) return;
         activeEffects.put(n, new int[]{amplifier, Math.max(1, durationTicks)});
         if (n.equals("health_boost") || n.equals("absorption")) {
             recomputeAndSendAttributes();
@@ -9050,6 +12201,15 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private void tickEffects() {
         if (activeEffects.isEmpty()) return;
         effectTickCounter++;
+        // 漂浮: 位移由客户端权威, 原版靠服务端写 deltaMovement, 这里每刻下发向上速度,
+        // 并对冲摔落伤害(玩家从漂浮高度落下不应摔死)。
+        int lev = effectLevel("levitation");
+        if (lev >= 0) {
+            knockback(0.0, 0.0, 0.2 * (lev + 1));
+            this.fallDistance = 0.0f;
+        }
+        int slowFall = effectLevel("slow_falling");
+        if (slowFall >= 0) this.fallDistance = 0.0f;
         java.util.Iterator<java.util.Map.Entry<String,int[]>> it = activeEffects.entrySet().iterator();
         while (it.hasNext()) {
             java.util.Map.Entry<String,int[]> e = it.next();
@@ -9057,18 +12217,24 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             v[1]--;
             String n = e.getKey();
             if (n.equals("regeneration")) {
+                // 【修复】上限曾硬编码 20.0f —— health_boost 把 maxHealth 抬到 36 后,
+                // 再生药水只回血到 20 就卡住(原版 heal(1.0), 由 attribute 上限兜底)。
                 int interval = Math.max(1, 50 >> v[0]);
-                if (effectTickCounter % interval == 0 && health < 20.0f) {
-                    health = Math.min(20.0f, health + 1.0f); sendHealthUpdate();
+                if (effectTickCounter % interval == 0 && health < effectiveMaxHealth()) {
+                    health = Math.min(effectiveMaxHealth(), health + 1.0f); sendHealthUpdate();
                 }
             } else if (n.equals("poison")) {
                 int interval = Math.max(1, 25 >> v[0]);
                 if (effectTickCounter % interval == 0 && health > 1.0f) {
-                    health -= 1.0f; sendHealthUpdate();
+                    // 中毒不会致死(原版最低留 1 点半心), 且要走伤害管线让吸收心生效
+                    float amount = Math.min(1.0f, health - 1.0f);
+                    if (amount > 0) damagePlayer(amount, "magic");
                 }
             } else if (n.equals("wither")) {
-                if (effectTickCounter % 2 == 0 && health > 0.0f) {
-                    health -= 1.0f; sendHealthUpdate();
+                // 原版凋零每 40/(等级+1) tick 造成 1 点伤害; 曾用 2 tick -> 玩家 1 秒内暴毙
+                int interval = Math.max(1, 40 >> v[0]);
+                if (effectTickCounter % interval == 0 && health > 0.0f) {
+                    damagePlayer(1.0f, "wither");
                 }
             }
             if (v[1] <= 0) {
@@ -9090,8 +12256,18 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         int key = (armor << 8) | toughness;
         if (key != lastSentArmorKey) {
             lastSentArmorKey = key;
-            sendAttributesUpdate(armor, toughness);
+            sendAttributesUpdate();
         }
+    }
+
+    /** 当前护甲值(4 个护甲槽求和)。记分板 armor 判据用。 */
+    public int armorValue() {
+        int armor = 0;
+        for (int s = 5; s <= 8; s++) {
+            String an = BlockManager.itemIdToName(data.inventoryIds[s]);
+            if (an != null) armor += armorPointsOf(an);
+        }
+        return armor;
     }
 
     /** 立即重算护甲/韧性/max_health/吸收并下发 UPDATE_ATTRIBUTES(0x81)。 */
@@ -9102,7 +12278,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (an != null) { armor += armorPointsOf(an); toughness += armorToughnessOf(an); }
         }
         lastSentArmorKey = (armor << 8) | toughness;
-        sendAttributesUpdate(armor, toughness);
+        sendAttributesUpdate();
     }
 
     /** 自身是否亡灵(玩家永远不是; 瞬时效果亡灵反转在此恒为 false, best-effort)。 */
@@ -9110,32 +12286,143 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         return false;
     }
 
-    /** 发送玩家属性(1.21.11 attribute 注册表 id 顺序)。 */
-    private void sendAttributesUpdate(int armor, int toughness) {
-        // 1.21.11 注册表顺序: 0=armor,1=armor_toughness,2=attack_damage,3=attack_knockback,
-        // 4=attack_speed,16=knockback_resistance,17=luck,18=max_absorption,19=max_health,20=movement_speed
-        int[] ids = {0, 1, 2, 3, 4, 16, 17, 18, 19, 20};
-        double[] vals = {
-            (double) armor,                       // 0  armor
-            (double) toughness,                    // 1  armor_toughness
-            attackDamageValue(),                   // 2  attack_damage (手持武器基础伤害)
-            0.0,                                   // 3  attack_knockback
-            4.0,                                   // 4  attack_speed (原版基础 4.0)
-            0.0,                                   // 16 knockback_resistance
-            0.0,                                   // 17 luck
-            (double) absorption,                   // 18 max_absorption (吸收心近似同步)
-            (double) maxHealth,                    // 19 max_health (受 health_boost 影响)
-            0.7                                    // 20 movement_speed
+    /**
+     * 该属性「装备/状态算出来的基础值」；返回 {@link Double#NaN} 表示用注册表默认值。
+     *
+     * <p>原版里装备是给 `armor` 加 `ADD_VALUE` 修饰符，本项目把装备直接折叠进基础值 ——
+     * 数值等价，且省掉每帧重建修饰符列表。
+     */
+    private double computedBase(String attr) {
+        return switch (attr) {
+            case com.CharunCore.server.world.AttributeRegistry.ARMOR -> (double) armorValue();
+            case com.CharunCore.server.world.AttributeRegistry.ARMOR_TOUGHNESS -> (double) armorToughnessValue();
+            case com.CharunCore.server.world.AttributeRegistry.ATTACK_DAMAGE -> (double) attackDamageValue();
+            case com.CharunCore.server.world.AttributeRegistry.MAX_HEALTH -> (double) maxHealth;
+            case com.CharunCore.server.world.AttributeRegistry.MAX_ABSORPTION -> (double) absorption;
+            case com.CharunCore.server.world.AttributeRegistry.KNOCKBACK_RESISTANCE -> knockbackResistance();
+            // ★★★【#150】`movement_speed` 的**玩家默认值是 0.1**，而属性注册表里的默认值是
+            //   **0.7**（那是给生物用的，`Attributes.MOVEMENT_SPEED` 注册时写的 0.7，
+            //   玩家的 0.1 来自 `Player.createAttributes()`）。
+            //   旧实现让 `base()` 回退到注册表默认值 ⇒ 下发 0.7 ⇒ **移动速度 7 倍**：
+            //   走起来飞快、FOV 被速度放大（看着像广角）、不停加载新区块 ⇒ 帧率掉到 20。
+            //   红测 `-Dcharun.legacyMoveSpeed=true` 恢复 0.7。
+            case com.CharunCore.server.world.AttributeRegistry.MOVEMENT_SPEED ->
+                LEGACY_MOVE_SPEED ? 0.7 : 0.1;
+            default -> Double.NaN;
         };
-        sendPacket(ctx, 0x81, pb -> {
-            pb.writeVarInt(this.eid);
+    }
+
+    /** 对外暴露的「立刻重发属性包」（`/attribute` 改完就调）。 */
+    public void sendAttributesSync() {
+        if (ctx == null) return;
+        sendAttributesUpdate();
+    }
+
+    /** 对外暴露的「该属性由装备/状态算出的基础值」（`/attribute base get` 回显用）。 */
+    public double attributeComputedBase(String attr) {
+        return computedBase(attr);
+    }
+
+    /** 玩家某属性的**总数值**（含 `/attribute` 修饰符，已按原版钳位）。 */
+    public double attributeTotal(String attr) {
+        return data.attributes.total(attr, computedBase(attr));
+    }
+
+    /**
+     * 生效的生命上限 = `max_health` 属性的总数值。
+     *
+     * <p>`maxHealth` 字段仍是「基础值」（`health_boost` 改的是它），
+     * `/attribute @s max_health base set 30` 通过属性表叠加。无覆盖/无修饰符时
+     * 返回值与 `maxHealth` **逐位相同**，所以对既有行为零影响。
+     */
+    public float effectiveMaxHealth() {
+        if (data == null) return maxHealth;
+        return (float) data.attributes.total(
+            com.CharunCore.server.world.AttributeRegistry.MAX_HEALTH, maxHealth);
+    }
+
+    /**
+     * 发送玩家属性（`update_attributes` 0x81）。
+     *
+     * <p>★★★ **属性 id 必须查 `block/vanilla_attributes.txt`**（原版 `attributes` 注册表真值）。
+     * 旧实现手写了一张 id 表，把 `movement_speed` 记成 **20** —— 实际 20 是
+     * `mining_efficiency`，`movement_speed` 是 **22**。后果：客户端从未收到
+     * `movement_speed`，而 `mining_efficiency` 被污染成 0.7（见 #105）。
+     *
+     * <p>包体（`ahu` + `ahu$a` + `ciq` 的 StreamCodec 组合）：
+     * <pre>
+     *   varint entityId
+     *   varint 属性条数
+     *   每条: varint attributeId, double baseValue, varint modifierCount,
+     *         每个 modifier: utf id, double amount, varint operation(0/1/2)
+     * </pre>
+     * ★ 发的是**基础值 + 修饰符**（不是总数值）—— 总数值由客户端自己按同一公式算。
+     */
+    private void sendAttributesUpdate() {
+        if (ctx == null) return;
+        sendPacket(ctx, 0x81, pb ->
+            writeAttributesUpdate(pb, this.eid, data.attributes, this::computedBase));
+    }
+
+    /** 【#150 红测】`-Dcharun.legacyMoveSpeed=true`：恢复"movement_speed 用注册表默认 0.7"。 */
+    private static final boolean LEGACY_MOVE_SPEED = Boolean.getBoolean("charun.legacyMoveSpeed");
+
+    /** 【#105 红测开关】`-Dcharun.legacyAttrIds=true` 复现旧的手写 id 表（movement_speed 记成 20）。 */
+    private static final boolean LEGACY_ATTR_IDS = Boolean.getBoolean("charun.legacyAttrIds");
+
+    /**
+     * 写 `update_attributes`(0x81) 的包体（纯函数，便于用例逐字段解码）。
+     *
+     * @param eid          实体 id
+     * @param attrs        该玩家的属性表（提供基础值覆盖与修饰符）
+     * @param computedBase 属性名 → 装备/状态算出的基础值；返回 NaN 表示用注册表默认值
+     */
+    public static void writeAttributesUpdate(PacketBuffer pb, int eid,
+            com.CharunCore.server.world.PlayerAttributes attrs,
+            java.util.function.ToDoubleFunction<String> computedBase) {
+        pb.writeVarInt(eid);
+
+        if (LEGACY_ATTR_IDS) {
+            // ── 旧行为（复现 #105）：手写 id 表 + 固定值，20 被当成 movement_speed ──
+            int[] ids = {0, 1, 2, 3, 4, 16, 17, 18, 19, 20};
             pb.writeVarInt(ids.length);
-            for (int i = 0; i < ids.length; i++) {
-                pb.writeVarInt(ids[i]);
-                pb.writeDouble(vals[i]);
-                pb.writeVarInt(0); // 无 modifier
+            for (int id : ids) {
+                pb.writeVarInt(id);
+                pb.writeDouble(id == 20 ? 0.7 : 0.0);
+                pb.writeVarInt(0);
             }
-        });
+            return;
+        }
+
+        java.util.List<com.CharunCore.server.world.AttributeRegistry.Def> defs =
+            com.CharunCore.server.world.AttributeRegistry.all();
+        int count = 0;
+        for (com.CharunCore.server.world.AttributeRegistry.Def d : defs) if (d.syncable) count++;
+        pb.writeVarInt(count);
+        for (com.CharunCore.server.world.AttributeRegistry.Def d : defs) {
+            if (!d.syncable) continue;
+            double base = attrs.base(d.name, computedBase.applyAsDouble(d.name));
+            java.util.List<com.CharunCore.server.world.PlayerAttributes.Mod> mods =
+                attrs.modifiers(d.name);
+            pb.writeVarInt(d.id);
+            pb.writeDouble(base);
+            pb.writeVarInt(mods.size());
+            for (com.CharunCore.server.world.PlayerAttributes.Mod m : mods) {
+                pb.writeString(m.id);
+                pb.writeDouble(m.amount);
+                pb.writeVarInt(m.operation);
+            }
+        }
+    }
+
+    /** 4 个护甲槽的韧性之和。 */
+    private int armorToughnessValue() {
+        int t = 0;
+        for (int s = 5; s <= 8; s++) {
+            String an = BlockManager.itemIdToName(data.inventoryIds[s]);
+            if (an != null) t += armorToughnessOf(an);
+        }
+        return t;
     }
 
     /** 当前手持武器的 attack_damage 基础值(用于属性包 id2)。 */
@@ -9158,6 +12445,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     public void addExperience(int amount) {
         var expEvent = EVENTS.fire(new PlayerExpChangeEvent(this, amount));
         amount = expEvent.getAmount();
+        // 经验修补: 原版从主手/副手/护甲里随机挑一件"有 mending 且已损坏"的物品,
+        // 每修 1 点耐久花 2 点经验, 剩余经验才计入等级。曾完全没有实现。
+        amount = applyMending(amount);
+        if (amount <= 0) return;
         data.xpTotal += amount;
         int needed = xpForLevel(data.xpLevel);
         while (data.xpTotal >= needed) {
@@ -9167,6 +12458,40 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
         data.xpProgress = (float) data.xpTotal / (float) needed;
         sendExperienceUpdate();
+    }
+
+    /** 可被经验修补槽位: 主手 + 副手(45) + 4 个护甲槽(原版 LivingEntity.getItemsFoil)。 */
+    private java.util.List<Integer> mendingSlots() {
+        java.util.List<Integer> l = new java.util.ArrayList<>();
+        l.add(36 + heldItemSlot);
+        l.add(45);
+        for (int s = ARMOR_SLOT_FIRST; s <= ARMOR_SLOT_LAST; s++) l.add(s);
+        return l;
+    }
+
+    /** 消耗经验值为已损装备回耐久, 返回剩余经验值(2 点经验 = 1 点耐久)。 */
+    private int applyMending(int xp) {
+        if (xp < 2) return xp;
+        int mendingId = BlockManager.getEnchantId("mending");
+        if (mendingId < 0) return xp;
+        java.util.List<Integer> candidates = new java.util.ArrayList<>();
+        for (int s : mendingSlots()) {
+            int id = data.inventoryIds[s];
+            if (id <= 0 || data.inventoryCounts[s] <= 0) continue;
+            if (data.getSlotEnchant(s, mendingId) <= 0) continue;
+            if (data.inventoryDamage[s] <= 0) continue;
+            candidates.add(s);
+        }
+        if (candidates.isEmpty()) return xp;
+        int slot = candidates.get(
+            java.util.concurrent.ThreadLocalRandom.current().nextInt(candidates.size()));
+        int max = getMaxDurability(BlockManager.itemIdToName(data.inventoryIds[slot]));
+        int repair = Math.min(data.inventoryDamage[slot], xp / 2);
+        if (max > 0) repair = Math.min(repair, max);
+        if (repair <= 0) return xp;
+        data.inventoryDamage[slot] -= repair;
+        sendSlotUpdate(0, slot);
+        return xp - repair * 2;
     }
 
     private static int xpForLevel(int level) {
@@ -9209,53 +12534,237 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         };
     }
 
-    private static String getBlockDropItem(String blockName) {
+    /** 作物 age(非作物方块返回 0)。 */
+    private static int cropAge(int state) {
+        String a = BlockStateHelper.getProp(state, "age");
+        try { return a == null ? 0 : Integer.parseInt(a); } catch (NumberFormatException e) { return 0; }
+    }
+
+    private static void addDrop(java.util.List<int[]> out, String itemName, int count) {
+        int id = BlockManager.getItemIdByName(itemName);
+        if (id > 0 && count > 0) out.add(new int[]{id, count});
+    }
+
+    /** 时运上限(原版 glowstone 4 / sea_lantern 5)。 */
+    private static int fortuneCap(String blockName) {
         return switch (blockName) {
-            case "stone" -> "cobblestone";
-            case "grass_block" -> "dirt";
-            case "coal_ore" -> "coal";
-            case "deepslate_coal_ore" -> "coal";
-            case "diamond_ore" -> "diamond";
-            case "deepslate_diamond_ore" -> "diamond";
-            case "emerald_ore" -> "emerald";
-            case "deepslate_emerald_ore" -> "emerald";
-            case "redstone_ore" -> "redstone";
-            case "deepslate_redstone_ore" -> "redstone";
-            case "lapis_ore" -> "lapis_lazuli";
-            case "deepslate_lapis_ore" -> "lapis_lazuli";
-            case "nether_quartz_ore" -> "quartz";
-            case "nether_gold_ore" -> "gold_nugget";
-            case "iron_ore" -> "raw_iron";
-            case "deepslate_iron_ore" -> "raw_iron";
-            case "gold_ore" -> "raw_gold";
-            case "deepslate_gold_ore" -> "raw_gold";
-            case "copper_ore" -> "raw_copper";
-            case "deepslate_copper_ore" -> "raw_copper";
-            case "ancient_debris" -> "netherite_scrap";
-            case "snow_block" -> "snowball";
-            case "clay" -> "clay_ball";
-            case "stone_bricks" -> "stone_bricks";
-            case "wheat" -> "wheat";
-            case "beetroots" -> "beetroot";
-            case "carrots" -> "carrot";
-            case "potatoes" -> "potato";
-            case "melon" -> "melon_slice";
-            case "bookshelf" -> "book";
-            case "ice" -> "air";
-            case "blue_ice" -> "blue_ice";
-            case "packed_ice" -> "packed_ice";
-            case "glass", "glass_pane", "white_stained_glass" -> "air";
-            case "glowstone" -> "glowstone_dust";
-            case "sea_lantern" -> "prismarine_crystals";
-            case "leaves", "oak_leaves", "birch_leaves", "spruce_leaves",
-                 "jungle_leaves", "acacia_leaves", "dark_oak_leaves",
-                 "mangrove_leaves", "cherry_leaves", "pale_oak_leaves" -> "stick";
-            case "grass", "short_grass", "tall_grass", "fern" -> "air";
-            case "vine" -> "air";
-            case "water", "lava", "fire", "nether_portal", "end_portal" -> "air";
-            case "bedrock" -> "air";
-            default -> blockName;
+            case "glowstone" -> 4;
+            case "sea_lantern" -> 5;
+            default -> 0;
         };
+    }
+
+    /**
+     * 【#66】方块掉落：优先走**原版战利品表**（`json/minecraft/loot_table/blocks/<name>.json`），
+     * 表不存在时回退下面的手写实现（`-Dcharun.legacyBlockDrops=true` 强制回退）。
+     *
+     * <p>★★★ 为什么必须换掉手写路径：
+     * <ul>
+     *   <li>手写路径只有"主掉落名字映射 + 十几个 switch 特例"，**没有条件概念** ——
+     *       精准采集靠外层 `if (silk>0) 掉自己` 粗暴处理，于是"只有精准采集才掉"的方块
+     *       （玻璃/海晶灯/冰…）徒手也能掉，而"剪刀专属"（树叶/草/藤）只能靠 `rollLeavesDrop`
+     *       这一条特例；</li>
+     *   <li>时运是"统一加 `fortuneBonus()` 再按 `fortuneCap` 截断"，而原版每个表的公式不同
+     *       （`ore_drops` 乘算 / `uniform_bonus_count` 加算 / `binomial_with_bonus_count` 二项），
+     *       农作物和矿石的时运收益完全不是一回事；</li>
+     *   <li>`block_state_property` 表达的 `age`/`half` 分支（作物成熟度、双高植物上下半段）
+     *       在手写 switch 里是逐条硬编码的。</li>
+     * </ul>
+     */
+    // MARK_RICH_DROPS
+    /** 【#69】与 {@link #blockLootDrops} 同源，但保留组件（耐久/附魔/药水/改名）。 */
+    private static java.util.List<com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry>
+            blockLootDropsRich(String blockName, int state, int heldSlotId, int silk, int fortune) {
+        if (!Boolean.getBoolean("charun.legacyBlockDrops")) {
+            String table = "blocks/" + blockName;
+            if (com.CharunCore.server.worldgen.structure2.LootTableLoader.get(table) != null) {
+                com.CharunCore.server.worldgen.structure2.LootTableLoader.Ctx c =
+                        new com.CharunCore.server.worldgen.structure2.LootTableLoader.Ctx();
+                c.tool = heldSlotId > 0 ? BlockManager.itemIdToName(heldSlotId) : null;
+                c.silkTouch = silk;
+                c.fortune = fortune;
+                BlockStateHelper.BlockData bd = BlockStateHelper.getByState(state);
+                if (bd != null) c.blockProps = bd.parseState(state);
+                return com.CharunCore.server.worldgen.structure2.LootTableLoader.generateLoot(
+                        table, java.util.concurrent.ThreadLocalRandom.current().nextLong(), c);
+            }
+        }
+        java.util.List<com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry> out =
+                new java.util.ArrayList<>();
+        for (int[] pair : legacyBlockDrops(blockName, state, silk, fortune)) {
+            if (pair[0] <= 0 || pair[1] <= 0) continue;
+            String nm = BlockManager.itemIdToName(pair[0]);
+            if (nm != null) {
+                out.add(new com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry(nm, pair[1]));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 【#79】外部调用方（活塞破坏方块等）取方块掉落：无工具、无精准采集、无时运。
+     *
+     * <p>原版活塞对 `PushReaction.DESTROY` 的方块走 `level.destroyBlock(pos, true)`
+     * —— **会掉落物品**。项目此前直接 `setBlock(air)` ⇒ 火把/铁轨/花/雪被推掉就凭空消失。
+     */
+    public static java.util.List<int[]> blockDropsOf(String blockName, int state) {
+        return blockLootDrops(blockName, state, 0, 0, 0);
+    }
+
+    /** 只要 `(itemId, count)` 的旧视图（用例与老调用方用）。 */
+    private static java.util.List<int[]> blockLootDrops(String blockName, int state, int heldSlotId,
+                                                        int silk, int fortune) {
+        java.util.List<int[]> out = new java.util.ArrayList<>();
+        for (com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry e
+                : blockLootDropsRich(blockName, state, heldSlotId, silk, fortune)) {
+            int id = BlockManager.getItemIdByName(e.itemName);
+            if (id > 0 && e.count > 0) out.add(new int[]{id, e.count});
+        }
+        return out;
+    }
+
+    /** 手写回退路径（`-Dcharun.legacyBlockDrops=true` 或表缺失）。 */
+    private static java.util.List<int[]> legacyBlockDrops(String blockName, int state,
+                                                          int silk, int fortune) {
+        // ── 回退：手写实现 ──
+        if (silk > 0) {
+            int selfId = BlockManager.getItemIdByName(blockName);
+            return selfId > 0 ? java.util.List.of(new int[]{selfId, 1}) : java.util.List.of();
+        }
+        if (isLeaves(blockName)) {
+            int[] d = rollLeavesDrop(blockName, fortune);
+            return d[0] > 0 ? java.util.List.of(d) : java.util.List.of();
+        }
+        java.util.List<int[]> drops = rollBlockDrops(blockName, oldStateOrZero(state), fortune,
+                java.util.concurrent.ThreadLocalRandom.current());
+        if (fortune > 0 && BlockManager.isFortuneable(blockName)) {
+            int cap = fortuneCap(blockName);
+            for (int[] pair : drops) {
+                pair[1] += fortuneBonus(fortune);
+                if (cap > 0) pair[1] = Math.min(pair[1], cap);
+            }
+        }
+        return drops;
+    }
+
+    /** 回退路径需要 state；这里只是保持旧签名可读（旧实现只用它算作物 age）。 */
+    private static int oldStateOrZero(int state) { return state; }
+
+    /**
+     * 破坏方块的原版掉落掷骰, 返回 [itemId, count] 列表(作物会同时掉果实与种子)。
+     * 主掉落取自 blocks.json 的 drops 字段(stone->cobblestone、deepslate->cobbled_deepslate、
+     * wheat->wheat_seeds 等), 这里只补原表表达不了的机制: 砾石掉燧石概率、作物按 age 结算、
+     * 多数量方块(黏土 4/萤石 2-4/红石 4-5/青金石 4-8/铜矿 2-3/西瓜 3-7)以保证数量加成是"叠加"而非"替换"。
+     */
+    private static java.util.List<int[]> rollBlockDrops(String blockName, int state, int fortune,
+                                                       java.util.Random r) {
+        java.util.List<int[]> out = new java.util.ArrayList<>();
+        int age = cropAge(state);
+        String drop = BlockManager.getBlockDropItem(blockName);
+
+        switch (blockName) {
+            case "gravel": {
+                // 原版: 无精准 10% 掉燧石, 时运 I/II/III 提升为 14%/25%/100%(打火石/箭头的前置)
+                float flintChance = switch (Math.min(fortune, 3)) {
+                    case 1 -> 0.14f;
+                    case 2 -> 0.25f;
+                    case 3 -> 1.0f;
+                    default -> 0.10f;
+                };
+                addDrop(out, r.nextFloat() < flintChance ? "flint" : "gravel", 1);
+                return out;
+            }
+            case "wheat": {
+                if (age >= 7) {
+                    addDrop(out, "wheat", 1);
+                    addDrop(out, "wheat_seeds", 2 + r.nextInt(2));
+                } else {
+                    addDrop(out, "wheat_seeds", 1);
+                    if (r.nextFloat() < 0.33f) addDrop(out, "wheat_seeds", 1);
+                }
+                return out;
+            }
+            case "carrots", "potatoes": {
+                addDrop(out, blockName.equals("carrots") ? "carrot" : "potato",
+                    age >= 7 ? 1 + r.nextInt(3) : 1);
+                return out;
+            }
+            case "beetroots": {
+                if (age >= 3) addDrop(out, "beetroot", 1);
+                addDrop(out, "beetroot_seeds", age >= 3 ? 2 + r.nextInt(3) : 1);
+                return out;
+            }
+            case "nether_wart": {
+                addDrop(out, "nether_wart", age >= 3 ? 2 + r.nextInt(3) : 1);
+                return out;
+            }
+            case "cocoa": {
+                addDrop(out, "cocoa_beans", 1 + age);
+                return out;
+            }
+            case "sweet_berry_bush": {
+                addDrop(out, "sweet_berries", age >= 2 ? 2 : 1);
+                return out;
+            }
+            case "melon": {
+                addDrop(out, "melon_slice", 3 + r.nextInt(5));
+                return out;
+            }
+            case "clay": {
+                addDrop(out, "clay_ball", 4);
+                return out;
+            }
+            case "glowstone": {
+                addDrop(out, "glowstone_dust", 2 + r.nextInt(3));
+                return out;
+            }
+            case "sea_lantern": {
+                addDrop(out, "prismarine_crystals", 2);
+                return out;
+            }
+            case "snow_block": {
+                addDrop(out, "snowball", 4);
+                return out;
+            }
+            case "redstone_ore", "deepslate_redstone_ore": {
+                addDrop(out, "redstone", 4 + r.nextInt(2));
+                return out;
+            }
+            case "lapis_ore", "deepslate_lapis_ore": {
+                addDrop(out, "lapis_lazuli", 4 + r.nextInt(5));
+                return out;
+            }
+            case "copper_ore", "deepslate_copper_ore": {
+                addDrop(out, "raw_copper", 2 + r.nextInt(2));
+                return out;
+            }
+            case "nether_gold_ore", "gold_ore", "deepslate_gold_ore": {
+                addDrop(out, blockName.equals("nether_gold_ore") ? "gold_nugget" : "raw_gold",
+                    blockName.equals("nether_gold_ore") ? 2 + r.nextInt(5) : 1);
+                return out;
+            }
+            case "amethyst_cluster": {
+                addDrop(out, "amethyst_shard", 4);
+                return out;
+            }
+            case "short_grass", "grass", "tall_grass", "large_fern", "fern", "bush": {
+                // 原版草类 33% 掉小麦种子(种子是农业起点)
+                if (r.nextFloat() < 0.33f) addDrop(out, "wheat_seeds", 1);
+                if (blockName.equals("tall_grass") || blockName.equals("large_fern")) {
+                    if (r.nextFloat() < 0.33f) addDrop(out, "wheat_seeds", 1);
+                }
+                return out;
+            }
+            case "bookshelf": {
+                addDrop(out, "book", 3);
+                return out;
+            }
+            default: {
+                if (drop == null || drop.equals("air")) return out;
+                addDrop(out, drop, 1);
+                return out;
+            }
+        }
     }
 
     private static boolean isLeaves(String blockName) {
@@ -9299,49 +12808,24 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
     /** 原版主手基础攻击伤害 (含空手 1.0)。 */
     private static float getAttackDamage(String item) {
-        if (item == null) return 1.0f;
-        String n = item.startsWith("minecraft:") ? item.substring(10) : item;
-        return switch (n) {
-            case "wooden_sword", "golden_sword" -> 4.0f;
-            case "stone_sword" -> 5.0f;
-            case "iron_sword" -> 6.0f;
-            case "diamond_sword" -> 7.0f;
-            case "netherite_sword" -> 8.0f;
-            case "wooden_axe", "golden_axe" -> 7.0f;
-            case "stone_axe" -> 9.0f;
-            case "iron_axe", "diamond_axe" -> 9.0f;
-            case "netherite_axe" -> 10.0f;
-            case "wooden_pickaxe", "golden_pickaxe" -> 2.0f;
-            case "stone_pickaxe" -> 3.0f;
-            case "iron_pickaxe" -> 4.0f;
-            case "diamond_pickaxe" -> 5.0f;
-            case "netherite_pickaxe" -> 6.0f;
-            case "wooden_shovel", "golden_shovel" -> 2.5f;
-            case "stone_shovel" -> 3.5f;
-            case "iron_shovel" -> 4.5f;
-            case "diamond_shovel" -> 5.5f;
-            case "netherite_shovel" -> 6.5f;
-            case "trident" -> 9.0f;
-            case "mace" -> 7.0f;
-            default -> 1.0f;
-        };
+        // MARK_ITEM_COMBAT
+        // 【#76】改走逐物品表 `block/vanilla_item_attack.txt`（jar 导出，1505 件）。
+        //   旧手写 switch 缺**铜制全套 + 锄**，`mace` 写成 7.0（原版 6.0）。
+        return (float) com.CharunCore.server.utils.ItemCombat.attackDamage(item);
     }
 
-    /** 攻击冷却毫秒 = 1000 / attackSpeed。 */
+
+    /**
+     * 攻击冷却毫秒 = 1000 / attackSpeed。
+     *
+     * <p>★★【#76】改走逐物品表。旧手写分支的硬伤：**锄一律 250ms**（原版木锄 1.0 ⇒ 1000ms，
+     * 铁锄 3.0 ⇒ 333ms）、**铁/钻石斧 1000ms**（原版 0.9 ⇒ 1111ms）、
+     * **铜制工具全落 default 250ms**（原版 1.0~1.2）。
+     */
     private static float getAttackCooldownMs(String item) {
-        if (item == null) return 250.0f; // 4.0 attack speed
-        String n = item.startsWith("minecraft:") ? item.substring(10) : item;
-        if (n.endsWith("_sword")) return 625.0f;   // 1.6
-        if (n.endsWith("_axe")) {
-            if (n.startsWith("wooden") || n.startsWith("stone")) return 1250.0f; // 0.8
-            return 1000.0f;                        // 1.0
-        }
-        if (n.endsWith("_pickaxe")) return 833.0f; // 1.2
-        if (n.endsWith("_shovel")) return 1000.0f; // 1.0
-        if (n.endsWith("_hoe")) return 250.0f;
-        if (n.equals("trident")) return 909.0f;    // 1.1
-        if (n.equals("mace")) return 1666.0f;      // 0.6
-        return 250.0f;
+        double speed = com.CharunCore.server.utils.ItemCombat.attackSpeed(item);
+        if (speed <= 0) speed = 4.0;
+        return (float) (1000.0 / speed);
     }
 
     private static int getMobXp(Entity entity) {
@@ -9364,6 +12848,60 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         for (int i = 36; i <= 44; i++) order[k++] = i; // 快捷栏
         for (int i = 9; i <= 35; i++) order[k++] = i;  // 主背包
         return order;
+    }
+
+    /**
+     * 【测试】模拟玩家完整挖掘一次方块 —— 走与真实挖矿相同的全链路：
+     * {@code BlockBreakEvent} → 容器内容溢出 → 置空 → 广播 → 成就/统计 → 掉落物。
+     */
+    public void testBreakBlock(int x, int y, int z) { breakBlockAt(x, y, z); }
+
+    /** 【#87】无头测试入口：执行一条命令（`ctx = null`，与假玩家一致）。 */
+    public void testRunCommand(String cmd) { handleCommand(null, cmd); }
+
+    /** 【测试】把背包里的某物品挪到主手槽（模拟玩家切换手持物品）。 */
+    public void holdItem(int itemId) {
+        if (data == null) return;
+        int held = 36 + heldItemSlot;
+        if (data.inventoryIds[held] == itemId && data.inventoryCounts[held] > 0) return;
+        for (int i = 0; i < data.inventoryIds.length; i++) {
+            if (data.inventoryIds[i] == itemId && data.inventoryCounts[i] > 0) {
+                int ti = data.inventoryIds[held], tc = data.inventoryCounts[held];
+                data.inventoryIds[held] = data.inventoryIds[i];
+                data.inventoryCounts[held] = data.inventoryCounts[i];
+                data.inventoryIds[i] = ti; data.inventoryCounts[i] = tc;
+                return;
+            }
+        }
+        data.inventoryIds[held] = itemId;
+        data.inventoryCounts[held] = 1;
+    }
+
+    /** 【测试】模拟用打火石点燃指定位置（下界传送门）。 */
+    public boolean testIgnitePortal(int x, int y, int z) { return tryIgniteNetherPortal(x, y, z); }
+
+    /** 【测试】统计背包内某 item 的总数（跨全部槽位）。 */
+    public int countItem(int itemId) {
+        if (data == null || data.inventoryIds == null) return 0;
+        int n = 0;
+        for (int i = 0; i < data.inventoryIds.length; i++)
+            if (data.inventoryIds[i] == itemId) n += data.inventoryCounts[i];
+        return n;
+    }
+
+    /** 【测试】从背包扣除某 item 的指定数量；不足则返回 false 且不改动。 */
+    public boolean consumeItem(int itemId, int count) {
+        if (data == null || data.inventoryIds == null) return false;
+        if (count <= 0) return true;
+        if (countItem(itemId) < count) return false;
+        for (int i = 0; i < data.inventoryIds.length && count > 0; i++) {
+            if (data.inventoryIds[i] != itemId) continue;
+            int take = Math.min(data.inventoryCounts[i], count);
+            data.inventoryCounts[i] -= take;
+            count -= take;
+            if (data.inventoryCounts[i] <= 0) { data.inventoryIds[i] = 0; data.inventoryCounts[i] = 0; }
+        }
+        return true;
     }
 
     public void giveItem(int itemId, int count) {
@@ -9431,12 +12969,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             it.dim = this.currentDim;
             it.vx = 0; it.vy = 0.15; it.vz = 0;
             it.pickupDelay = 20;
-            if (!in.isEmpty()) {
-                it.itemEnchants = in.enchants().isEmpty() ? null : new java.util.HashMap<>(in.enchants());
-                it.itemPotion = in.potion();
-                it.itemCustomName = in.customName();
-                it.itemDamage = in.damage();
-            }
+            it.applyItemMeta(in);
             EntityManager.addEntity(it);
             return count - left;
         }
@@ -9483,8 +13016,105 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         sendSoundAt("minecraft:entity.fishing_bobber.throw", x, y + 1.0, z, 0.5f, 1.0f);
     }
 
-    /** 结算钓鱼战利品(简化原版 loot table: 鱼 65% / 垃圾 30% / 宝藏 5%)。 */
+    /**
+     * 原版 `FishingHook.calculateOpenWater`（字节码 `ddz.b(is)` 终裁）：
+     * 浮标周围 **5×4×5**（y = −1..2）逐层判定，每层必须**同质**，
+     * 且整体满足"**从下往上先水、后空气、不能反复**"：
+     * <pre>
+     *   for (dy = -1..2) {
+     *       t = 该层类型;
+     *       if (t == INVALID) return false;
+     *       if (t == ABOVE_WATER && prev == INVALID) return false;   // 第一层必须是水
+     *       if (t == INSIDE_WATER && prev == ABOVE_WATER) return false; // 空气下面不能再有水
+     *       prev = t;
+     *   }
+     *   return true;
+     * </pre>
+     * 单格类型：水 ⇒ INSIDE_WATER；空气/洞穴空气/睡莲 ⇒ ABOVE_WATER；其余 ⇒ INVALID。
+     * ★ 项目没有 flowing/source 之分，水一律按水源处理。
+     */
+    private boolean isOpenWater(int bx, int by, int bz) {
+        final int ABOVE = 0, INSIDE = 1, INVALID = 2;
+        int prev = INVALID;
+        for (int dy = -1; dy <= 2; dy++) {
+            int layer = -1;
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    int t = waterTypeAt(bx + dx, by + dy, bz + dz);
+                    if (layer < 0) layer = t;
+                    else if (layer != t) return false;   // 混合层 ⇒ INVALID
+                }
+            }
+            if (layer < 0) return false;
+            if (layer == INVALID) return false;
+            if (layer == ABOVE && prev == INVALID) return false;
+            if (layer == INSIDE && prev == ABOVE) return false;
+            prev = layer;
+        }
+        return true;
+    }
+
+    private int waterTypeAt(int wx, int wy, int wz) {
+        String n = BlockStateHelper.getName(WorldManager.getBlockState(currentDim, wx, wy, wz));
+        if (n == null) return 2;
+        if ("water".equals(n)) return 1;                                  // INSIDE_WATER
+        if ("air".equals(n) || "cave_air".equals(n) || "lily_pad".equals(n)) return 0;  // ABOVE_WATER
+        return 2;                                                          // INVALID
+    }
+
+    /**
+     * 结算钓鱼战利品。
+     *
+     * <p>★★★【#68】旧实现是"手写三段概率 + 段内等概率"：鱼 65% / 垃圾 30% / 宝藏 5%，
+     * 段内各物品**等概率**。原版 `gameplay/fishing` 完全不是这样：
+     * <ul>
+     *   <li>主表 **85 / 10 / 5**（fish / junk / treasure），且每条带 `quality`（-1 / -2 / +2）
+     *       —— 海之眷顾每级把 treasure 的权重 +2、junk −2；</li>
+     *   <li>子表内部**权重不等**：鱼是 cod 60 / salmon 25 / tropical_fish 2 / pufferfish 13，
+     *       旧实现四等分 ⇒ 河豚出现率 25% 而不是 13%，热带鱼 25% 而不是 2%；</li>
+     *   <li>宝藏池带 `in_open_water` 条件（浮标周围 5×4×5 必须全是水/空气且"先水后空气"），
+     *       旧实现无条件 5%。</li>
+     * </ul>
+     */
     private void grantFishingLoot() {
+        Entity bobEnt = fishingBobberEid >= 0
+                ? EntityManager.getEntities().get(fishingBobberEid) : null;
+        int bx = (int) Math.floor(bobEnt != null ? bobEnt.x : x);
+        int by = (int) Math.floor(bobEnt != null ? bobEnt.y : y);
+        int bz = (int) Math.floor(bobEnt != null ? bobEnt.z : z);
+        if (!Boolean.getBoolean("charun.legacyFishing")) {
+            com.CharunCore.server.worldgen.structure2.LootTableLoader.Ctx c =
+                    new com.CharunCore.server.worldgen.structure2.LootTableLoader.Ctx();
+            int heldSlot = 36 + heldItemSlot;
+            c.tool = BlockManager.itemIdToName(data.inventoryIds[heldSlot]);
+            // 原版 luck = 玩家 luck 属性 + 海之眷顾等级（项目无 luck 属性，取附魔等级）
+            c.luck = data.getSlotEnchant(heldSlot, BlockManager.getEnchantId("luck_of_the_sea"));
+            c.inOpenWater = isOpenWater(bx, by, bz);
+            java.util.List<com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry> rolled =
+                    com.CharunCore.server.worldgen.structure2.LootTableLoader.generateLoot(
+                            "gameplay/fishing",
+                            java.util.concurrent.ThreadLocalRandom.current().nextLong(), c);
+            boolean any = false;
+            for (com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry e : rolled) {
+                if (e.count <= 0) continue;
+                int id = BlockManager.getItemIdByName(e.itemName);
+                if (id <= 0) continue;
+                // 【#69】带组件（损坏的靴子/附魔弓/水息药水）
+                java.util.Map<Integer, Integer> ench = null;
+                if (e.enchants != null && !e.enchants.isEmpty()) {
+                    ench = new java.util.LinkedHashMap<>();
+                    for (java.util.Map.Entry<String, Integer> en : e.enchants.entrySet()) {
+                        int eid = BlockManager.getEnchantId(en.getKey());
+                        if (eid >= 0) ench.put(eid, en.getValue());
+                    }
+                }
+                giveItemWithData(id, e.count, ench, e.potion, e.customName, e.damage);
+                any = true;
+            }
+            if (any) sendSoundAt("minecraft:entity.fishing_bobber.splash", x, y + 1.0, z, 0.5f, 1.0f);
+            return;
+        }
+        // ── 旧实现（`-Dcharun.legacyFishing=true`）──
         double r = Math.random();
         String item;
         if (r < 0.05) {
@@ -9672,26 +13302,39 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         sendPacket(ctx, 0x26, pb -> { pb.writeByte(3); pb.writeFloat(dimGm); });
         sendCommandsPacket(ctx);
         final ChannelHandlerContext dimCtx = ctx;
-        ctx.executor().schedule(() -> {
-            if (dimCtx.channel().isActive() && !isDead && this.currentDim == targetDim) {
-                int lvl = Math.max(0, Math.min(4, opLevel()));
-                sendPacket(dimCtx, 0x22, pb -> {
-                    pb.writeInt(this.eid);
-                    pb.writeByte((byte) (24 + lvl));
-                });
-            }
-        }, 1, java.util.concurrent.TimeUnit.SECONDS);
+        // 【修复】ctx 可能为 null（玩家已断开，或无头测试的假玩家）。这个定时任务只是
+        // **延迟刷新实体元数据**的装饰性发包，但原先直接 ctx.executor() 会抛 NPE，
+        // 从而**中断后续全部逻辑** —— 包括坐标赋值(10574)与 buildReturnPortal(10583)，
+        // 表现为"维度变了但人没挪窝"。ctx 为空时跳过即可（它本就无处可发）。
+        if (ctx != null) {
+            ctx.executor().schedule(() -> {
+                if (dimCtx.channel().isActive() && !isDead && this.currentDim == targetDim) {
+                    int lvl = Math.max(0, Math.min(4, opLevel()));
+                    sendPacket(dimCtx, 0x22, pb -> {
+                        pb.writeInt(this.eid);
+                        pb.writeByte((byte) (24 + lvl));
+                    });
+                }
+            }, 1, java.util.concurrent.TimeUnit.SECONDS);
+        }
         // 成就系统：进入维度事件 (P12)
         AdvancementManager.onEnterDimension(this, dimName);
         EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerChangedWorldEvent(this, dimName));
         this.x = targetX + 0.5;
         this.z = targetZ + 0.5;
+        // #38: 从别的维度回主世界/末地时必须落到**露天地表**，不能自顶向下找"第一个洞"
+        // （那会先撞上洞穴顶板下的空腔 → 人被塞进洞里）。下界无天可露，保持原语义。
+        boolean wantSurface = targetDim == DimensionType.OVERWORLD
+                || targetDim == DimensionType.THE_END;
         this.y = endPlatformY > 0
                 ? endPlatformY
-                : findSafeArrivalY(targetDim, targetX, targetZ);
+                : findSafeArrivalY(targetDim, targetX, targetZ, wantSurface);
         this.fallDistance = 0.0f;
         this.isDead = false;
         this.portalTimer = -300;
+        // #26: 落在门前一格时，玩家并未站在门内 —— 重新武装，让他可以主动走回门里。
+        // （若退化成"门内落脚"的兜底分支，tick 里的 portalArmed 自会保持 false 防震荡。）
+        this.portalArmed = true;
 
         if (buildReturnPortal) {
             int[] existing = findNearbyPortal(targetDim, targetX, (int) this.y, targetZ, 64);
@@ -9701,27 +13344,26 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             } else {
                 buildNetherPortalFrame(targetDim, targetX, (int) this.y, targetZ);
             }
-            // 把玩家放在传送门"上方"，避免落在门内的传送门方块里被立即再次判定传送
-            // 玩家落在传送门方块上(门内), 才能正常踩门触发回主世界; 落地冷却由 portalTimer=-300 提供
-            this.x = px + 0.5;
-            this.z = pz + 0.5;
-            this.y = py + 1.0;
-            this.z = pz + 0.5;
+            // #26: 落点必须放在传送门**外侧**（门前一格），不能放进门的传送门方块里。
+            // 原版把实体放在门的"出口侧"，玩家走出来即可；项目此前把人塞进门内
+            // （py+1 且 XZ 就是门柱所在格），配合 portalTimer 冷却一过就反复传送，
+            // 表现为"进入传送门消失"。这里退到门前一格，并选一个可站立的落脚点；
+            // 实在找不到（被墙堵死）才退回门内，靠 portalArmed 兜底防震荡。
+            int[] stand = findStandableBesidePortal(targetDim, px, py, pz);
+            if (stand != null) {
+                this.x = stand[0] + 0.5;
+                this.y = stand[1];
+                this.z = stand[2] + 0.5;
+            } else {
+                this.x = px + 0.5;
+                this.y = py + 1.0;
+                this.z = pz + 0.5;
+            }
         }
 
         int tpId = ++this.teleportIdCounter;
-        sendPacket(ctx, 0x46, pb -> {
-            pb.writeVarInt(tpId);
-            pb.writeDouble(this.x);
-            pb.writeDouble(this.y);
-            pb.writeDouble(this.z);
-            pb.writeDouble(0);
-            pb.writeDouble(0);
-            pb.writeDouble(0);
-            pb.writeFloat(this.yaw);
-            pb.writeFloat(this.pitch);
-            pb.writeInt(0);
-        });
+        markTeleportPending(this.x, this.y, this.z);
+        sendPlayerPositionPacket(ctx, tpId, this.x, this.y, this.z);
 
         // 关键修复：维度切换/重生后必须发送 Game Event 13 (LEVEL_CHUNKS_LOAD_START)，
         // 否则客户端 ClientLevel 的 LevelLoadStatusManager 不会进入“等待玩家区块编译”状态，
@@ -9737,7 +13379,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         loadedChunks.clear();
         resetChunkSendQueue();
-        ctx.executor().execute(() -> sendInitialChunks(ctx));
+        // 【修复】ctx 为空时跳过异步发块（无头测试/已断开连接）。此处只是把区块投递到
+        // 玩家所属 event loop，ctx 为空说明没有真实连接可投递。
+        if (ctx != null) ctx.executor().execute(() -> sendInitialChunks(ctx));
     }
 
     /**
@@ -9750,113 +13394,409 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (this.currentDim != end) return;
 
         boolean onMainIsland = Math.abs(this.x) < 256 && Math.abs(this.z) < 256;
-        int tx, tz;
-        if (onMainIsland) {
-            tx = 1000; tz = 0;
+        // ★ #5：先看这扇门自己的 BE（原版 TheEndGatewayBlockEntity 的 ExitPortal/ExactTeleport）。
+        //   end_gateway_return 是 exact=true + exit=[100,50,0]，即"外岛 → 主岛"的返回门；
+        //   玩家自己搭的折跃门没有 BE，才退回随机落点。
+        int[] beExit = null;
+        boolean exact = false;
+        int[] gp = scanPortalBlockPos();
+        if (gp != null) {
+            Chunk gc = WorldManager.getChunk(this.currentDim, gp[0] >> 4, gp[2] >> 4);
+            org.cloudburstmc.nbt.NbtMap be = gc == null ? null
+                : gc.getBlockEntity(gp[0] & 15, gp[1], gp[2] & 15);
+            // 注意：NbtMap.getCompound 对缺失键返回**空 map 而非 null**，必须 containsKey 判定
+            if (be != null && be.containsKey("ExitPortal")) {
+                org.cloudburstmc.nbt.NbtMap ep = be.getCompound("ExitPortal");
+                if (ep != null && ep.containsKey("X")) {
+                    beExit = new int[]{ep.getInt("X"), ep.getInt("Y"), ep.getInt("Z")};
+                    exact = be.getByte("ExactTeleport") != 0;
+                }
+            }
+        }
+        int tx, tz, exitY;
+        if (beExit != null) {
+            java.util.Random r = new java.util.Random(
+                java.util.concurrent.ThreadLocalRandom.current().nextLong());
+            // 非 exact：在 exit 附近 ±3 格抖动（原版 findExitPosition 的近似）
+            tx = beExit[0] + (exact ? 0 : r.nextInt(7) - 3);
+            tz = beExit[2] + (exact ? 0 : r.nextInt(7) - 3);
+            exitY = beExit[1];
         } else {
-            tx = 0; tz = 0;
+            // 原版每个 gateway 出口都是随机点; 曾硬编码成固定 (1000,0)/(4,0)
+            // -> 所有外岛门户都把玩家扔到同一个地方, End 探索等于没有出口网络。
+            java.util.Random r = new java.util.Random(
+                java.util.concurrent.ThreadLocalRandom.current().nextLong());
+            int[] exit = onMainIsland
+                ? EndDragonFight.randomOuterExit(r)
+                : EndDragonFight.randomGatewayExit(r);
+            tx = exit[0];
+            tz = exit[2];
+            exitY = exit[1];
         }
 
-        int landY;
-        if (onMainIsland) {
-            landY = buildGatewayLandingPlatform(end, tx, tz);
-        } else {
-            landY = EndDragonFight.getPodiumY() + 1;
-            // 主岛落点不能落在传送门方块里, 稍微偏出中心
-            tx = 4; tz = 0;
+        // ★★★【#199】落点区块**没加载**时绝不能直接算落点。
+        //   世界 tick 线程里 `getBlockState` 读未加载区块恒为 0、`setBlock` 是空操作
+        //   （见 WorldManager.getChunk 的 isTickThread 分支）⇒ 旧实现会得到
+        //   surface = -1 → padY 兜底 74，平台一块也写不进去，然后把玩家 tp 到 y=75
+        //   **虚空正中**（实机「折跃门把我干进虚空」）。现在改为：
+        //   先记下目的地，丢 IO 线程预载区块，由 tickSurvival 每刻重试，加载完成再真传。
+        if (!WorldManager.isChunkCached(end, gwKey(tx >> 4, tz >> 4))) {
+            beginGatewayPendingTeleport(end, tx, tz, exitY, exact);
+            return;
         }
+        applyGatewayTeleport(ctx, end, tx, tz, exitY);
+    }
 
-        this.x = tx + 0.5;
-        this.y = landY;
-        this.z = tz + 0.5;
-        this.fallDistance = 0.0f;
+    // ---------------------------------------------------------------------
+    // 【#199】折跃门传送的"等区块"状态机
+    //
+    // 折跃门落点在半径 96~1000 的环上，那一列区块几乎必然没加载。tick 线程既不能读
+    // 地形也不能写平台，所以必须把传送拆成两步：
+    //   ① 记目的地 + 丢 IO 线程 getChunk（会生成地形与 feature）
+    //   ② tickSurvival 每刻检查缓存，一就绪就落地（按**真实地形高度**落，不再猜 y=75）
+    // 超时（600 tick = 30s）则放弃并提示，绝不再往虚空里扔人。
+    // ---------------------------------------------------------------------
+    private boolean gwPending = false;
+    private int gwTx, gwTz, gwExitY, gwWaitTicks;
+    private boolean gwExact;
 
-        int tpId = ++this.teleportIdCounter;
-        sendPacket(ctx, 0x46, pb -> {
-            pb.writeVarInt(tpId);
-            pb.writeDouble(this.x);
-            pb.writeDouble(this.y);
-            pb.writeDouble(this.z);
-            pb.writeDouble(0); pb.writeDouble(0); pb.writeDouble(0);
-            pb.writeFloat(this.yaw);
-            pb.writeFloat(this.pitch);
-            pb.writeInt(0);
-        });
-        sendSoundAt("minecraft:block.end_gateway.spawn", this.x, this.y, this.z, 1.0f, 1.0f);
+    /** 沿径向外推找陆地的状态：方向单位向量 + 当前半径（每次 +16 = 一个区块）。 */
+    private double gwDirX, gwDirZ;
+    private int gwRadius;
+    private boolean gwLoadQueued;
 
-        resetChunkSendQueue();
-        ctx.executor().execute(() -> sendInitialChunks(ctx));
+    /**
+     * 记录待完成的折跃门传送，并让 IO 线程去生成目标区块。
+     *
+     * <p>★【#199】不只要"加载目标区块"，还要**沿径向外推找真正的陆地**：
+     * 原版 `TheEndGatewayBlockEntity.findExitPosition` 从 1024 格外开始，
+     * 跳过"非空 chunk"再跳过"空 chunk"，落在**虚空与陆地的交界**；
+     * 我们的末地外岛稀疏，1024 处八个方向只有 2 个有地（实测），
+     * 光按 1024 直接落点仍会掉虚空。这里用同样的思路做成异步状态机。
+     */
+    private void beginGatewayPendingTeleport(DimensionType end, int tx, int tz, int exitY, boolean exact) {
+        gwPending = true;
+        gwTx = tx; gwTz = tz; gwExitY = exitY; gwExact = exact;
+        gwWaitTicks = 0;
+        gwLoadQueued = false;
+        double len = Math.hypot(tx, tz);
+        if (len < 1.0E-3) {
+            double a = java.util.concurrent.ThreadLocalRandom.current().nextDouble() * Math.PI * 2.0;
+            gwDirX = Math.cos(a); gwDirZ = Math.sin(a);
+        } else {
+            gwDirX = tx / len; gwDirZ = tz / len;
+        }
+        double rad = Math.hypot(tx, tz);
+        gwRadius = exact ? (int) rad : 1024;
+        final int cx = (int) Math.floor(gwDirX * gwRadius) >> 4;
+        final int cz = (int) Math.floor(gwDirZ * gwRadius) >> 4;
+        WorldManager.getIoExecutor().execute(() -> WorldManager.getChunk(end, cx, cz));
+        if (ctx != null) {
+            sendActionBar("§7折跃门正在定位落点…");
+        }
+    }
+
+    /** 每 tick 推进待完成的传送（由 tickSurvival 调用）。 */
+    private void tickPendingGatewayTeleport() {
+        if (!gwPending) return;
+        DimensionType end = DimensionType.THE_END;
+        int px, pz;
+        if (gwExact) {
+            px = gwTx; pz = gwTz;
+        } else {
+            px = (int) Math.floor(gwDirX * gwRadius);
+            pz = (int) Math.floor(gwDirZ * gwRadius);
+        }
+        if (!WorldManager.isChunkCached(end, gwKey(px >> 4, pz >> 4))) {
+            if (!gwLoadQueued) {
+                final int cx = px >> 4, cz = pz >> 4;
+                gwLoadQueued = true;
+                WorldManager.getIoExecutor().execute(() -> WorldManager.getChunk(end, cx, cz));
+            }
+            if (++gwWaitTicks > 1200) {
+                gwPending = false;
+                if (ctx != null) sendActionBar("§c折跃门落点区块加载超时，已就地传送");
+                applyGatewayTeleport(ctx, end, px, pz, gwExitY);
+            }
+            return;
+        }
+        gwLoadQueued = false;
+        gwWaitTicks = 0;
+        if (gwExact || chunkHasLand(end, px >> 4, pz >> 4)) {
+            gwPending = false;
+            applyGatewayTeleport(ctx, end, px, pz, gwExitY);
+            return;
+        }
+        // 这一块是空海：沿径向外推一个区块再试（最多到 2200 格）
+        gwRadius += 16;
+        if (gwRadius > 2200) {
+            gwPending = false;
+            int fx = (int) Math.floor(gwDirX * 1024), fz = (int) Math.floor(gwDirZ * 1024);
+            applyGatewayTeleport(ctx, end, fx, fz, gwExitY);   // 走"铺平台"兜底
+        }
+    }
+
+    /** 该区块里有没有"陆地"（任意一列在 y 30..120 之间有非空气方块）。 */
+    private static boolean chunkHasLand(DimensionType dim, int cx, int cz) {
+        Chunk c = WorldManager.getChunkCached(dim, cx, cz);
+        if (c == null) return false;
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                for (int y = 120; y >= 30; y--) {
+                    if (c.getBlock(x, y, z) != 0) return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
-     * Ensure the outer-island arrival area is safe: a 5x5 end_stone pad plus a return gateway.
-     * Returns the Y the player should stand on.
+     * 真正落地：按**已加载的地形**找可站立高度，必要时补一小块平台，然后发传送包。
+     *
+     * <p>精确门（`ExactTeleport=1`）不建平台 —— 原版那些落点本就存在（主岛基岩台）。
      */
-    private int buildGatewayLandingPlatform(DimensionType dim, int cx, int cz) {
+    private void applyGatewayTeleport(io.netty.channel.ChannelHandlerContext ctx,
+                                      DimensionType end, int tx, int tz, int exitY) {
+        int landY = buildGatewayLandingPlatform(end, tx, tz, exitY);
+        // 若目标列本身是虚空，落地时已被环形外扩挪到最近的有地列
+        this.x = gwLandX + 0.5;
+        this.y = landY;
+        this.z = gwLandZ + 0.5;
+        this.fallDistance = 0.0f;
+
+        final int tpId = ++this.teleportIdCounter;
+        markTeleportPending(this.x, this.y, this.z);
+        final double fx = this.x, fy = this.y, fz = this.z;
+        sendPlayerPositionPacket(ctx, tpId, fx, fy, fz);
+        sendSoundAt("minecraft:block.end_gateway.spawn", this.x, this.y, this.z, 1.0f, 1.0f);
+
+        resetChunkSendQueue();
+        // 【修复】同上：ctx 为空时无连接可投递，跳过异步发块。
+        if (ctx != null) ctx.executor().execute(() -> sendInitialChunks(ctx));
+    }
+
+    /** 落点正下方 1~3 格内是否有可站立的固体（精确折跃门落点的兜底判定）。 */
+    private static boolean solidLanding(DimensionType dim, int x, int y, int z) {
+        int st = WorldManager.getBlockState(dim, x, y, z);
+        if (st == 0) return false;
+        String n = BlockStateHelper.getName(st);
+        if (n == null) return false;
+        if (n.contains("air") || n.contains("water") || n.contains("lava")) return false;
+        // 上两格要能站人（否则落进 chorus 树干/末地石堆里）
+        int up1 = WorldManager.getBlockState(dim, x, y + 1, z);
+        int up2 = WorldManager.getBlockState(dim, x, y + 2, z);
+        return passable(up1) && passable(up2);
+    }
+
+    private static boolean passable(int st) {
+        if (st == 0) return true;
+        String n = BlockStateHelper.getName(st);
+        return n != null && (n.contains("air") || n.equals("water"));
+    }
+
+    /**
+     * 折跃门落点：**按已加载的真实地形**决定站立高度，必要时补一小块平台 + 返程门。
+     *
+     * <p>★【#199】旧实现只在 {@code (cx,cz)} 这一列从顶往下找第一个非空方块，且
+     * {@code getBlockState} 对未加载区块恒返回 0 ⇒ `surface = -1` → 兜底 y=74，
+     * 而 tick 线程的 `setBlock` 对未加载区块是空操作 ⇒ **平台没建成，人被 tp 进虚空**。
+     * 现在调用方保证区块已加载（见 {@code beginGatewayPendingTeleport}），并且：
+     * <ol>
+     *   <li>先看目标列 preferY 上下有没有"可站立的固体顶面"；</li>
+     *   <li>没有就按环形向外扩 16 格（33×33，与原版 `a(dvt,pos,16,true)` 一致）找最近的一列；</li>
+     *   <li>真的一块地都没有（纯虚空）才在 y=75 铺 5×5 末地石 —— 此时区块已加载，
+     *       写入一定生效，是"安全兜底"而非"空操作"。</li>
+     * </ol>
+     *
+     * @param preferY BE 里 `ExitPortal` 给的期望高度（精确门就是它）
+     * @return 玩家应站立的 Y（脚底）
+     */
+    private int buildGatewayLandingPlatform(DimensionType dim, int cx, int cz, int preferY) {
         int endStone = BlockStateHelper.getDefault("end_stone");
-        int bedrock = BlockStateHelper.getDefault("bedrock");
         int gateway = BlockStateHelper.getDefault("end_gateway");
 
-        int surface = -1;
-        for (int y = dim.minY + dim.height - 2; y > dim.minY; y--) {
-            if (WorldManager.getBlockState(dim, cx, y, cz) != 0) { surface = y; break; }
+        int topY = Math.min(dim.minY + dim.height - 2, Math.max(preferY + 24, 90));
+        int groundX = cx, groundZ = cz, surface = -1;
+        // 环形外扩（半径 0..8，切比雪夫环）找最近的有地列的列
+        for (int r = 0; r <= 16 && surface < 0; r++) {
+            for (int dx = -r; dx <= r && surface < 0; dx++) {
+                for (int dz = -r; dz <= r && surface < 0; dz++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
+                    int x = cx + dx, z = cz + dz;
+                    for (int y = topY; y > dim.minY + 1; y--) {
+                        if (solidLanding(dim, x, y, z)) {   // 该格是固体（且上方不是固体）
+                            surface = y;
+                            groundX = x; groundZ = z;
+                            break;
+                        }
+                    }
+                }
+            }
         }
-        int padY = surface >= 0 ? surface : 74;
 
-        if (surface < 0) {
+        int padY;
+        if (surface >= 0) {
+            padY = surface;
+        } else if (Boolean.getBoolean("charun.legacyGatewayVoid")) {
+            // 纯虚空旧逻辑：仅 5×5 方块
+            padY = 75;
             for (int dx = -2; dx <= 2; dx++) {
                 for (int dz = -2; dz <= 2; dz++) {
                     WorldManager.setBlock(dim, cx + dx, padY, cz + dz, endStone);
+                    broadcastBlockChange(dim, cx + dx, padY, cz + dz, endStone);
                 }
             }
+        } else {
+            // 原版 EndIslandFeature：按随机半径生成的倒圆锥台阶小岛
+            padY = 74;
+            java.util.Random r = new java.util.Random(cx * 341873128712L ^ cz * 132897987541L);
+            float radius = r.nextInt(3) + 4.0f;
+            int dyLayer = 0;
+            while (radius > 0.5f) {
+                int rMin = (int) Math.floor(-radius);
+                int rMax = (int) Math.ceil(radius);
+                for (int dx = rMin; dx <= rMax; dx++) {
+                    for (int dz = rMin; dz <= rMax; dz++) {
+                        if ((float) (dx * dx + dz * dz) <= (radius + 1.0f) * (radius + 1.0f)) {
+                            WorldManager.setBlock(dim, cx + dx, padY + dyLayer, cz + dz, endStone);
+                            broadcastBlockChange(dim, cx + dx, padY + dyLayer, cz + dz, endStone);
+                        }
+                    }
+                }
+                radius -= r.nextInt(2) + 0.5f;
+                dyLayer--;
+            }
         }
-        for (int dx = -2; dx <= 2; dx++) {
-            for (int dz = -2; dz <= 2; dz++) {
+
+        // 落点上方 3 格清空（外岛可能落进 chorus 树/末地石堆里）
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
                 for (int dy = 1; dy <= 3; dy++) {
-                    if (WorldManager.getBlockState(dim, cx + dx, padY + dy, cz + dz) != 0) {
-                        WorldManager.setBlock(dim, cx + dx, padY + dy, cz + dz, 0);
+                    int st = WorldManager.getBlockState(dim, groundX + dx, padY + dy, groundZ + dz);
+                    if (st != 0) {
+                        WorldManager.setBlock(dim, groundX + dx, padY + dy, groundZ + dz, 0);
+                        broadcastBlockChange(dim, groundX + dx, padY + dy, groundZ + dz, 0);
                     }
                 }
             }
         }
 
-        // 返程网关: 悬在落点旁边的基岩座上
-        int gx = cx + 4, gy = padY + 3, gz = cz;
+        // 返程网关：立在落点旁边（同一列已加载，能真的建出来）
+        int gx = groundX + 4, gy = padY + 1, gz = groundZ;
         if (gateway > 0
                 && !"end_gateway".equals(BlockStateHelper.getName(
                         WorldManager.getBlockState(dim, gx, gy, gz)))) {
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    for (int dy = -1; dy <= 1; dy++) {
-                        if (dx == 0 && dz == 0 && dy == 0) continue;
-                        WorldManager.setBlock(dim, gx + dx, gy + dy, gz + dz, bedrock);
-                    }
-                }
-            }
-            WorldManager.setBlock(dim, gx, gy, gz, gateway);
+            com.CharunCore.server.world.entity.EndDragonFight.placeReturnGateway(dim, gx, gy, gz);
+        }
+
+        // 落点被外扩挪过（原列是虚空）时，把玩家放到真的那块地上
+        if (groundX != cx || groundZ != cz) {
+            this.gwLandX = groundX;
+            this.gwLandZ = groundZ;
+        } else {
+            this.gwLandX = cx;
+            this.gwLandZ = cz;
         }
         return padY + 1;
     }
 
+    /** 落点被"环形外扩"挪动后的实际列（applyGatewayTeleport 用）。 */
+    private int gwLandX, gwLandZ;
+
+    /** 【#199 用例】跑一次落点计算，返回 {实际x, 站立y, 实际z}（不传送）。 */
+    public int[] testGatewayLanding(int tx, int tz, int exitY) {
+        int y = buildGatewayLandingPlatform(DimensionType.THE_END, tx, tz, exitY);
+        return new int[]{gwLandX, y, gwLandZ};
+    }
+
+    private static long gwKey(int cx, int cz) {
+        return ((long) cx << 32) | (cz & 0xFFFFFFFFL);
+    }
+
     /** Search for an existing nether_portal block within a cube radius. Returns {x,y,z} or null. */
+    /**
+     * 就近寻找已有传送门。曾用 radius×radius×65 全量 WorldManager.getBlockState,
+     * 在 Netty 通道线程上一次触发 ~108 万次方块查询并同步生成 ~17×17 个区块,
+     * 每次进下界都会把 tick 循环卡住数秒。现在:
+     *   - 只读已缓存区块(getBlockStateCached, 未加载直接跳过, 不触发生成)
+     *   - 按切比雪夫半径由内向外扩散, 找到第一个就返回(即"最近", 且命中时几乎零开销)
+     */
+    /**
+     * 破坏方块后校验邻近的下界传送门。原版门框不再完整时会清掉传送门方块;
+     * 曾完全不校验 -> 拆掉一角黑曜石的传送门依旧能传送, 门框可以只有一半。
+     */
+    private void invalidatePortalIfFrameBroken(int x, int y, int z) {
+        int[][] dirs = {{1,0,0},{-1,0,0},{0,0,1},{0,0,-1},{0,1,0},{0,-1,0}};
+        for (int[] d : dirs) {
+            int px = x + d[0], py = y + d[1], pz = z + d[2];
+            int st = WorldManager.getBlockStateCached(this.currentDim, px, py, pz);
+            if (st == 0) continue;
+            if (!"nether_portal".equals(BlockStateHelper.getName(st))) continue;
+            clearPortalIfFrameBroken(px, py, pz, st);
+            return;
+        }
+    }
+
+    /** 由一个传送门方块推出整个门矩形, 门框非全黑曜石则清空矩形。 */
+    private void clearPortalIfFrameBroken(int px, int py, int pz, int state) {
+        boolean alongX = "x".equals(BlockStateHelper.getProp(state, "axis"));
+        int stepX = alongX ? 1 : 0, stepZ = alongX ? 0 : 1;
+        int minW = 0, maxW = 0, minY = 0, maxY = 0;
+        while (isPortalAt(px + (minW - 1) * stepX, py, pz + (minW - 1) * stepZ)) minW--;
+        while (isPortalAt(px + (maxW + 1) * stepX, py, pz + (maxW + 1) * stepZ)) maxW++;
+        while (isPortalAt(px, py + minY - 1, pz)) minY--;
+        while (isPortalAt(px, py + maxY + 1, pz)) maxY++;
+
+        int obsidian = BlockStateHelper.getDefault("obsidian");
+        boolean intact = true;
+        for (int w = minW - 1; w <= maxW + 1 && intact; w++) {
+            if (WorldManager.getBlockStateCached(this.currentDim,
+                    px + w * stepX, py + minY - 1, pz + w * stepZ) != obsidian) intact = false;
+            if (WorldManager.getBlockStateCached(this.currentDim,
+                    px + w * stepX, py + maxY + 1, pz + w * stepZ) != obsidian) intact = false;
+        }
+        for (int h = minY; h <= maxY && intact; h++) {
+            if (WorldManager.getBlockStateCached(this.currentDim,
+                    px + (minW - 1) * stepX, py + h, pz + (minW - 1) * stepZ) != obsidian) intact = false;
+            if (WorldManager.getBlockStateCached(this.currentDim,
+                    px + (maxW + 1) * stepX, py + h, pz + (maxW + 1) * stepZ) != obsidian) intact = false;
+        }
+        if (intact) return;
+
+        for (int w = minW; w <= maxW; w++) {
+            for (int h = minY; h <= maxY; h++) {
+                int bx = px + w * stepX, bz = pz + w * stepZ, by = py + h;
+                if (!isPortalAt(bx, by, bz)) continue;
+                WorldManager.setBlock(this.currentDim, bx, by, bz, 0);
+                broadcastBlockChange(this.currentDim, bx, by, bz, 0);
+            }
+        }
+    }
+
+    private boolean isPortalAt(int x, int y, int z) {
+        int st = WorldManager.getBlockStateCached(this.currentDim, x, y, z);
+        return st != 0 && "nether_portal".equals(BlockStateHelper.getName(st));
+    }
+
     private int[] findNearbyPortal(DimensionType dim, int cx, int cy, int cz, int radius) {
-        int portalId = BlockStateHelper.getDefault("nether_portal");
-        int best = Integer.MAX_VALUE;
-        int[] found = null;
-        for (int dx = -radius; dx <= radius; dx += 1) {
-            for (int dz = -radius; dz <= radius; dz += 1) {
-                for (int dy = -32; dy <= 32; dy++) {
-                    int bx = cx + dx, by = cy + dy, bz = cz + dz;
-                    if (by <= dim.minY || by >= dim.minY + dim.height - 1) continue;
-                    int st = WorldManager.getBlockState(dim, bx, by, bz);
-                    if (st == 0) continue;
-                    if (!"nether_portal".equals(BlockStateHelper.getName(st))) continue;
-                    int d = dx * dx + dy * dy + dz * dz;
-                    if (d < best) { best = d; found = new int[]{bx, by, bz}; }
+        int yLo = Math.max(dim.minY + 1, cy - 32);
+        int yHi = Math.min(dim.minY + dim.height - 2, cy + 32);
+        for (int r = 0; r <= radius; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    // 只扫本圈边界, 内圈已在更小的 r 处理过
+                    if (r > 0 && Math.abs(dx) != r && Math.abs(dz) != r) continue;
+                    for (int by = yLo; by <= yHi; by++) {
+                        int st = WorldManager.getBlockStateCached(dim, cx + dx, by, cz + dz);
+                        if (st == 0) continue;
+                        // nether_portal 有 axis=x/z 两种状态, 必须按方块名比较而非状态 id
+                        if (!"nether_portal".equals(BlockStateHelper.getName(st))) continue;
+                        return new int[]{cx + dx, by, cz + dz};
+                    }
                 }
             }
         }
-        return found;
+        return null;
     }
 
     /** Build a 4x5 obsidian frame with a lit portal interior, oriented on the X axis. */
@@ -9884,20 +13824,124 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
-    /** Find a safe Y to arrive at: 2 air blocks above a solid floor, building a platform if needed. */
-    private double findSafeArrivalY(DimensionType dim, int bx, int bz) {
-        int top = dim == DimensionType.THE_NETHER ? 120 : dim.minY + dim.height - 2;
-        int bottom = dim.minY + 1;
-        for (int yy = top; yy > bottom; yy--) {
-            int floor = WorldManager.getBlockState(dim, bx, yy - 1, bz);
-            if (floor == 0) continue;
-            String fn = BlockStateHelper.getName(floor);
-            if (fn != null && (fn.contains("water") || fn.contains("lava"))) continue;
-            if (WorldManager.getBlockState(dim, bx, yy, bz) == 0
-                    && WorldManager.getBlockState(dim, bx, yy + 1, bz) == 0) {
-                return yy;
+    /**
+     * #26: 在传送门 (px,py,pz) 周围找一个"不在门里"的可站立落脚点。
+     *
+     * <p>{@code buildNetherPortalFrame} 造的门是 {@code axis=x}（门的平面横跨 X 轴、
+     * 开口朝 ±Z），传送门方块位于 {@code z = pz} 那一列。因此玩家必须被放到
+     * {@code pz±2}（门外一格），而不是门内。
+     *
+     * <p>返回 {x, y, z}（y 为脚所在格，double 化的整数高度）；找不到返回 null。
+     */
+    private int[] findStandableBesidePortal(DimensionType dim, int px, int py, int pz) {
+        // 优先脚下高度，其次上一层（门前地面可能高/低一格）
+        for (int dz : new int[]{-2, 2}) {
+            for (int dy : new int[]{0, 1, -1}) {
+                int tx = px, tz = pz + dz, ty = py + dy;
+                if (WorldManager.getBlockState(dim, tx, ty, tz) == 0
+                        && WorldManager.getBlockState(dim, tx, ty + 1, tz) == 0
+                        && WorldManager.getBlockState(dim, tx, ty - 1, tz) != 0) {
+                    return new int[]{tx, ty, tz};
+                }
             }
         }
+        // 退一步：门前一格是空气但脚下没实心（悬空）→ 铺一块石头再站上去
+        for (int dz : new int[]{-2, 2}) {
+            int tx = px, tz = pz + dz, ty = py;
+            if (WorldManager.getBlockState(dim, tx, ty, tz) == 0
+                    && WorldManager.getBlockState(dim, tx, ty + 1, tz) == 0) {
+                int stone = BlockStateHelper.getDefault("stone");
+                WorldManager.setBlock(dim, tx, ty - 1, tz, stone);
+                broadcastBlockChange(dim, tx, ty - 1, tz, stone);
+                return new int[]{tx, ty, tz};
+            }
+        }
+        return null;
+    }
+
+    /**
+     * #38: 在 tick 线程上探测落点前，必须保证目标区块**已真正加载**。
+     *
+     * <p>tick 线程的 {@code getBlockState} 走缓存只读分支，未加载区块返回 air；
+     * 若不做这一步，{@code findSafeArrivalY} 会对着一根"全空气柱"扫描，
+     * 找不到任何地面，最终掉进兜底平台分支（主世界 y=70 —— 地表以下的洞穴）。
+     *
+     * <p>实现要点：临时清除 tick 线程标记再调用 {@code WorldManager.getChunk}，
+     * 让它走正常的生成/读盘路径；随后恢复标记，避免把本方法变成"tick 线程可生成区块"
+     * 的后门（那条约束是 BUG7 的修复成果，必须保留）。
+     */
+    private void ensureChunkLoadedForArrival(DimensionType dim, int bx, int bz) {
+        int cx = bx >> 4, cz = bz >> 4;
+        if (WorldManager.isChunkCached(dim, ((long) cx << 32) | (cz & 0xFFFFFFFFL))) return;
+        boolean wasTick = WorldManager.isOnTickThread();
+        try {
+            if (wasTick) WorldManager.unmarkTickThread();
+            WorldManager.getChunk(dim, cx, cz);
+            // 让该区块的 feature 也落地，否则落点算完后 feature 再补生成会把人埋掉
+            WorldManager.generateFeatures(dim, cx, cz);
+        } catch (Exception e) {
+            System.out.println("[传送] 目标区块 (" + cx + "," + cz + "," + dim.key
+                    + ") 预加载失败: " + e);
+        } finally {
+            if (wasTick) WorldManager.markTickThread();
+        }
+    }
+
+    /** Find a safe Y to arrive at: 2 air blocks above a solid floor, building a platform if needed. */
+    private double findSafeArrivalY(DimensionType dim, int bx, int bz) {
+        return findSafeArrivalY(dim, bx, bz, false);
+    }
+
+    /**
+     * 在 (bx,bz) 这一柱里找一个"可以站人"的 y（脚所在格）。
+     *
+     * <p><b>#38 主因（实测确认）</b>：本方法常在**世界 tick 线程**上被调用（维度传送/
+     * 复活）。tick 线程里 {@link WorldManager#getBlockState} 会退化成
+     * {@code getBlockStateCached} —— **未加载区块一律返回 0(air)**。于是整根柱子扫下来
+     * 块块都是 air，循环一个都没命中，直接掉进底部的"兜底平台"分支：
+     * 在主世界 y=70 处凭空垒一块石头平台，玩家就被"传送进了洞穴"（y=70 在地表以下）。
+     *
+     * <p>因此这里**必须先强制加载目标区块**再做扫描。维度传送/复活是低频操作，
+     * 同步加载一个区块的代价可以接受；不加载就永远只能得到错误的 air 柱。
+     *
+     * <p>{@code isSurface == true} 时只接受**露天地表**（柱中最高固体块的正上方），
+     * 对齐原版的 {@code MOTION_BLOCKING} 高度图语义；{@code false} 时保留
+     * 自顶向下找第一个开口的原语义（末地平台/下界等本身就处于封闭空间的落点）。
+     */
+    private double findSafeArrivalY(DimensionType dim, int bx, int bz, boolean isSurface) {
+        // ★ #38: 先确保目标区块已加载，否则 tick 线程下整柱读出来全是 air。
+        ensureChunkLoadedForArrival(dim, bx, bz);
+
+        int top = dim == DimensionType.THE_NETHER ? 120 : dim.minY + dim.height - 2;
+        int bottom = dim.minY + 1;
+
+        if (isSurface) {
+            // 从最高点向下找**第一块**固体：它上方就是露天地表。
+            for (int yy = top; yy > bottom; yy--) {
+                int floor = WorldManager.getBlockState(dim, bx, yy - 1, bz);
+                if (floor == 0) continue;
+                String fn = BlockStateHelper.getName(floor);
+                if (fn != null && (fn.contains("water") || fn.contains("lava"))) continue;
+                // 脚格与头格都必须可通行，否则继续往下（例如最高块上方恰好卡着树干）
+                if (WorldManager.getBlockState(dim, bx, yy, bz) == 0
+                        && WorldManager.getBlockState(dim, bx, yy + 1, bz) == 0) {
+                    return yy;
+                }
+            }
+            // 整柱没有空腔（例如被完全填实）→ 落到兜底平台逻辑
+        } else {
+            for (int yy = top; yy > bottom; yy--) {
+                int floor = WorldManager.getBlockState(dim, bx, yy - 1, bz);
+                if (floor == 0) continue;
+                String fn = BlockStateHelper.getName(floor);
+                if (fn != null && (fn.contains("water") || fn.contains("lava"))) continue;
+                if (WorldManager.getBlockState(dim, bx, yy, bz) == 0
+                        && WorldManager.getBlockState(dim, bx, yy + 1, bz) == 0) {
+                    return yy;
+                }
+            }
+        }
+
         int platformY = dim == DimensionType.THE_END ? 64
                 : (dim == DimensionType.THE_NETHER ? 70 : 70);
         int plat = BlockStateHelper.getDefault(
@@ -9945,21 +13989,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private void broadcastMetadata() {
         for (NetworkHandler h : players.values()) {
             if (h == this || h.ctx == null) continue;
-            h.sendPacket(h.ctx, 0x61, pb -> { // entity_metadata/set_entity_data=0x61 (0x62=attach_entity/set_entity_link 栓绳包,固定 8 字节 2×i32; 曾误用 0x62 -> eid 大于 127 时载荷超出 8 字节, 客户端报 "N bytes extra" 断线)
-                pb.writeVarInt(this.eid);
-
-                // Index 0: Entity Flags (type 0 = byte)
-                pb.writeByte(0);
-                pb.writeVarInt(0); // type = byte
-                pb.writeByte(this.isSneaking ? (byte) 0x02 : (byte) 0x00);
-
-                // Index 6: Pose (type 20 = pose)
-                pb.writeByte(6);
-                pb.writeVarInt(20); // type = pose
-                pb.writeVarInt(this.isSneaking ? 5 : 0); // 5=SNEAKING, 0=STANDING
-
-                pb.writeByte(0xFF); // end marker
-            });
+            h.sendPacket(h.ctx, 0x61, pb -> writePlayerPoseAndSleepMeta(pb, this, false));
         }
     }
 
@@ -9979,11 +14009,22 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 .putString("text", text)
                 .putString("color", color)
                 .build();
+        broadcastSystemMessageComponent(comp);
+    }
+
+    /**
+     * #3: 向**全部在线玩家（含发送者本人）**广播一个已构造好的聊天组件 (0x77 system_chat)。
+     *
+     * <p>对应原版 {@code PlayerList#broadcastSystemMessage(component, false)} 的
+     * {@code overlay=false} 语义 —— 成就达成公告所有人都能看到，包括达成者自己。
+     */
+    public static void broadcastSystemMessageComponent(org.cloudburstmc.nbt.NbtMap comp) {
+        if (comp == null) return;
         for (NetworkHandler p : players.values()) {
             if (p.ctx == null) continue;
             p.sendPacket(p.ctx, 0x77, pb -> {
-                pb.writeAnonymousNbt(comp);  // ← anonymousNbt, NOT writeString/writeNbt
-                pb.writeBoolean(false);       // overlay=false → appears in chat bar
+                pb.writeAnonymousNbt(comp);   // anonymousNbt（无类型字节/名前缀）
+                pb.writeBoolean(false);        // overlay=false → 显示在聊天栏
             });
         }
     }
@@ -10029,58 +14070,148 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
      */
     private void setSneaking(boolean sneak) {
         this.isSneaking = sneak;
-        byte flags = sneak ? (byte) 0x02 : (byte) 0x00; // bit 1 = sneaking
-        int  pose  = sneak ? 5 : 0;                      // 5=CROUCHING, 0=STANDING
-
         for (NetworkHandler other : players.values()) {
             if (other == this || other.ctx == null) continue;
-            other.sendPacket(other.ctx, 0x61, pb -> { // entity_metadata/set_entity_data=0x61 (0x62=attach_entity/set_entity_link 栓绳包,固定 8 字节 2×i32; 曾误用 0x62 -> eid 大于 127 时载荷超出 8 字节, 客户端报 "N bytes extra" 断线)  // ❓ verify 0x57
-                pb.writeVarInt(this.eid);
-
-                // Entry 1: flags byte (index 0, type 0 = byte)
-                pb.writeByte(0);   // metadata index
-                pb.writeVarInt(0); // type = byte
-                pb.writeByte(flags);
-
-                // Entry 2: pose (index 6, type 20 = Pose as VarInt)
-                pb.writeByte(6);   // metadata index
-                pb.writeVarInt(20); // type = Pose (confirmed: type 20 in protocol 774)
-                pb.writeVarInt(pose);
-
-                pb.writeByte(0xFF); // end of metadata
-            });
+            other.sendPacket(other.ctx, 0x61, pb -> writePlayerPoseAndSleepMeta(pb, this, false));
         }
     }
+
+    private int elytraFlightTicks = 0;
 
     /** 玩家是否装备鞘翅（胸甲槽 inventoryIds[6] == elytra 注册 id）。 */
     private boolean hasElytraEquipped() {
         return data != null && data.inventoryIds[6] == BlockManager.getItemIdByName("elytra");
     }
 
-    /** 停止鞘翅滑翔并广播元数据给其他玩家。 */
+    /** 鞘翅是否还有可用耐久（原版最大耐久 432，剩余<=1 时不可再滑翔）。 */
+    private boolean hasUsableElytraDurability() {
+        return data != null && data.inventoryDamage[6] < 431;
+    }
+
+    /** 鞘翅每秒消耗 1 点耐久（受耐久附魔影响）；损坏到剩 1 点时自动停飞。 */
+    private void damageElytraOne() {
+        if (data == null || !hasElytraEquipped()) return;
+        int unb = data.getSlotEnchant(6, BlockManager.getEnchantId("unbreaking"));
+        if (unb > 0 && java.util.concurrent.ThreadLocalRandom.current().nextInt(unb + 1) != 0) return;
+        if (data.inventoryDamage[6] < 431) {
+            data.inventoryDamage[6] = Math.min(431, data.inventoryDamage[6] + 1);
+            sendSlotUpdate(0, 6);
+        }
+        if (!hasUsableElytraDurability()) stopElytra();
+    }
+
+    /** 停止鞘翅滑翔并广播元数据（含本人，驱动客户端退出滑翔姿态）。 */
     private void stopElytra() {
         if (!fallFlying) return;
         fallFlying = false;
-        broadcastElytra();
+        elytraFlightTicks = 0;
+        broadcastElytra(true);
+    }
+
+    /** 发射烟花火箭（attachedToPlayer=true 时绑定滑翔玩家以提供推进，否则从地面竖直发射）。 */
+    private void launchFireworkRocket(boolean attachedToPlayer, double fx, double fy, double fz) {
+        double vx = 0.0, vy = 0.05, vz = 0.0;
+        if (!attachedToPlayer) {
+            var rng = java.util.concurrent.ThreadLocalRandom.current();
+            vx = rng.nextGaussian() * 0.002297;
+            vz = rng.nextGaussian() * 0.002297;
+        }
+        var fw = new com.CharunCore.server.world.entity.FireworkRocketEntity(
+                com.CharunCore.server.world.entity.EntityManager.allocateId(),
+                this, fx, fy, fz, vx, vy, vz,
+                attachedToPlayer ? this : null, 1, false);
+        com.CharunCore.server.world.entity.EntityManager.addEntity(fw);
+        broadcastSoundAt(this.currentDim, fx, fy, fz,
+                "minecraft:entity.firework_rocket.launch", 3.0f, 1.0f);
+    }
+
+    /** 消耗指定槽位 1 个物品并同步到客户端（通用消费辅助）。 */
+    private void consumeOneInSlot(int slot) {
+        if (data == null || slot < 0 || slot >= data.inventoryCounts.length) return;
+        data.inventoryCounts[slot]--;
+        if (data.inventoryCounts[slot] <= 0) {
+            data.inventoryIds[slot] = 0;
+            data.inventoryCounts[slot] = 0;
+            data.inventoryEnchants[slot] = new java.util.HashMap<>();
+            data.inventoryPotion[slot] = null;
+            data.inventoryCustomName[slot] = null;
+            data.inventoryDamage[slot] = 0;
+        }
+        sendSlotUpdate(0, slot);
     }
 
     /** 广播鞘翅/潜行实体元数据（index 0 flags + index 6 pose）给其他玩家。 */
     private void broadcastElytra() {
-        final byte flags = (byte) ((isSneaking ? 0x02 : 0) | (fallFlying ? 0x80 : 0)); // FALL_FLYING = bit 7
-        int pose = isSneaking ? 5 : 0;
+        broadcastElytra(false);
+    }
+
+    /**
+     * @param includeSelf 是否也发给本人。
+     *   ★★ 睡觉必须为 true —— 客户端的"躺下"完全由**自己收到的 pose=SLEEPING** 驱动
+     *   （LocalPlayer 检测 isSleeping → 摄像机切到床、黑屏渐入）。旧实现一律跳过本人，
+     *   于是实机表现是"点一下床，画面毫无变化，然后天就亮了"。
+     */
+    private void broadcastElytra(boolean includeSelf) {
+        broadcastElytra(includeSelf, false);
+    }
+
+    private void broadcastElytra(boolean includeSelf, boolean includeSleepPos) {
+        int pose = currentPose();
+        int sent = 0;
         for (NetworkHandler other : players.values()) {
-            if (other == this || other.ctx == null) continue;
-            other.sendPacket(other.ctx, 0x61, pb -> { // entity_metadata/set_entity_data=0x61 (0x62=attach_entity/set_entity_link 栓绳包,固定 8 字节 2×i32; 曾误用 0x62 -> eid 大于 127 时载荷超出 8 字节, 客户端报 "N bytes extra" 断线)
-                pb.writeVarInt(this.eid);
-                pb.writeByte(0);      // metadata index 0
-                pb.writeVarInt(0);    // type = byte
-                pb.writeByte(flags);
-                pb.writeByte(6);      // metadata index 6 (pose)
-                pb.writeVarInt(20);   // type = Pose
-                pb.writeVarInt(pose);
-                pb.writeByte(0xFF);   // end of metadata
-            });
+            if (other == this && !includeSelf) continue;
+            if (other.ctx == null) continue;
+            sent++;
+            other.sendPacket(other.ctx, 0x61, pb -> writePlayerPoseAndSleepMeta(pb, this, includeSleepPos));
         }
+        if (includeSelf && includeSleepPos) {
+            System.out.println("[睡觉] pose=" + pose + " 已发 " + sent + " 人（含本人）");
+        }
+    }
+
+    /**
+     * 写入玩家姿态/睡觉元数据（0x61 载荷体）：
+     * index 0 (BYTE flags), index 6 (POSE=20), 可选 index 14 (SLEEPING_POS_ID, OPTIONAL_BLOCK_POS=11), 0xFF。
+     * 注意：客户端 {@code SynchedEntityData.assignValues} 会对包里**每一项**无条件触发
+     * {@code LivingEntity.onSyncedDataUpdated(SLEEPING_POS_ID) → setPosToBed()}（把 Y 抬到 bedY+0.6875），
+     * 而床碰撞顶面为 bedY+0.5625；若睡眠期间周期重发 index 14，玩家就会周期性上下抽动。
+     * 因此 index 14 只在入睡/起床状态切换以及新玩家视野生成时发送。
+     */
+    private static void writePlayerPoseAndSleepMeta(PacketBuffer pb, NetworkHandler target, boolean includeSleepPos) {
+        final byte flags = (byte) ((target.isSneaking ? 0x02 : 0)
+                | (target.fireTicks > 0 ? 0x01 : 0)
+                | (target.fallFlying ? 0x80 : 0));
+        pb.writeVarInt(target.eid);
+        pb.writeByte(0);      // metadata index 0
+        pb.writeVarInt(0);    // type = BYTE
+        pb.writeByte(flags);
+        pb.writeByte(6);      // metadata index 6 (DATA_POSE)
+        pb.writeVarInt(20);   // type = POSE (20)
+        pb.writeVarInt(target.currentPose());
+        if (includeSleepPos && !LEGACY_SLEEP_POS) {
+            pb.writeByte(14);   // metadata index 14 (LivingEntity.SLEEPING_POS_ID)
+            pb.writeVarInt(11); // type = OPTIONAL_BLOCK_POS (11)
+            int[] sp = target.sleeping ? target.sleepingPos : null;
+            if (sp != null) {
+                pb.writeBoolean(true);
+                pb.writePosition(sp[0], sp[1], sp[2]);
+            } else {
+                pb.writeBoolean(false);
+            }
+        }
+        pb.writeByte(0xFF);   // end of metadata
+    }
+
+    /** 当前 pose：2=SLEEPING、1=FALL_FLYING、5=CROUCHING、0=STANDING（原版 Pose 枚举序）。 */
+    private int currentPose() {
+        if (sleeping) return 2;
+        if (fallFlying) return 1;
+        return isSneaking ? 5 : 0;
+    }
+
+    /** 广播入睡/起床姿态与床头坐标（睡觉必须含本人与 index 14）。 */
+    private void broadcastPose() {
+        broadcastElytra(true, true);
     }
 
     // =========================================================================
@@ -10093,98 +14224,235 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     this, lastX, lastY, lastZ, x, y, z));
             if (moveEvent.isCancelled()) {
                 x = lastX; y = lastY; z = lastZ;
-                sendPacket(ctx, 0x46, pb -> {
-                    pb.writeVarInt(1);
-                    pb.writeDouble(lastX); pb.writeDouble(lastY); pb.writeDouble(lastZ);
-                    pb.writeDouble(0); pb.writeDouble(0); pb.writeDouble(0);
-                    pb.writeFloat(yaw); pb.writeFloat(pitch);
-                    pb.writeInt(0);
-                });
+                int tpId = ++this.teleportIdCounter;
+                markTeleportPending(lastX, lastY, lastZ);
+                sendPlayerPositionPacket(ctx, tpId, lastX, lastY, lastZ);
                 return;
             }
             if (moveEvent.getToX() != x || moveEvent.getToY() != y || moveEvent.getToZ() != z) {
                 x = moveEvent.getToX(); y = moveEvent.getToY(); z = moveEvent.getToZ();
             }
         }
-        int curX = ((int) x) >> 4, curZ = ((int) z) >> 4;
-        if (curX != lastChunkX || curZ != lastChunkZ) {
-            // update_view_position: 通知客户端新的区块中心(移动时必须保留)
-            sendPacket(ctx, 0x5C, pb -> { pb.writeVarInt(curX); pb.writeVarInt(curZ); });
-            // Bug44: 区块发送改为每 tick 预算泵送(见 tickSurvival 的 pumpChunkSends),
-            // 曾一次性把视距内全部区块丢进 IO 线程 -> 每包同步 zlib 压缩 + 完整光照 BFS
-            // 造成进服/跨区块后客户端帧率 40-200 剧烈波动。
-            int radius = VIEW_DISTANCE;
-            java.util.List<long[]> chunkOrder = new java.util.ArrayList<>();
-            for (int dx = -radius; dx <= radius; dx++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    int nx = curX + dx, nz = curZ + dz;
-                    long key = ((long) nx << 32) | (nz & 0xFFFFFFFFL);
-                    if (!loadedChunks.contains(key) && !queuedChunkKeys.contains(key)) {
-                        chunkOrder.add(new long[]{dx * dx + dz * dz, key, nx, nz});
-                    }
-                }
-            }
-            chunkOrder.sort((a, b) -> Long.compare(a[0], b[0]));
-            for (long[] entry : chunkOrder) {
-                queuedChunkKeys.add(entry[1]);
-                pendingChunkSends.add(new long[]{entry[1], entry[2], entry[3]});
-            }
-            // 注意: 移动时不再发送 chunk_batch_start/finished(0x0C/0x0B),
-            // 否则客户端会反复进入"加载地形中"界面而无法退出(该配对仅用于登录/重生初始加载)
-            loadedChunks.removeIf(key -> {
-                int cx = (int)(key >> 32), cz = (int)(long)(key & 0xFFFFFFFFL);
-                if (Math.abs(cx - curX) > VIEW_DISTANCE + 2 || Math.abs(cz - curZ) > VIEW_DISTANCE + 2) {
-                    sendPacket(ctx, 0x25, pb -> { pb.writeInt(cx); pb.writeInt(cz); }); // Unload Chunk: X first, then Z
-                    return true;
-                }
-                return false;
-            });
-            lastChunkX = curX; lastChunkZ = curZ;
-        }
+        updateViewCentre();
         broadcastMove();
     }
 
-    /** Bug44: 每 tick 最多提交 CHUNK_SEND_BUDGET 个区块任务(生成+光照在 IO 线程逐个做,
-     *  压缩/发送经 event loop), 摊平进服/跨区块的突发负载。
-     *  注意: 生成必须回到 IO 线程 —— getChunk 在世界 tick 线程只读缓存(BUG7 防同步生成),
-     *  未加载的区块直接返回 null, 曾在 tick 线程生成导致整个发送队列全部 NPE 失败。 */
+    /**
+     * 视距区块加载 —— 对齐原版 {@code ServerChunkCache.move(player)}（每 tick 由玩家 tick 驱动）。
+     *
+     * <p><b>#27 根因</b>：此前这段逻辑只写在 {@link #handleMove()} 里，而 {@code handleMove}
+     * 仅在客户端发来**位置发生变化**的 {@code 0x1D/0x1E} 包时才被调用。客户端在持续移动中
+     * 常只发 {@code 0x1F}（纯旋转）＋ {@code 0x20}（着地状态），或位置增量小于包节流阈值，
+     * 于是"移动时永不重算区块中心" —— 只有服务端主动改坐标（tp / 维度切换 / 重生）才会走
+     * {@code handleMove()}，表现即报告里的"只有 tp 才能动态加载区块"。
+     *
+     * <p>修复：把区块中心重算抽成本方法，由 {@link #tickSurvival()} **每 tick** 调用，
+     * 与原版一致地与"是否收到移动包"解耦。内部自带 {@code lastChunkX/Z} 变化判定，
+     * 未跨区块时是纯字段比较，无任何额外开销。
+     */
+    private void updateViewCentre() {
+        if (ctx == null || !ctx.channel().isActive()) return;
+        int curX = ((int) Math.floor(x)) >> 4, curZ = ((int) Math.floor(z)) >> 4;
+        if (curX == lastChunkX && curZ == lastChunkZ) return;
+        // update_view_position: 通知客户端新的区块中心(移动时必须保留)
+        sendPacket(ctx, 0x5C, pb -> { pb.writeVarInt(curX); pb.writeVarInt(curZ); });
+        // Bug44: 区块发送改为每 tick 预算泵送(见 tickSurvival 的 pumpChunkSends),
+        // 曾一次性把视距内全部区块丢进 IO 线程 -> 每包同步 zlib 压缩 + 完整光照 BFS
+        // 造成进服/跨区块后客户端帧率 40-200 剧烈波动。
+        int radius = effectiveViewDistance();
+        java.util.List<long[]> chunkOrder = new java.util.ArrayList<>();
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                int nx = curX + dx, nz = curZ + dz;
+                long key = ((long) nx << 32) | (nz & 0xFFFFFFFFL);
+                if (!loadedChunks.contains(key) && !queuedChunkKeys.contains(key) && !inFlightChunkKeys.contains(key)) {
+                    chunkOrder.add(new long[]{dx * dx + dz * dz, key, nx, nz});
+                }
+            }
+        }
+        chunkOrder.sort((a, b) -> Long.compare(a[0], b[0]));
+        for (long[] entry : chunkOrder) {
+            queuedChunkKeys.add(entry[1]);
+            pendingChunkSends.add(new long[]{entry[1], entry[2], entry[3]});
+        }
+        // 注意: 移动时不再发送 chunk_batch_start/finished(0x0C/0x0B),
+        // 否则客户端会反复进入"加载地形中"界面而无法退出(该配对仅用于登录/重生初始加载)
+        loadedChunks.removeIf(key -> {
+            int cx = (int)(key >> 32), cz = (int)(long)(key & 0xFFFFFFFFL);
+            if (Math.abs(cx - curX) > effectiveViewDistance() + 2 || Math.abs(cz - curZ) > effectiveViewDistance() + 2) {
+                if (LEGACY_UNLOAD_CHUNK_ORDER) {
+                    sendPacket(ctx, 0x25, pb -> { pb.writeInt(cx); pb.writeInt(cz); });
+                } else {
+                    // 原版 ClientboundForgetLevelChunkPacket(ael) 调 FriendlyByteBuf.writeChunkPos(ChunkPos):
+                    // ChunkPos.toLong() = ((long)cx & 0xFFFFFFFFL) | (((long)cz & 0xFFFFFFFFL) << 32)，大端序先 cz 后 cx
+                    long chunkPosLong = ((long) cx & 0xFFFFFFFFL) | (((long) cz & 0xFFFFFFFFL) << 32);
+                    sendPacket(ctx, 0x25, pb -> pb.writeLong(chunkPosLong));
+                }
+                return true;
+            }
+            return false;
+        });
+        lastChunkX = curX; lastChunkZ = curZ;
+    }
+
+    /** Bug44: 每 tick 最多提交/下发区块配额，IO 完成后先入 readyChunkSends，再由 event loop 成批写出并 flush。 */
     private static final int CHUNK_SEND_BUDGET = 6;
+    private static final int MAX_IN_FLIGHT_CHUNKS = 16;
 
     private void pumpChunkSends() {
-        if (pendingChunkSends.isEmpty() || ctx == null || !ctx.channel().isActive()) return;
-        // Bug: 远距离 /tp 后提交速度(6/tick=120/s)远超远处区块生成速度(~10/s),
-        // ioExecutor 积压曾达 5197 任务 -> 世界长时间空转。积压超阈值时暂停提交,
-        // 让已入队区块先消化(区块按距离排序入队, 近处先出)。
-        if (WorldManager.ioBacklog() > 64) return;
-        int budget = CHUNK_SEND_BUDGET;
+        if (ctx == null || !ctx.channel().isActive()) return;
+        if (LEGACY_CHUNK_PUMP) {
+            pumpChunkSendsLegacy();
+            return;
+        }
+        final DimensionType pumpDim = this.currentDim;
+        final int maxDist = effectiveViewDistance() + 2;
+        final int curCenterX = lastChunkX;
+        final int curCenterZ = lastChunkZ;
+
+        // 1. 先取出 IO 已生成就绪的区块，在 event loop 上打包成一组 0x0C + N×0x2C + 0x0B(N) + flush() 发出
+        java.util.List<Object[]> toSend = null;
+        Object[] readyEntry;
+        while ((toSend == null || toSend.size() < 16) && (readyEntry = readyChunkSends.poll()) != null) {
+            long key = (Long) readyEntry[0];
+            Chunk chunk = (Chunk) readyEntry[1];
+            DimensionType entryDim = (DimensionType) readyEntry[2];
+            if (entryDim != pumpDim || loadedChunks.contains(key)) continue;
+            if (curCenterX != Integer.MAX_VALUE) {
+                int nx = chunk.getX(), nz = chunk.getZ();
+                if (Math.abs(nx - curCenterX) > maxDist || Math.abs(nz - curCenterZ) > maxDist) continue;
+            }
+            if (toSend == null) toSend = new java.util.ArrayList<>(16);
+            toSend.add(new Object[]{key, chunk});
+        }
+        if (toSend != null && !toSend.isEmpty()) {
+            final java.util.List<Object[]> finalSend = toSend;
+            ctx.executor().execute(() -> {
+                if (!ctx.channel().isActive() || this.currentDim != pumpDim) return;
+                java.util.List<Object[]> actual = new java.util.ArrayList<>(finalSend.size());
+                for (Object[] o : finalSend) {
+                    long k = (Long) o[0];
+                    if (loadedChunks.add(k)) actual.add(o);
+                }
+                if (actual.isEmpty()) return;
+                sendPacket(ctx, 0x0C, pb -> {});
+                for (Object[] o : actual) {
+                    final Chunk c = (Chunk) o[1];
+                    sendPacket(ctx, 0x2C, pb -> ChunkEncoder.writeChunkPacket(pb, c));
+                }
+                final int n = actual.size();
+                sendPacket(ctx, 0x0B, pb -> pb.writeVarInt(n));
+                ctx.flush();
+            });
+        }
+
+        // 2. 再按在途限流从 pendingChunkSends 提交新的 IO 任务，避免重复提交和积压雪崩
+        if (pendingChunkSends.isEmpty()) return;
+        int backlog = WorldManager.ioBacklog();
+        int maxInFlight = backlog > 64 ? 4 : (backlog > 32 ? 8 : MAX_IN_FLIGHT_CHUNKS);
         long[] entry;
+        while (inFlightChunkKeys.size() < maxInFlight && (entry = pendingChunkSends.poll()) != null) {
+            final long key = entry[0];
+            final int nx = (int) entry[1], nz = (int) entry[2];
+            queuedChunkKeys.remove(key);
+            if (loadedChunks.contains(key)) continue;
+            if (curCenterX != Integer.MAX_VALUE
+                    && (Math.abs(nx - curCenterX) > maxDist || Math.abs(nz - curCenterZ) > maxDist)) {
+                continue;
+            }
+            if (!inFlightChunkKeys.add(key)) continue;
+            final long[] entryCopy = entry;
+            WorldManager.getIoExecutor().execute(() -> {
+                try {
+                    Chunk c = WorldManager.getChunk(pumpDim, nx, nz);
+                    if (c != null) {
+                        FluidEngine.scheduleChunkFluids(pumpDim, c);
+                        readyChunkSends.add(new Object[]{key, c, pumpDim});
+                    } else if (!loadedChunks.contains(key) && this.currentDim == pumpDim) {
+                        if (queuedChunkKeys.add(key)) pendingChunkSends.add(entryCopy);
+                    }
+                } catch (Exception e) {
+                    System.err.println("[区块] 生成异常 (" + nx + "," + nz + "): " + e.getMessage());
+                } finally {
+                    inFlightChunkKeys.remove(key);
+                }
+            });
+        }
+    }
+
+    private void pumpChunkSendsLegacy() {
+        if (pendingChunkSends.isEmpty() || ctx == null || !ctx.channel().isActive()) return;
+        int backlog = WorldManager.ioBacklog();
+        int budget = backlog > 96 ? 1 : (backlog > 48 ? 3 : 12);
+        long[] entry;
+        java.util.List<Object[]> batch = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        java.util.List<long[]> submitted = new java.util.ArrayList<>();
         while (budget-- > 0 && (entry = pendingChunkSends.poll()) != null) {
             final long key = entry[0];
             final int nx = (int) entry[1], nz = (int) entry[2];
             queuedChunkKeys.remove(key);
             if (loadedChunks.contains(key)) continue;
-            // 玩家已走远(卸载圈外) -> 丢弃过期排队项
             if (lastChunkX != Integer.MAX_VALUE
-                    && (Math.abs(nx - lastChunkX) > VIEW_DISTANCE + 2 || Math.abs(nz - lastChunkZ) > VIEW_DISTANCE + 2)) {
+                    && (Math.abs(nx - lastChunkX) > effectiveViewDistance() + 2 || Math.abs(nz - lastChunkZ) > effectiveViewDistance() + 2)) {
                 continue;
             }
+            submitted.add(entry);
             final DimensionType dim = this.currentDim;
             WorldManager.getIoExecutor().execute(() -> {
                 try {
                     Chunk c = WorldManager.getChunk(dim, nx, nz);
                     if (c == null) return;
                     FluidEngine.scheduleChunkFluids(dim, c);
-                    loadedChunks.add(key);
-                    ctx.executor().execute(() -> {
-                        if (ctx.channel().isActive()) {
-                            sendPacket(ctx, 0x2C, pb -> ChunkEncoder.writeChunkPacket(pb, c));
-                        }
-                    });
+                    batch.add(new Object[]{key, c});
                 } catch (Exception e) {
                     System.err.println("[区块] 生成异常 (" + nx + "," + nz + "): " + e.getMessage());
                 }
             });
         }
+        if (submitted.isEmpty()) return;
+        final DimensionType pumpDim = this.currentDim;
+        ctx.executor().execute(() -> {
+            if (!ctx.channel().isActive() || this.currentDim != pumpDim) return;
+            java.util.List<Object[]> ready;
+            synchronized (batch) { ready = new java.util.ArrayList<>(batch); }
+            java.util.Set<Long> done = new java.util.HashSet<>();
+            for (Object[] o : ready) done.add((Long) o[0]);
+            for (long[] e : submitted) {
+                if (!done.contains(e[0]) && !loadedChunks.contains(e[0])) {
+                    pendingChunkSends.add(e);
+                }
+            }
+            if (ready.isEmpty()) return;
+            sendPacket(ctx, 0x0C, pb -> {});
+            for (Object[] o : ready) {
+                final Chunk c = (Chunk) o[1];
+                sendPacket(ctx, 0x2C, pb -> ChunkEncoder.writeChunkPacket(pb, c));
+            }
+            final int n = ready.size();
+            sendPacket(ctx, 0x0B, pb -> pb.writeVarInt(n));
+            for (Object[] o : ready) loadedChunks.add((Long) o[0]);
+        });
+    }
+
+    /**
+     * 视距内**全部**区块偏移（dx,dz ∈ [-radius, radius]，不含中心），按距离升序。
+     *
+     * <p>★ 抽成静态方法是为了可测：这里曾经写成
+     * {@code int dx = (d <= radius) ? -d : d - radius - 1;}，
+     * 既重复了 dx=0、又漏掉 dx=+radius 整列 → 实机"某个方向整条视距透明"。
+     * 用例 `chunksend` 直接断言"数量 =(2r+1)²-1 且四至都在"。
+     */
+    public static java.util.List<int[]> viewOffsets(int radius) {
+        java.util.List<int[]> out = new java.util.ArrayList<>((2 * radius + 1) * (2 * radius + 1));
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                if (dx == 0 && dz == 0) continue;      // 中心块单独同步发送
+                out.add(new int[]{dx, dz});
+            }
+        }
+        out.sort((a, b) -> Integer.compare(a[0] * a[0] + a[1] * a[1],
+                                          b[0] * b[0] + b[1] * b[1]));
+        return out;
     }
 
     /** 维度切换/重生/登录时清空区块发送队列并复位扫描中心,
@@ -10192,6 +14460,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private void resetChunkSendQueue() {
         pendingChunkSends.clear();
         queuedChunkKeys.clear();
+        inFlightChunkKeys.clear();
+        readyChunkSends.clear();
         lastChunkX = Integer.MAX_VALUE;
         lastChunkZ = Integer.MAX_VALUE;
     }
@@ -10464,16 +14734,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             pb.writeAngle(target.yaw);
         });
 
-        // If the spawning player is already sneaking or on fire, tell this client about it
-        if (target.isSneaking || target.fireTicks > 0) {
-            byte tf = (byte) ((target.isSneaking ? 0x02 : 0) | (target.fireTicks > 0 ? 0x01 : 0));
-            byte tp = (byte)(target.isSneaking ? 5 : 0);
-            this.sendPacket(this.ctx, 0x61, pb -> { // entity_metadata/set_entity_data=0x61 (0x62=attach_entity/set_entity_link 栓绳包,固定 8 字节 2×i32; 曾误用 0x62 -> eid 大于 127 时载荷超出 8 字节, 客户端报 "N bytes extra" 断线)
-                pb.writeVarInt(target.eid);
-                pb.writeByte(0); pb.writeVarInt(0); pb.writeByte(tf);
-                pb.writeByte(6); pb.writeVarInt(20); pb.writeVarInt(tp);
-                pb.writeByte(0xFF);
-            });
+        // If the spawning player is already sneaking, on fire, flying, or sleeping, tell this client about it
+        if (target.isSneaking || target.fireTicks > 0 || target.fallFlying || target.sleeping) {
+            this.sendPacket(this.ctx, 0x61, pb -> writePlayerPoseAndSleepMeta(pb, target, target.sleeping));
         }
 
         sendEquipmentTo(this, target);
@@ -10566,21 +14829,83 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
      *   bit  3:   has redirect
      *   bit  4:   has suggestions type
      */
-    private void sendCommandsPacket(ChannelHandlerContext ctx) {
-        java.util.List<Object[]> nodes = new java.util.ArrayList<>();
-        java.util.List<Integer> rootChildren = new java.util.ArrayList<>();
+    /**
+     * 构建命令树节点（原版 Brigadier 树的服务端等价物）。
+     * ★ 抽成独立方法以便回归测试能拿到同一份节点表（见 TestCommandTree）。
+     */
+    void buildCommandNodes(java.util.List<Object[]> nodes,
+                           java.util.List<Integer> rootChildren) {
 
+        // ★【#15 修复】带参数的常用命令**不能**只发一个 literal 节点：
+        //   客户端只会按命令树遍历 —— 命令节点没有子节点时，输入 "/give " 后客户端
+        //   认为"这里没有参数"，**根本不会向服务端请求补全**（也画不出参数提示）。
+        //   下列命令改由下方 addLiteralWithChildren 逐个补参数结构。
         for (String cmd : java.util.List.of(
-            "give", "clear", "kill", "heal", "feed", "summon", "xp", "enchant",
-            "seed", "setblock", "fill", "clone", "spawnpoint", "home", "back",
-            "gamerule", "kick", "op", "deop", "list", "msg", "tell", "w", "say",
-            "me", "help", "top", "bottom", "suicide", "ping", "motd", "rules",
-            "afk", "repair", "hat", "enderchest", "ec", "workbench", "craft",
-            "invsee", "experience"
+            "heal", "feed", "seed", "home", "back", "list", "help", "top", "bottom",
+            "suicide", "ping", "motd", "rules", "afk", "repair", "hat", "enderchest",
+            "ec", "workbench", "craft", "invsee", "experience"
         )) {
             rootChildren.add(nodes.size() + 1);
             nodes.add(new Object[]{0x05, new int[]{}, cmd, -1, null});
         }
+
+        // ── 带参数的命令（parserId 取原版 COMMAND_ARGUMENT_TYPE 注册序，已用 harness 核实：
+        //    0=bool 1=float 2=double 3=integer 4=long 5=string 6=entity 7=game_profile
+        //    8=block_pos 10=vec3 12=block_state 14=item_stack 15=item_predicate
+        //    20=message 36=resource_location）──
+        // 参数节点 flags: 0x02=argument、0x04=executable、0x10=带建议类型(ask_server)。
+        // give 的语法是 `/give [目标] <物品> [数量]`（目标可省略）⇒ 树里必须**双分支**，
+        // 否则客户端只认"目标必填"，输入 `/give stone` 时不给物品补全。
+        {
+            int giveIdx = nodes.size() + 1;
+            rootChildren.add(giveIdx);
+            nodes.add(new Object[]{(byte) 0x01, new int[]{}, "give", -1, null});
+            int targetsIdx = nodes.size() + 1;
+            nodes.add(new Object[]{(byte) 0x16, new int[]{}, "targets", 6, null});
+            int itemAfterTarget = nodes.size() + 1;
+            nodes.add(new Object[]{(byte) 0x16, new int[]{}, "item", 14, null});
+            int countAfterTarget = nodes.size() + 1;
+            nodes.add(new Object[]{(byte) 0x16, new int[]{}, "count", 3, null});
+            int itemDirect = nodes.size() + 1;
+            nodes.add(new Object[]{(byte) 0x16, new int[]{}, "item", 14, null});
+            int countDirect = nodes.size() + 1;
+            nodes.add(new Object[]{(byte) 0x16, new int[]{}, "count", 3, null});
+            nodes.get(giveIdx - 1)[1] = new int[]{targetsIdx, itemDirect};
+            nodes.get(targetsIdx - 1)[1] = new int[]{itemAfterTarget};
+            nodes.get(itemAfterTarget - 1)[1] = new int[]{countAfterTarget};
+            nodes.get(itemDirect - 1)[1] = new int[]{countDirect};
+        }
+        addArgCommand(nodes, rootChildren, "clear", new Object[][]{
+            {"targets", 6, true, true}, {"item", 15, false, true}, {"maxCount", 3, false, true}});
+        addArgCommand(nodes, rootChildren, "kill", new Object[][]{{"targets", 6, true, true}});
+        addArgCommand(nodes, rootChildren, "summon", new Object[][]{
+            {"entity", 6, true, true}, {"pos", 10, false, true}});
+        addArgCommand(nodes, rootChildren, "xp", new Object[][]{
+            {"amount", 3, true, true}, {"targets", 6, false, true}});
+        addArgCommand(nodes, rootChildren, "enchant", new Object[][]{
+            {"targets", 6, true, true}, {"enchantment", 36, true, true}, {"level", 3, false, true}});
+        addArgCommand(nodes, rootChildren, "setblock", new Object[][]{
+            {"pos", 8, true, true}, {"block", 12, true, true}});
+        addArgCommand(nodes, rootChildren, "fill", new Object[][]{
+            {"from", 8, true, true}, {"to", 8, true, true}, {"block", 12, true, true}});
+        addArgCommand(nodes, rootChildren, "clone", new Object[][]{
+            {"begin", 8, true, true}, {"end", 8, true, true}, {"destination", 8, true, true}});
+        addArgCommand(nodes, rootChildren, "spawnpoint", new Object[][]{
+            {"targets", 6, true, true}, {"pos", 8, false, true}});
+        addArgCommand(nodes, rootChildren, "gamerule", new Object[][]{
+            {"rule", 5, true, true}, {"value", 5, false, true}});
+        addArgCommand(nodes, rootChildren, "kick", new Object[][]{
+            {"targets", 7, true, true}, {"reason", 20, false, true}});
+        addArgCommand(nodes, rootChildren, "op", new Object[][]{{"targets", 7, true, true}});
+        addArgCommand(nodes, rootChildren, "deop", new Object[][]{{"targets", 7, true, true}});
+        addArgCommand(nodes, rootChildren, "msg", new Object[][]{
+            {"targets", 6, true, true}, {"message", 20, false, true}});
+        addArgCommand(nodes, rootChildren, "tell", new Object[][]{
+            {"targets", 6, true, true}, {"message", 20, false, true}});
+        addArgCommand(nodes, rootChildren, "w", new Object[][]{
+            {"targets", 6, true, true}, {"message", 20, false, true}});
+        addArgCommand(nodes, rootChildren, "say", new Object[][]{{"message", 20, true, true}});
+        addArgCommand(nodes, rootChildren, "me", new Object[][]{{"action", 20, true, true}});
 
         for (String pluginCmd : Server.get().getPluginManager().getCommands().keySet()) {
             rootChildren.add(nodes.size() + 1);
@@ -10702,32 +15027,134 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             return new int[]{argIdx};
         });
 
+        // #33: /place structure|template <id> [pos]
+        addLiteralWithChildren(nodes, rootChildren, "place", false, childNodes -> {
+            childNodes.add(new Object[]{0x05, new int[]{}, "structure", -1, null});
+            childNodes.add(new Object[]{0x05, new int[]{}, "template", -1, null});
+            return new int[]{childNodes.size() - 1, childNodes.size()};
+        });
+
+        addNbtCommandsToTree(nodes, rootChildren);
+
+    }
+
+    private void sendCommandsPacket(ChannelHandlerContext ctx) {
+        java.util.List<Object[]> nodes = new java.util.ArrayList<>();
+        java.util.List<Integer> rootChildren = new java.util.ArrayList<>();
+        buildCommandNodes(nodes, rootChildren);
+
         int totalNodes = 1 + nodes.size();
 
-        sendPacket(ctx, 0x10, pb -> {
-            pb.writeVarInt(totalNodes);
+        // 原版语义: 发给每个玩家的命令树只含他有权执行的命令 —— 因此 OP 能补全全部原版命令,
+        // 普通玩家补全到的是自己可用的那一套(而不是看到一堆点了就"权限不足"的命令)。
+        java.util.List<Integer> visibleRoots = new java.util.ArrayList<>();
+        int myLevel = opLevel();
+        for (int idx : rootChildren) {
+            Object[] n = nodes.get(idx - 1);
+            String nm = (String) n[2];
+            // gamemode/gm 始终保留: 客户端的 RESTRICTED_COMMAND 权限集由此类 restricted 节点派生,
+            // 剔掉会让创造模式玩家的 F3+F4 切换器失效(之前专门修过)。服务端仍会二次判权限。
+            if (nm.equals("gamemode") || nm.equals("gm")) { visibleRoots.add(idx); continue; }
+            // 插件命令不在 Permissions 表内, 由 plugin.yml 自己判权限, 不能从树里剔除
+            if (!com.CharunCore.server.command.Permissions.knows(nm)) { visibleRoots.add(idx); continue; }
+            if (com.CharunCore.server.command.Permissions.requiredLevel(nm) > myLevel) continue;
+            visibleRoots.add(idx);
+        }
 
-            pb.writeByte(0x00);
-            pb.writeVarInt(rootChildren.size());
-            for (int c : rootChildren) pb.writeVarInt(c);
 
-            for (Object[] node : nodes) {
-                int flags = ((Number) node[0]).intValue();
-                int[] children = (int[]) node[1];
-                String name = (String) node[2];
-                int parserId = ((Number) node[3]).intValue();
-                pb.writeByte(flags);
-                pb.writeVarInt(children.length);
-                for (int c : children) pb.writeVarInt(c);
-                pb.writeString(name);
-                if ((flags & 0x03) == 0x02) {
-                    pb.writeVarInt(parserId);
-                    pb.writeByte(0x00);
+        sendPacket(ctx, 0x10, pb -> encodeCommandTree(pb, nodes, visibleRoots));
+    }
+
+    /**
+     * 编码命令树（原版 {@code ClientboundCommandsPacket.write} / {@code adt.a(wx)}）。
+     * ★ 抽成独立方法以便回归测试能直接对同一份编码字节做「按原版 readNode 解码」的往返校验。
+     */
+    static void encodeCommandTree(PacketBuffer pb, java.util.List<Object[]> nodes,
+                                  java.util.List<Integer> visibleRoots) {
+        pb.writeVarInt(1 + nodes.size());
+
+        pb.writeByte(0x00);
+        pb.writeVarInt(visibleRoots.size());
+        for (int c : visibleRoots) pb.writeVarInt(c);
+
+        for (Object[] node : nodes) {
+            int flags = ((Number) node[0]).intValue();
+            int[] children = (int[]) node[1];
+            String name = (String) node[2];
+            int parserId = ((Number) node[3]).intValue();
+            pb.writeByte(flags);
+            pb.writeVarInt(children.length);
+            for (int c : children) pb.writeVarInt(c);
+            pb.writeString(name);
+            if ((flags & 0x03) == 0x02) {
+                pb.writeVarInt(parserId);
+                // ★★★【断线修复 · 2026-10-18】原版每个 argument 节点在 parserId 之后还要写
+                //   **该 argumentType 自己的 properties**（`adt$a.a(wx)` → `ib.a(type, wx)`）。
+                //   旧实现只写了 parserId：
+                //   `/give` 的 `count` 是 `brigadier:integer`(3)，客户端会再读 **1 字节 flags**，
+                //   于是把下一个字段吃掉 → 整棵树从该节点起**错位 1 字节**；
+                //   最后读到 `minecraft:ask_server` 建议字符串时，长度前缀被读成 'm'(109) →
+                //   客户端报 `Non [a-z0-9/._-] character in path of location:
+                //   inecraft:ask_server…` 并断线（见 disconnect-2026-10-18_21.32.27-client.txt）。
+                //   权威注册序用 `tmp-truth/run-harness.sh VanillaArgTypes` 实测导出。
+                switch (parserId) {
+                    // brigadier:float/double/integer/long —— 1 字节 flags（bit0=有 min，bit1=有 max）
+                    case 1, 2, 3, 4 -> pb.writeByte(0);
+                    // brigadier:string —— varint StringType（0=SINGLE_WORD）
+                    case 5 -> pb.writeVarInt(0);
+                    // minecraft:entity / score_holder —— 1 字节 flags（single / playersOnly）
+                    case 6, 31 -> pb.writeByte(0);
+                    // minecraft:time —— int minLevel
+                    case 43 -> pb.writeInt(0);
+                    // 其余（block_pos/vec3/block_state/item_stack/item_predicate/message/
+                    //       resource_location/dimension…）无 properties，写 0 字节
+                    default -> { }
+                }
+                // ★★★【#15 修复】原版 `ClientboundCommandsPacket.read`（`adt.a(wx, byte)`）
+                //   **只在 flag & 0x10 时**才读 suggestionsType（`$$0.q()` = ResourceLocation），
+                //   **没有 Optional 的 bool 前缀**：
+                //     `amo $$7 = ($$1 & 0x10) != 0 ? $$0.q() : null;`
+                //   旧实现无条件多写了一个 `writeByte(0x00)` ⇒ 客户端把该字节当成
+                //   下一个节点的 flags，整棵树从第一个 argument 起**全部错位**
+                //   ⇒ 表现正是 #15 的"有些指令根本没法用 / Tab 补全不工作"。
+                if ((flags & 0x10) != 0) {
+                    pb.writeString("minecraft:ask_server");
                 }
             }
+        }
 
-            pb.writeVarInt(0);
-        });
+        pb.writeVarInt(0);
+    }
+
+    /**
+     * 追加一个"带参数链"的命令节点。
+     *
+     * @param args 每项 {@code {name, parserId, executable, suggest}}，按顺序串成一条链；
+     *             {@code suggest=true} 时该 argument 带 {@code minecraft:ask_server}
+     *             建议类型 —— 客户端据此在 Tab 时向服务端发 {@code command_suggestion}(0x0E)。
+     */
+    private void addArgCommand(java.util.List<Object[]> nodes,
+                               java.util.List<Integer> rootChildren,
+                               String name, Object[][] args) {
+        int rootIdx = nodes.size() + 1;
+        rootChildren.add(rootIdx);
+        nodes.add(new Object[]{(byte) 0x01, new int[]{}, name, -1, null});
+
+        int firstChild = -1;
+        int prevIdx = -1;
+        for (int i = 0; i < args.length; i++) {
+            String argName = (String) args[i][0];
+            int parserId = ((Number) args[i][1]).intValue();
+            boolean executable = (Boolean) args[i][2];
+            boolean suggest = (Boolean) args[i][3];
+            int flags = 0x02 | (executable ? 0x04 : 0) | (suggest ? 0x10 : 0);
+            int idx = nodes.size() + 1;
+            nodes.add(new Object[]{(byte) flags, new int[]{}, argName, parserId, null});
+            if (i == 0) firstChild = idx;
+            else nodes.get(prevIdx - 1)[1] = new int[]{idx};
+            prevIdx = idx;
+        }
+        if (firstChild > 0) nodes.get(rootIdx - 1)[1] = new int[]{firstChild};
     }
 
     @FunctionalInterface
@@ -10758,6 +15185,185 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         int[] childIndices = builder.build(nodes);
 
         nodes.get(parentIdx - 1)[1] = childIndices;
+    }
+
+    /** 追加一串链式参数节点(最后一个 executable), 返回首节点索引(1 基, 与 ROOT=0 对应)。 */
+    private static int addArgChain(java.util.List<Object[]> nodes, String[] argNames, int[] parserIds) {
+        int first = nodes.size() + 1;
+        int prev = -1;
+        for (int i = 0; i < argNames.length; i++) {
+            int idx = nodes.size() + 1;
+            boolean last = i == argNames.length - 1;
+            nodes.add(new Object[]{(byte) (last ? 0x06 : 0x02), new int[]{}, argNames[i], parserIds[i], null});
+            if (prev > 0) nodes.get(prev - 1)[1] = new int[]{idx};
+            prev = idx;
+        }
+        return first;
+    }
+
+    /** /data /tag /damage /random 的命令树节点(客户端据此做参数级 tab 补全)。 */
+    private void addNbtCommandsToTree(java.util.List<Object[]> nodes, java.util.List<Integer> rootChildren) {
+        addLiteralWithChildren(nodes, rootChildren, "data", false, childNodes -> {
+            String[] actions = {"get", "merge", "remove", "modify"};
+            int[] actionIdx = new int[actions.length];
+            for (int i = 0; i < actions.length; i++) {
+                actionIdx[i] = childNodes.size() + 1;
+                childNodes.add(new Object[]{(byte) 0x01, new int[]{}, actions[i], -1, null});
+                String[] kinds = {"block", "entity"};
+                int[] kindIdx = new int[2];
+                for (int j = 0; j < 2; j++) {
+                    kindIdx[j] = childNodes.size() + 1;
+                    childNodes.add(new Object[]{(byte) 0x01, new int[]{}, kinds[j], -1, null});
+                    int first = j == 0
+                        ? addArgChain(childNodes, new String[]{"x", "y", "z", "path"}, new int[]{1, 1, 1, 5})
+                        : addArgChain(childNodes, new String[]{"target", "path"}, new int[]{5, 5});
+                    childNodes.get(kindIdx[j] - 1)[1] = new int[]{first};
+                }
+                childNodes.get(actionIdx[i] - 1)[1] = kindIdx;
+            }
+            return actionIdx;
+        });
+
+        addLiteralWithChildren(nodes, rootChildren, "tag", false, childNodes -> {
+            int targets = childNodes.size() + 1;
+            childNodes.add(new Object[]{(byte) 0x02, new int[]{}, "targets", 5, null});
+            int[] ops = new int[3];
+            String[] opNames = {"add", "remove", "list"};
+            for (int i = 0; i < 3; i++) {
+                ops[i] = childNodes.size() + 1;
+                childNodes.add(new Object[]{(byte) 0x01, new int[]{}, opNames[i], -1, null});
+                if (i < 2) {
+                    int nameArg = childNodes.size() + 1;
+                    childNodes.add(new Object[]{(byte) 0x06, new int[]{}, "name", 5, null});
+                    childNodes.get(ops[i] - 1)[1] = new int[]{nameArg};
+                }
+            }
+            childNodes.get(targets - 1)[1] = ops;
+            return new int[]{targets};
+        });
+
+        addLiteralWithChildren(nodes, rootChildren, "damage", false, childNodes -> {
+            int first = addArgChain(childNodes, new String[]{"targets", "amount", "type"},
+                new int[]{5, 2, 5});
+            return new int[]{first};
+        });
+
+        addLiteralWithChildren(nodes, rootChildren, "random", false, childNodes -> {
+            int[] kids = new int[2];
+            for (int i = 0; i < 2; i++) {
+                kids[i] = childNodes.size() + 1;
+                childNodes.add(new Object[]{(byte) 0x01, new int[]{},
+                    java.util.List.of("value", "roll").get(i), -1, null});
+                int rangeArg = childNodes.size() + 1;
+                childNodes.add(new Object[]{(byte) 0x06, new int[]{}, "range", 5, null});
+                childNodes.get(kids[i] - 1)[1] = new int[]{rangeArg};
+            }
+            return kids;
+        });
+
+        addLiteralWithChildren(nodes, rootChildren, "whitelist", false, childNodes -> {
+            String[] subs = {"add", "remove", "list", "on", "off", "reload"};
+            int[] kids = new int[subs.length];
+            for (int i = 0; i < subs.length; i++) {
+                kids[i] = childNodes.size() + 1;
+                boolean needsPlayer = subs[i].equals("add") || subs[i].equals("remove");
+                childNodes.add(new Object[]{(byte) (needsPlayer ? 0x01 : 0x05), new int[]{},
+                    subs[i], -1, null});
+                if (needsPlayer) {
+                    int pArg = childNodes.size() + 1;
+                    childNodes.add(new Object[]{(byte) 0x06, new int[]{}, "player", 5, null});
+                    childNodes.get(kids[i] - 1)[1] = new int[]{pArg};
+                }
+            }
+            return kids;
+        });
+
+        addLiteralWithChildren(nodes, rootChildren, "defaultgamemode", false, childNodes -> {
+            String[] modes = {"survival", "creative", "adventure", "spectator"};
+            int[] kids = new int[modes.length];
+            for (int i = 0; i < modes.length; i++) {
+                kids[i] = childNodes.size() + 1;
+                childNodes.add(new Object[]{(byte) 0x05, new int[]{}, modes[i], -1, null});
+            }
+            return kids;
+        });
+
+        addLiteralWithChildren(nodes, rootChildren, "setworldspawn", false, childNodes ->
+            new int[]{addArgChain(childNodes, new String[]{"x", "y", "z"}, new int[]{1, 1, 1})});
+
+        for (String s : java.util.List.of("save-all", "save-on", "save-off")) {
+            rootChildren.add(nodes.size() + 1);
+            nodes.add(new Object[]{(byte) 0x05, new int[]{}, s, -1, null});
+        }
+
+        for (String s : java.util.List.of("title", "playsound", "particle")) {
+            rootChildren.add(nodes.size() + 1);
+            int lit = nodes.size() + 1;
+            nodes.add(new Object[]{(byte) 0x01, new int[]{}, s, -1, null});
+            int first = s.equals("title")
+                ? addArgChain(nodes, new String[]{"targets", "mode", "value"}, new int[]{5, 5, 5})
+                : s.equals("playsound")
+                    ? addArgChain(nodes, new String[]{"sound", "source", "targets"}, new int[]{5, 5, 5})
+                    : addArgChain(nodes, new String[]{"name", "x", "y", "z"}, new int[]{5, 1, 1, 1});
+            nodes.get(lit - 1)[1] = new int[]{first};
+        }
+
+        // /advancement grant|revoke <targets> <mode> [node] [node]
+        addLiteralWithChildren(nodes, rootChildren, "advancement", false, childNodes -> {
+            int[] actions = new int[2];
+            for (int i = 0; i < 2; i++) {
+                actions[i] = childNodes.size() + 1;
+                childNodes.add(new Object[]{(byte) 0x01, new int[]{},
+                    java.util.List.of("grant", "revoke").get(i), -1, null});
+                int chain = addArgChain(childNodes,
+                    new String[]{"targets", "mode", "node", "node2"}, new int[]{5, 5, 5, 5});
+                childNodes.get(actions[i] - 1)[1] = new int[]{chain};
+            }
+            return actions;
+        });
+
+        for (String s : java.util.List.of("ban-ip", "pardon-ip")) {
+            rootChildren.add(nodes.size() + 1);
+            int lit = nodes.size() + 1;
+            nodes.add(new Object[]{(byte) 0x01, new int[]{}, s, -1, null});
+            int first = s.equals("ban-ip")
+                ? addArgChain(nodes, new String[]{"target", "reason"}, new int[]{5, 5})
+                : addArgChain(nodes, new String[]{"ip"}, new int[]{5});
+            nodes.get(lit - 1)[1] = new int[]{first};
+        }
+
+        // /scoreboard objectives add <name> [criterion] [display] | setdisplay <slot> [objective] | list | remove <name>
+        addLiteralWithChildren(nodes, rootChildren, "scoreboard", false, childNodes -> {
+            int[] subs = new int[2];
+            for (int i = 0; i < 2; i++) {
+                subs[i] = childNodes.size() + 1;
+                childNodes.add(new Object[]{(byte) 0x01, new int[]{},
+                    java.util.List.of("objectives", "players").get(i), -1, null});
+                int[] acts;
+                String[] names = i == 0
+                    ? new String[]{"add", "remove", "list", "setdisplay"}
+                    : new String[]{"add", "set", "get", "reset", "list", "enable", "operation", "remove"};
+                acts = new int[names.length];
+                for (int j = 0; j < names.length; j++) {
+                    acts[j] = childNodes.size() + 1;
+                    childNodes.add(new Object[]{(byte) 0x01, new int[]{}, names[j], -1, null});
+                    int chain = i == 0
+                        ? addArgChain(childNodes, new String[]{"name", "criterion", "display"},
+                            new int[]{5, 5, 5})
+                        : addArgChain(childNodes, new String[]{"targets", "objective", "value"},
+                            new int[]{5, 5, 3});
+                    childNodes.get(acts[j] - 1)[1] = new int[]{chain};
+                }
+                childNodes.get(subs[i] - 1)[1] = acts;
+            }
+            return subs;
+        });
+
+        addLiteralWithChildren(nodes, rootChildren, "trigger", false, childNodes -> {
+            int chain = addArgChain(childNodes, new String[]{"objective", "mode", "value"},
+                new int[]{5, 5, 3});
+            return new int[]{chain};
+        });
     }
 
     private int[] addTimeSet(java.util.List<Object[]> nodes) {
@@ -10794,99 +15400,42 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         };
     }
 
+    /**
+     * #23 下界门点燃。
+     *
+     * <p>旧实现是"以火为中心向四周扫、要求门框**含四角**完整"的自制算法，与原版两处不符：
+     * <ol>
+     *   <li>原版 {@code PortalShape} <b>从不检查四个角</b>，缺角照样开门；
+     *       旧算法把底行/顶行从 {@code minW-1} 扫到 {@code maxW+1}，把四角也纳入必检 → "四角不放就失效"；</li>
+     *   <li>原版在 {@code BaseFireBlock#onPlace} 里<b>任何一次火方块被放下</b>都检查一次门框，
+     *       而不是只在"右键点到的方块是黑曜石"时才检查。</li>
+     * </ol>
+     * 现在委托给原版语义的 {@link com.CharunCore.server.world.PortalShape}。
+     *
+     * @param fireX/fireY/fireZ <b>火所在的位置</b>（不是被点击的黑曜石位置）
+     */
     private boolean tryIgniteNetherPortal(int fireX, int fireY, int fireZ) {
-        int obsidian = BlockStateHelper.getDefault("obsidian");
-        int portal = BlockStateHelper.getDefault("nether_portal");
-
-        for (int axis = 0; axis < 2; axis++) {
-            int stepX = (axis == 0) ? 1 : 0;
-            int stepZ = (axis == 0) ? 0 : 1;
-
-            int minW = 0, maxW = 0;
-            while (WorldManager.getBlockState(this.currentDim,fireX + (minW - 1) * stepX, fireY, fireZ + (minW - 1) * stepZ) == 0) minW--;
-            while (WorldManager.getBlockState(this.currentDim,fireX + (maxW + 1) * stepX, fireY, fireZ + (maxW + 1) * stepZ) == 0) maxW++;
-
-            if (WorldManager.getBlockState(this.currentDim,fireX + (minW - 1) * stepX, fireY, fireZ + (minW - 1) * stepZ) != obsidian) continue;
-            if (WorldManager.getBlockState(this.currentDim,fireX + (maxW + 1) * stepX, fireY, fireZ + (maxW + 1) * stepZ) != obsidian) continue;
-
-            int minY = 0, maxY = 0;
-            while (WorldManager.getBlockState(this.currentDim,fireX, fireY + minY - 1, fireZ) == 0) minY--;
-            while (WorldManager.getBlockState(this.currentDim,fireX, fireY + maxY + 1, fireZ) == 0) maxY++;
-
-            if (WorldManager.getBlockState(this.currentDim,fireX, fireY + minY - 1, fireZ) != obsidian) continue;
-            if (WorldManager.getBlockState(this.currentDim,fireX, fireY + maxY + 1, fireZ) != obsidian) continue;
-
-            int width = maxW - minW + 1;
-            int height = maxY - minY + 1;
-            if (width < 2 || width > 21 || height < 3 || height > 21) continue;
-
-            boolean valid = true;
-            for (int w = minW; w <= maxW && valid; w++) {
-                for (int h = minY; h <= maxY && valid; h++) {
-                    int px = fireX + w * stepX;
-                    int pz = fireZ + w * stepZ;
-                    if (WorldManager.getBlockState(this.currentDim,px, fireY + h, pz) != 0) valid = false;
-                }
-            }
-            for (int w = minW - 1; w <= maxW + 1 && valid; w++) {
-                int px = fireX + w * stepX;
-                int pz = fireZ + w * stepZ;
-                if (WorldManager.getBlockState(this.currentDim,px, fireY + minY - 1, pz) != obsidian) valid = false;
-                if (WorldManager.getBlockState(this.currentDim,px, fireY + maxY + 1, pz) != obsidian) valid = false;
-            }
-            for (int h = minY; h <= maxY && valid; h++) {
-                int lx = fireX + (minW - 1) * stepX;
-                int lz = fireZ + (minW - 1) * stepZ;
-                int rx = fireX + (maxW + 1) * stepX;
-                int rz = fireZ + (maxW + 1) * stepZ;
-                if (WorldManager.getBlockState(this.currentDim,lx, fireY + h, lz) != obsidian) valid = false;
-                if (WorldManager.getBlockState(this.currentDim,rx, fireY + h, rz) != obsidian) valid = false;
-            }
-            if (!valid) continue;
-
-            for (int w = minW; w <= maxW; w++) {
-                for (int h = minY; h <= maxY; h++) {
-                    int px = fireX + w * stepX;
-                    int pz = fireZ + w * stepZ;
-                    int portalState = BlockStateHelper.withProp(portal, "axis", axis == 0 ? "x" : "z");
-                    WorldManager.setBlock(this.currentDim,px, fireY + h, pz, portalState);
-                    broadcastBlockChange(this.currentDim, px, fireY + h, pz, portalState);
-                }
-            }
-            return true;
-        }
-        return false;
+        return com.CharunCore.server.world.PortalShape.tryIgnite(this.currentDim, fireX, fireY, fireZ);
     }
 
     /** Throws an eye of ender toward the nearest stronghold (overworld only). */
-    /** 物品最大耐久; 0 = 该物品无耐久。 */
+    /**
+     * 物品最大耐久；0 = 该物品无耐久。
+     *
+     * <p>★★★【#63 修复】旧实现用**名字前缀**猜（`iron_` → 250、`diamond_` → 1561…），
+     * 三处系统性错误：
+     * <ol>
+     *   <li><b>盔甲耐久 ≠ 工具耐久</b>：铁头盔 165 / 铁镐 250、钻石头盔 363 / 钻石镐 1561，
+     *       前缀一命中就把盔甲当工具，全套盔甲耐久错 1.4~4.3 倍；</li>
+     *   <li><b>非装备物品被凭空赋耐久</b>：`iron_ingot`/`iron_block`/`iron_ore`/`golden_apple`/
+     *       `diamond_block`/`netherite_scrap` 等 33 个物品拿到耐久 ⇒ 会在合成/使用中被"磨损"甚至消失；</li>
+     *   <li><b>漏判新物品</b>：1.21 的 `copper_*` 工具（190）、`mace`（500）、`brush`（64）、
+     *       `wolf_armor`（64）、`carrot_on_a_stick`（25）、`warped_fungus_on_a_stick`（100）。</li>
+     * </ol>
+     * 现改为逐物品表（jar 导出 `block/vanilla_item_meta.txt`，运行时依赖）。
+     */
     public static int getMaxDurability(String item) {
-        if (item == null) return 0;
-        String n = item.startsWith("minecraft:") ? item.substring(10) : item;
-        if (n.startsWith("wooden_")) return 59;
-        if (n.startsWith("stone_")) return 131;
-        if (n.startsWith("iron_")) return 250;
-        if (n.startsWith("golden_")) return 32;
-        if (n.startsWith("diamond_")) return 1561;
-        if (n.startsWith("netherite_")) return 2031;
-        return switch (n) {
-            case "bow" -> 384;
-            case "crossbow" -> 465;
-            case "trident" -> 250;
-            case "shield" -> 336;
-            case "fishing_rod" -> 64;
-            case "flint_and_steel" -> 64;
-            case "shears" -> 238;
-            case "elytra" -> 432;
-            case "leather_helmet", "leather_boots" -> 55;
-            case "leather_chestplate" -> 80;
-            case "leather_leggings" -> 75;
-            case "chainmail_helmet", "chainmail_boots" -> 165;
-            case "chainmail_chestplate" -> 240;
-            case "chainmail_leggings" -> 225;
-            case "turtle_helmet" -> 275;
-            default -> 0;
-        };
+        return BlockManager.getMaxDurability(item);
     }
 
     /** 扣除槽位物品耐久; 归零则销毁并播放断裂音效。 */
@@ -10951,6 +15500,25 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 pb.writeByte(0xFF);
             });
         }
+    }
+
+    /**
+     * 【#189】松开三叉戟：满 10 刻（0.5s）才真的投掷，否则只是"举了一下又放下"。
+     *
+     * <p>原版 `TridentItem.releaseUsing` 里 `getUseDuration - remaining >= 10` 才 `releaseSpear`，
+     * 不满就什么都不发生（不消耗、不出手）。这也是"误触右键导致武器飞出去"的解药。
+     */
+    private void releaseTrident() {
+        if (tridentChargeStart <= 0) return;
+        long heldMs = System.currentTimeMillis() - tridentChargeStart;
+        tridentChargeStart = 0;
+        setUsingItem(false);
+        if (heldMs < 500L) return;
+        int slot = 36 + heldItemSlot;
+        int itemId = data.inventoryIds[slot];
+        String itemName = itemId > 0 ? BlockManager.itemIdToName(itemId) : null;
+        if (!"trident".equals(itemName)) return;
+        throwTrident();
     }
 
     /** 松开弓: 按拉弓时长计算力度并发射箭矢。 */
@@ -11116,7 +15684,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         int multishot = data.getSlotEnchant(slot, BlockManager.getEnchantId("multishot"));
         int piercing = data.getSlotEnchant(slot, BlockManager.getEnchantId("piercing"));
-        // quick_charge 仅影响客户端蓄力速度, 服务端满蓄力发射
+        // 快速装填(Quick Charge): 原版蓄力 1.25s, 每级 -0.25s。
+        // 曾算出 heldMs 却完全不校验 -> 点一下就走也是满蓄力齐射。
+        int quickCharge = data.getSlotEnchant(slot, BlockManager.getEnchantId("quick_charge"));
+        long requiredMs = 1250L - 250L * Math.max(0, quickCharge);
+        if (gameMode == 0 && heldMs < requiredMs) return;
 
         double yawRad = Math.toRadians(this.yaw);
         double pitchRad = Math.toRadians(this.pitch);
@@ -11271,6 +15843,22 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
+    /**
+     * 气泡柱: 连续水柱底部为灵魂沙 → 上推; 为岩浆块 → 下吸。
+     * 判定逻辑与生物/掉落物共用 FluidEngine.bubbleColumnForce(物品电梯是农场基础设施)。
+     */
+    private void applyBubbleColumn() {
+        if (gameMode == 3) return;
+        int force = com.CharunCore.server.world.FluidEngine
+            .bubbleColumnForce(this.currentDim, this.x, this.y, this.z);
+        if (force > 0) {
+            knockback(0.0, 0.0, 0.45);
+            this.fallDistance = 0.0f;
+        } else if (force < 0) {
+            knockback(0.0, 0.0, -0.40);
+        }
+    }
+
     /** 投掷末影珍珠: 命中处传送玩家并造成 5 点摔落伤害。 */
     private void throwEnderPearl() {
         double yawRad = Math.toRadians(this.yaw);
@@ -11295,6 +15883,13 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     /** 广播箱子/木桶/潜影盒开合动画: block_event(0x07) action=1, param=open?1:0。
      *  客户端据此播放箱盖/木桶盖开合, 否则打开容器无动画。 */
     private void sendChestBlockEvent(ContainerStore.Pos pos, boolean open) {
+        // ★★★【#157】开/关箱音效（原版 `ChestBlock.startOpen` 里 `level.playSound(CHEST_OPEN)`，
+        //   `block_event` 只负责箱盖动画，**不带声音**）⇒ 旧实现只发 block_event，
+        //   实机"开箱子没声音"。木桶/潜影盒/末影箱各有自己的音效。
+        broadcastSoundAt(pos.dim(), pos.x() + 0.5, pos.y() + 0.5, pos.z() + 0.5,
+            chestDoorSound(BlockStateHelper.getName(
+                WorldManager.getBlockState(pos.dim(), pos.x(), pos.y(), pos.z())), open),
+            0.5f, 1.0f);
         byte param = (byte) (open ? 1 : 0);
         int blockId = BlockStateHelper.getBlockNumericId(WorldManager.getBlockState(pos.dim(), pos.x(), pos.y(), pos.z()));
         for (NetworkHandler p : players.values()) {
@@ -11311,14 +15906,118 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
+    /**
+     * 打开某玩家的末影箱(27 格) —— 供 /enderchest 使用。
+     * 方块右键那条路径内联在方块交互链里, 带配对大箱/战利品表/开盖动画/观察者计数,
+     * 命令场景都不需要, 所以这里只走 generic_9x3 的最小开窗序列。
+     */
+    private void openEnderChestMenu(java.util.UUID owner) {
+        int windowId = nextWindowId();
+        ContainerStore.ChestData cd = ContainerStore.enderChest(owner);
+        openEnderChests.put(windowId, owner);
+        org.cloudburstmc.nbt.NbtMap title = containerTitle("container.enderchest");
+        sendPacket(ctx, 0x39, pb -> {
+            pb.writeVarInt(windowId);
+            pb.writeVarInt(RegistryHelper.menuType("generic_9x3"));
+            pb.writeAnonymousNbt(title);
+        });
+        sendPacket(ctx, 0x12, pb -> {
+            pb.writeVarInt(windowId);
+            pb.writeVarInt(0);
+            pb.writeVarInt(63);   // 0-26 末影箱 / 27-53 主背包 / 54-62 快捷栏
+            for (int i = 0; i < 27; i++) writeChestSlot(pb, cd, i);
+            for (int s = 27; s <= 62; s++) writePlayerSlot(pb, s - 18);
+            writeCarriedSlot(pb);
+        });
+    }
+
     /** 把物品丢在玩家视线前方 (Q 键)。 */
     /** #2 破坏方块核心逻辑 (status=2 挖掘完成 与 status=0 瞬破方块共用)。
      *  容器掉落/方块替换/掉落物/成就/统计/耐久/附魔(精准采集/时运)/经验/红石通知。 */
+    /**
+     * 【#200】左键"开始挖"即瞬移（原版 `DragonEggBlock.attack`）。返回 true = 已处理。
+     */
+    private boolean tryDragonEggAttack(int x, int y, int z) {
+        if (LEGACY_DRAGON_EGG) return false;                 // 红测
+        int st = WorldManager.getBlockState(this.currentDim, x, y, z);
+        if (!"dragon_egg".equals(BlockStateHelper.getName(st))) return false;
+        teleportDragonEgg(x, y, z, st);
+        return true;
+    }
+
+    /** 【#200 用例】驱动真实的"左键龙蛋"分支。 */
+    /** 红测开关：`-Dcharun.legacyDragonEgg=true` 恢复"敲即破坏、无重力"。 */
+    private static final boolean LEGACY_DRAGON_EGG = Boolean.getBoolean("charun.legacyDragonEgg");
+
+    public boolean testDragonEggAttack(int x, int y, int z) {
+        return tryDragonEggAttack(x, y, z);
+    }
+
+    /**
+     * 【#198】龙蛋瞬移（原版 `DragonEggBlock.teleport`）：在原位附近 ±5 格内挑一个
+     * "可放置且下方有支撑"的位置，最多试 1000 次；找不到就原地不动。
+     *
+     * <p>右键与**敲击**（`breakBlockAt` 里拦截）都走这里 —— 原版敲龙蛋不破坏而是瞬移。
+     */
+    private void teleportDragonEgg(int eggX, int eggY, int eggZ, int stateId) {
+        java.util.Random rng = new java.util.Random();
+        int eggState = stateId > 0 ? stateId : BlockStateHelper.getDefault("dragon_egg");
+        // 原版先清空原位，再在候选位置落块（找不到就原位放回）
+        WorldManager.setBlock(this.currentDim, eggX, eggY, eggZ, 0);
+        broadcastBlockChange(this.currentDim, eggX, eggY, eggZ, 0);
+        // 先找"下方是实心"的落点（观感上像原版：落在台面/地面上）；
+        // 一圈都找不到再退回"任意空气格"（原版 `DragonEggBlock.teleport` 只要求空气 +
+        // 区块已加载，随后由 FallingBlock 自己掉下去 —— 但让它先悬空再掉，看着像"卡住"）。
+        int[] spot = findEggSpot(eggX, eggY, eggZ, true);
+        if (spot == null) spot = findEggSpot(eggX, eggY, eggZ, false);
+        if (spot != null) {
+            WorldManager.setBlock(this.currentDim, spot[0], spot[1], spot[2], eggState);
+            broadcastBlockChange(this.currentDim, spot[0], spot[1], spot[2], eggState);
+            return;
+        }
+        WorldManager.setBlock(this.currentDim, eggX, eggY, eggZ, eggState);
+        broadcastBlockChange(this.currentDim, eggX, eggY, eggZ, eggState);
+    }
+
+    /**
+     * 在龙蛋原位 ±8/±4/±8 的盒子里找落点。
+     *
+     * @param requireSupport true = 要求下方是实心方块；false = 只要空气即可（原版语义）
+     */
+    private int[] findEggSpot(int eggX, int eggY, int eggZ, boolean requireSupport) {
+        java.util.Random rng = new java.util.Random();
+        for (int attempt = 0; attempt < 1000; attempt++) {
+            int nx = eggX + rng.nextInt(17) - 8;
+            int nz = eggZ + rng.nextInt(17) - 8;
+            int ny = eggY + rng.nextInt(9) - 4;
+            int at = WorldManager.getBlockState(this.currentDim, nx, ny, nz);
+            String an = BlockStateHelper.getName(at);
+            boolean empty = at == 0 || "air".equals(an) || "cave_air".equals(an);
+            if (!empty) continue;
+            if (requireSupport) {
+                int below = WorldManager.getBlockState(this.currentDim, nx, ny - 1, nz);
+                if (below == 0 || !BlockStateHelper.isSolidOpaque(below)) continue;
+            }
+            return new int[]{nx, ny, nz};
+        }
+        return null;
+    }
+
     private void breakBlockAt(int x, int y, int z) {
+        // #7: 先算出"多格方块"的兄弟格（门的上/下半、床的头/脚），破坏主格时一并清掉。
+        // 必须在主格被置空**之前**计算 —— 置空后就读不到属性(part/half)了。
+        java.util.List<int[]> partners = multiBlockPartners(this.currentDim, x, y, z);
+
         int oldState = WorldManager.getBlockState(this.currentDim, x, y, z);
         var breakEvent = EVENTS.fire(new BlockBreakEvent(this, x, y, z, oldState));
         if (breakEvent.isCancelled()) return;
         String preName = BlockStateHelper.getName(oldState);
+        // ★【#198】原版龙蛋：**敲它不破坏、而是瞬移**（创造模式才真的打掉）。
+        //   反编译 `ecc`（DragonEggBlock）里攻击/使用两条口子都调同一个 `teleport`。
+        if ("dragon_egg".equals(preName) && this.gameMode != 1 && !LEGACY_DRAGON_EGG) {
+            teleportDragonEgg(x, y, z, oldState);
+            return;
+        }
         // 容器方块: 有物品的箱子/末影箱不再额外掉落方块本身(内容物已由 dropContainerContents 溢出)
         boolean dropBlock = true;
         if (preName.equals("ender_chest")) {
@@ -11342,6 +16041,16 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         StatisticsManager.add(this, "mined", preName, 1);
         if (oldState != 0) {
             broadcastBlockBreakParticles(this.currentDim, x, y, z, oldState);
+            // MARK_BLOCK_SOUND
+            // ★【#84】原版 `Level.destroyBlock` → `SoundType.getBreakSound()`，音量 1.0、
+            //   音调 `0.8 + rand*0.4`。项目此前**挖方块完全没有声音**。
+            if (!LEGACY_BLOCK_SOUND) {
+                String bs = BlockManager.blockSound(preName, "break");
+                if (bs != null) {
+                    broadcastSoundAt(this.currentDim, x + 0.5, y + 0.5, z + 0.5, bs,
+                            1.0f, 0.8f + (float) Math.random() * 0.4f);
+                }
+            }
             if (gameMode == 0) {
                 addExhaustion(0.005f);
                 String blockName = BlockStateHelper.getName(oldState);
@@ -11352,28 +16061,19 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                         BlockManager.getEnchantId("silk_touch"));
                     int fortune = data.getSlotEnchant(36 + heldItemSlot,
                         BlockManager.getEnchantId("fortune"));
-                    int dropId;
-                    int dropCount = 1;
-                    if (silk > 0) {
-                        dropId = BlockManager.getItemIdByName(blockName);
-                    } else if (isLeaves(blockName)) {
-                        int[] d = rollLeavesDrop(blockName, fortune);
-                        dropId = d[0];
-                        dropCount = d[1];
-                    } else {
-                        String dropItem = getBlockDropItem(blockName);
-                        if (blockName.equals("bookshelf")) dropCount = 3; // 原版书架掉 3 本书
-                        dropId = BlockManager.getItemIdByName(dropItem);
-                        if (fortune > 0 && dropId > 0
-                                && BlockManager.isFortuneable(blockName)) {
-                            dropCount = fortuneBonus(fortune); // 二项分布(可加0), 更贴近原版
+                    // 【#69】保留组件：损坏的装备/附魔物品/药水不再"洗白"
+                    java.util.List<com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry> drops =
+                            blockLootDropsRich(blockName, oldState, heldSlotId, silk, fortune);
+                    if (dropBlock && breakEvent.isDropItems()) {
+                        for (com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry e : drops) {
+                            int did = BlockManager.getItemIdByName(e.itemName);
+                            if (did <= 0 || e.count <= 0) continue;
+                            ItemEntity ie = new ItemEntity(
+                                EntityManager.allocateId(),
+                                x + 0.5, y + 0.5, z + 0.5, did, e.count);
+                            ItemEntity.applyLootComponents(ie, e);
+                            EntityManager.addEntity(ie);
                         }
-                    }
-                    if (dropBlock && dropId > 0 && breakEvent.isDropItems()) {
-                        ItemEntity itemEntity = new ItemEntity(
-                            EntityManager.allocateId(),
-                            x + 0.5, y + 0.5, z + 0.5, dropId, dropCount);
-                        EntityManager.addEntity(itemEntity);
                     }
                     int xp = getOreXp(blockName);
                     if (xp > 0 && silk == 0) addExperience(xp); // 精准采集不给经验(原版)
@@ -11381,6 +16081,65 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
         }
         RedstoneEngine.onBlockChanged(this.currentDim, x, y, z);
+        // 拆掉黑曜石后校验邻近传送门(原版会在门框破损时清掉门)
+        invalidatePortalIfFrameBroken(x, y, z);
+        // 挂在被破坏方块上的展示框要一起掉落(原版 ItemFrame 在支撑面消失时 self-destruct)。
+        // 只检查破坏点周边的框, 避免用 attachedBlockExists 全量扫描触发区块生成。
+        for (Entity e : EntityManager.getAllEntities()) {
+            if (!(e instanceof ItemFrameEntity frame) || frame.dim != this.currentDim) continue;
+            if (Math.abs(frame.x - (x + 0.5)) > 1.6 || Math.abs(frame.y - (y + 0.5)) > 1.6
+                    || Math.abs(frame.z - (z + 0.5)) > 1.6) continue;
+            if (!frame.attachedBlockExists()) frame.dropWithFrame();
+        }
+        // 抽掉支撑后让上方的砂砾/沙子/混凝土粉末立刻下落
+        RandomTickEngine.notifyGravityAbove(this.currentDim, x, y, z);
+        // #7: 清掉多格方块另一半（床的头/脚、门的上/下半），否则会留下无法破坏的幽灵方块。
+        for (int[] pt : partners) {
+            WorldManager.setBlock(this.currentDim, pt[0], pt[1], pt[2], 0);
+            broadcastBlockChange(this.currentDim, pt[0], pt[1], pt[2], 0);
+            broadcastBlockBreakParticles(this.currentDim, pt[0], pt[1], pt[2], pt[3]);
+        }
+    }
+
+    /**
+     * #7: 返回与 (x,y,z) 同属一个"多格方块"的其余格（不含自身），元素为 {x,y,z,原stateId}。
+     *
+     * <p>已覆盖：门（`half=upper/lower`，上下各一格）、床（`part=head/foot`，沿 facing 各一格）。
+     * 这两类如果只破坏一半，另一半会变成客户端仍能渲染、但服务端已无对应模型的"幽灵方块"，
+     * 且通常再也打不掉（原版会在任一半被破坏时同时移除两半）。
+     *
+     * <p>注意：必须读**当前方块自己的属性**来判断，不能靠"上下/前后相邻是不是同类方块"
+     * 猜 —— 两扇并排的门、两张挨着的床会互相误判。
+     */
+    private java.util.List<int[]> multiBlockPartners(DimensionType dim, int x, int y, int z) {
+        java.util.List<int[]> out = new java.util.ArrayList<>(1);
+        int state = WorldManager.getBlockState(dim, x, y, z);
+        if (state == 0) return out;
+        String name = BlockStateHelper.getName(state);
+        if (name == null) return out;
+
+        if (name.endsWith("_door")) {
+            // 上半 -> 另一半在下方; 下半 -> 另一半在上方
+            String half = BlockStateHelper.getProp(state, "half");
+            int dy = "upper".equals(half) ? -1 : 1;
+            addPartner(out, dim, x, y + dy, z);
+        } else if (name.endsWith("_bed")) {
+            String part = BlockStateHelper.getProp(state, "part");
+            String facing = BlockStateHelper.getProp(state, "facing");
+            if (part != null && facing != null) {
+                int[] off = BlockStateHelper.facingOffset(facing);
+                // foot 沿 facing 方向是 head; head 沿反方向是 foot
+                int sgn = "foot".equals(part) ? 1 : -1;
+                addPartner(out, dim, x + off[0] * sgn, y, z + off[1] * sgn);
+            }
+        }
+        return out;
+    }
+
+    /** 把 (x,y,z) 处的方块登记为"兄弟格"（同维度、非空气、同名多格方块才收）。 */
+    private void addPartner(java.util.List<int[]> out, DimensionType dim, int x, int y, int z) {
+        int st = WorldManager.getBlockState(dim, x, y, z);
+        if (st != 0) out.add(new int[]{x, y, z, st});
     }
 
     private void dropItemInFront(int itemId, int count) {        if (itemId <= 0 || count <= 0) return;
@@ -11403,17 +16162,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         drop.vy = -Math.sin(pitchRad) * 0.3 + 0.1;
         drop.vz = Math.cos(yawRad) * Math.cos(pitchRad) * 0.3;
         drop.pickupDelay = 40;
-        if (meta != null && !meta.isEmpty()) {
-            drop.itemDamage = meta.damage();
-            drop.itemEnchants = meta.enchants().isEmpty() ? null : new java.util.HashMap<>(meta.enchants());
-            drop.itemPotion = meta.potion();
-            drop.itemCustomName = meta.customName();
-            drop.trimMaterial = meta.trimMaterial();
-            drop.trimPattern = meta.trimPattern();
-            drop.itemLore = meta.lore();
-            drop.itemUnbreakable = meta.unbreakable();
-            drop.itemGlint = meta.glint();
-        }
+        drop.applyItemMeta(meta);
         EntityManager.addEntity(drop);
     }
 
@@ -11474,8 +16223,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     /** #50: 关容器退物(原版 clearContainer): 退回背包, 放不下掉在脚前。 */
     private void returnSlotToPlayer(int itemId, int count, ItemMeta m) {
         if (itemId <= 0 || count <= 0) return;
-        int got = pickupItemCount(itemId, count, m.enchants(), m.potion(), m.customName(),
-                m.damage(), m.trimMaterial(), m.trimPattern());
+        // ★ 传 ItemMeta 本体: 7 参重载丢 lore/unbreakable/glint/书页 ——
+        //   关容器时留在箱子里的成书会被褪成白板书。
+        int got = pickupItemCount(itemId, count, m);
         if (got < count) dropItemInFront(itemId, count - got, m);
     }
 
@@ -11505,6 +16255,32 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         eye.dim = this.currentDim;
         EntityManager.addEntity(eye);
         sendSoundAt("minecraft:entity.ender_eye.launch", this.x, this.y, this.z, 1.0f, 1.0f);
+    }
+
+    /**
+     * 把末影之眼插入末地传送门框：置 eye=true → 广播 → 尝试激活传送门 → 生存模式消耗一颗眼。
+     *
+     * <p>从 {@code handlePlay} 的右键分支提取而来（原为内联），使无头测试能走**同一条**链路。
+     *
+     * @return 真正插入返回 true；目标不是门框、或已有眼返回 false
+     */
+    public boolean insertEyeIntoFrame(int x, int y, int z, int frameState) {
+        if (!"end_portal_frame".equals(BlockStateHelper.getName(frameState))) return false;
+        if ("true".equals(BlockStateHelper.getProp(frameState, "eye"))) return false;
+        int newState = BlockStateHelper.withProp(frameState, "eye", "true");
+        WorldManager.setBlock(this.currentDim, x, y, z, newState);
+        broadcastBlockChange(this.currentDim, x, y, z, newState);
+        tryActivateEndPortal(x, y, z);
+        if (gameMode == 0) {                       // 原版: 放入末影之眼消耗物品
+            int eSlot = 36 + heldItemSlot;
+            data.inventoryCounts[eSlot]--;
+            if (data.inventoryCounts[eSlot] <= 0) {
+                data.inventoryIds[eSlot] = 0;
+                data.inventoryCounts[eSlot] = 0;
+            }
+            sendSlotUpdate(0, eSlot);
+        }
+        return true;
     }
 
     private void tryActivateEndPortal(int x, int y, int z) {
@@ -11552,6 +16328,51 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     }
 
     // ── 问题 4：根据放置上下文调整 stateId ────────────
+    /** 该位置是否为指定方块名。 */
+    private boolean blockIs(int x, int y, int z, String name) {
+        int st = WorldManager.getBlockState(this.currentDim, x, y, z);
+        return st != 0 && name.equals(BlockStateHelper.getName(st));
+    }
+
+    /**
+     * 原版傀儡建造: 先摆身体、最后放南瓜(或雕刻南瓜/杰克灯)即成型。
+     *   铁傀儡 = 4 铁块摆 T 形 + 顶部头; 雪傀儡 = 2 雪块叠放 + 顶部头。
+     * 此前完全没有这条路径 -> 生存模式无法凭空造傀儡, 村庄防御与"刷铁傀儡塔"都不可用。
+     */
+    private void trySpawnGolem(int x, int y, int z, String placedName) {
+        if (!"pumpkin".equals(placedName) && !"carved_pumpkin".equals(placedName)
+                && !"jack_o_lantern".equals(placedName)) return;
+        if (blockIs(x, y - 1, z, "iron_block") && blockIs(x - 1, y - 1, z, "iron_block")
+                && blockIs(x + 1, y - 1, z, "iron_block") && blockIs(x, y - 2, z, "iron_block")) {
+            for (int[] p : new int[][]{{x, y, z}, {x, y - 1, z}, {x - 1, y - 1, z},
+                    {x + 1, y - 1, z}, {x, y - 2, z}}) {
+                WorldManager.setBlock(this.currentDim, p[0], p[1], p[2], 0);
+                broadcastBlockChange(this.currentDim, p[0], p[1], p[2], 0);
+                RedstoneEngine.onBlockChanged(this.currentDim, p[0], p[1], p[2]);
+            }
+            spawnBuiltGolem("iron_golem", 100.0f, x, y - 2, z, "minecraft:block.beacon.power");
+            return;
+        }
+        if (blockIs(x, y - 1, z, "snow_block") && blockIs(x, y - 2, z, "snow_block")) {
+            for (int[] p : new int[][]{{x, y, z}, {x, y - 1, z}, {x, y - 2, z}}) {
+                WorldManager.setBlock(this.currentDim, p[0], p[1], p[2], 0);
+                broadcastBlockChange(this.currentDim, p[0], p[1], p[2], 0);
+                RedstoneEngine.onBlockChanged(this.currentDim, p[0], p[1], p[2]);
+            }
+            spawnBuiltGolem("snow_golem", 4.0f, x, y - 2, z, "minecraft:block.snow.place");
+        }
+    }
+
+    private void spawnBuiltGolem(String type, float maxHealth, int x, int y, int z, String sound) {
+        MobEntity g = new MobEntity(EntityManager.allocateId(), type, x + 0.5, y, z + 0.5);
+        g.dim = this.currentDim;
+        g.maxHealth = maxHealth;
+        g.health = maxHealth;
+        EntityManager.addEntity(g);
+        sendSoundAt(sound, x + 0.5, y, z + 0.5, 1.0f, 1.0f);
+        broadcastSystemMessage("§a" + type.replace('_', ' ') + " 被唤醒了", "green");
+    }
+
     private int applyPlacementContext(String name, int stateId, String facing, int face) {
         if (name.equals("lever") || name.endsWith("_button")) {
             if (face == 0) { // 点在方块底部
@@ -11575,6 +16396,33 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             stateId = BlockStateHelper.withProp(stateId, "half", face == 0 ? "top" : "bottom");
             stateId = BlockStateHelper.withProp(stateId, "facing", facing);
         }
+
+        // ★★★【2026-10-28 修复】以下方块族此前**完全没被 applyPlacementContext 处理**
+        //   （`_slab` / `_door` / `_fence_gate` / `_bed` / `anvil` / `cocoa` 在该方法里出现次数为 0）
+        //   ⇒ 放置后永远是默认朝向 / 默认半砖类型。
+        //   判据：`block/vanilla_placement_deps.txt`（CFR 扫描 getStateForPlacement 的上下文
+        //   依赖 + 继承链上溯，见 tmp-truth/tools/allsrc），并逐一核对原版实现类。
+        //   诊断开关 `-Dcharun.noPlaceFixes=true` 可整体跳过（红测用）。
+        if (!Boolean.getBoolean("charun.noPlaceFixes")) {
+            // (D1) 半砖 SlabBlock：`flag = face==DOWN || (face!=UP && 点击点y-方块底 > 0.5)`
+            //   ⚠ 侧面点击原版看**点击点在方块内的 y**，本方法拿不到 ⇒ 侧面按 BOTTOM 近似。
+            if (name.endsWith("_slab") && BlockStateHelper.getProp(stateId, "type") != null) {
+                stateId = BlockStateHelper.withProp(stateId, "type", face == 0 ? "top" : "bottom");
+            }
+            // (D2) 门/栅栏门/床/可可豆：`facing = getHorizontalDirection()`（**不反向**）
+            //   原版实现类：DoorBlock / FenceGateBlock / BedBlock / CocoaBlock
+            //   ⚠ 门的 hinge 看点击点 x 的左右半，本方法拿不到点击点 ⇒ 保持默认。
+            if (name.endsWith("_door") || name.endsWith("_fence_gate")
+                    || name.endsWith("_bed") || name.equals("cocoa")) {
+                stateId = BlockStateHelper.withProp(stateId, "facing", facing);
+            }
+            // (D3) 铁砧 AnvilBlock：`getHorizontalDirection().getOpposite()`
+            if (name.equals("anvil") || name.equals("chipped_anvil") || name.equals("damaged_anvil")) {
+                stateId = BlockStateHelper.withProp(stateId, "facing", oppositeFacing(facing));
+            }
+        }
+
+        // ══════════════════════════════════════════════════════════════════════
         // #35 铁轨: 朝向在放置处(use_item_on)用目标坐标自动连接; 此处仅确保默认值。
         if (name.equals("rail") || name.equals("powered_rail") || name.equals("activator_rail")
                 || name.equals("detector_rail")) {
@@ -11604,16 +16452,28 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             };
             stateId = BlockStateHelper.withProp(stateId, "facing", pOpp);
         }
-        // Logger 之类水平朝向方块: 面向玩家视线方向(原版多数方块 FACING = 玩家视线)。
-        if (name.endsWith("_log") || name.equals("hay_block") || name.equals("bone_block")
-                || name.equals("pumpkin") || name.equals("carved_pumpkin") || name.equals("melon")
-                || name.equals("jack_o_lantern") || name.equals("chain")
+        // Logger 之类"轴向方块"(axis): 原版 RotatedPillarBlock.getStateForPlacement
+        //   = defaultBlockState().setValue(AXIS, ctx.getClickedFace().getAxis())。
+        // ★【#4 修复】旧实现 (a) 把 carved_pumpkin / jack_o_lantern 错归到 axis 组
+        //   —— 它们其实只有 `facing`（原版 CarvedPumpkinBlock: FACING = 水平朝向反向），
+        //   于是 `withProp(stateId,"axis",…)` 对无 axis 属性的方块是**静默 no-op** ⇒ 南瓜永远默认朝向；
+        //   (b) 漏了 `_wood`/`_hyphae`/`_stem`/`*_chain`/`basalt`/`deepslate`/`*_froglight` 等一大票
+        //   同样是 RotatedPillarBlock 的方块 ⇒ 放下后 axis 恒为默认 y（立着放不出横柱）。
+        //   轴向取值改为直接由**被点击面**决定（与旧实现等价但更贴原版，见下）。
+        if (name.endsWith("_log") || name.endsWith("_wood") || name.endsWith("_hyphae")
+                || name.endsWith("_stem") || name.endsWith("_chain")
+                || name.endsWith("bamboo_block") || name.endsWith("_froglight")
+                || name.equals("hay_block") || name.equals("bone_block")
+                || name.equals("pumpkin") || name.equals("melon")
+                || name.equals("basalt") || name.equals("polished_basalt")
+                || name.equals("deepslate") || name.equals("infested_deepslate")
+                || name.equals("muddy_mangrove_roots") || name.equals("creaking_heart")
                 || name.equals("quartz_pillar") || name.equals("purpur_pillar")) {
-            String pf2;
-            if (face == 0) pf2 = "y"; else if (face == 1) pf2 = "y";
-            else pf2 = facing;
-            stateId = BlockStateHelper.withProp(stateId, "axis", pf2.equals("north") || pf2.equals("south") ? "z"
-                : pf2.equals("east") || pf2.equals("west") ? "x" : "y");
+            // face: 0=down 1=up 2=north 3=south 4=west 5=east → 被点击面的轴向
+            String ax = (face == 0 || face == 1) ? "y" : (face == 2 || face == 3) ? "z" : "x";
+            if (BlockStateHelper.getProp(stateId, "axis") != null) {
+                stateId = BlockStateHelper.withProp(stateId, "axis", ax);
+            }
         } else if (name.equals("brewing_stand") || name.equals("barrel")
                 || name.equals("crafting_table") || name.equals("fletching_table")
                 || name.equals("cartography_table") || name.equals("smithing_table")
@@ -11629,8 +16489,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 stateId = BlockStateHelper.withProp(stateId, "facing", pf);
             }
         } else if (name.equals("comparator") || name.equals("repeater")) {
-            // 这些器件仅水平朝向, 直接用玩家水平朝向
-            stateId = BlockStateHelper.withProp(stateId, "facing", facing);
+            // ★★★【#59】原版 `DiodeBlock.getStateForPlacement` = `getHorizontalDirection().getOpposite()`
+            //   ⇒ 存的 `facing` 是**输入侧**（朝玩家），信号朝 opposite(facing) 流。
+            //   项目此前直接存视线方向（= 原版的 opposite）⇒ 信号方向碰巧对，但客户端按原版语义
+            //   渲染时箭头/模型朝反，且任何按原版 facing 写的逻辑都会差 180°。
+            stateId = BlockStateHelper.withProp(stateId, "facing", oppositeFacing(facing));
         } else if (name.equals("observer")) {
             // 原版: 观察者支持垂直放置 (facing=up/down)。
             String pf;
@@ -11678,7 +16541,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             stateId = BlockStateHelper.withProp(stateId, "facing", facing);
         }
         // Bug32: 末地烛/避雷针 全向 facing(曾错误地归入 axis 组)
-        if (name.equals("end_rod") || name.equals("lightning_rod") || name.equals("rod")) {
+        // ★【#4 修复】1.21 起避雷针有氧化/打蜡变体 (exposed_/weathered_/oxidized_/waxed_*_lightning_rod),
+        //   旧实现只匹配裸名 `lightning_rod` ⇒ 变体放下后 facing 恒为默认 up。
+        if (name.equals("end_rod") || name.endsWith("lightning_rod") || name.equals("rod")) {
             String rf = face == 1 ? "up" : face == 0 ? "down"
                 : face == 2 ? "north" : face == 3 ? "south" : face == 4 ? "west" : "east";
             stateId = BlockStateHelper.withProp(stateId, "facing", rf);
@@ -11689,7 +16554,162 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 stateId = BlockStateHelper.withProp(stateId, "hanging", face == 0 ? "true" : "false");
             }
         }
+        // ══════════════════════════════════════════════════════════════════════
+        // #4 修复：补全「部分红石方块和功能方块摆放无朝向」
+        //
+        // 语义一律对照反编译原版 `BlockBehaviour.getStateForPlacement(BlockPlaceContext)`：
+        //   dpu.g()     = getHorizontalDirection()              (玩家水平朝向)
+        //   dpu.g().g() = getHorizontalDirection().getOpposite()
+        //   dpu.k()     = getClickedFace()
+        // 每个方块都给出了它的原版实现类与混淆名，便于复核。
+        // ══════════════════════════════════════════════════════════════════════
+        boolean hasFacing = BlockStateHelper.getProp(stateId, "facing") != null;
+
+        // (A) 水平朝向 = 玩家水平朝向的**反向**
+        //   StonecutterBlock(`eic`) / ChiseledBookShelfBlock(`eav`) / BeehiveBlock(`dzk`) /
+        //   VaultBlock(`ejf`) / GlazedTerracottaBlock(`edf`) / EndPortalFrameBlock(`eck`) /
+        //   ShelfBlock(`ehb`) / CarvedPumpkinBlock(`eam`) / CopperGolemStatueBlock(`ebh`) /
+        //   CopperChestBlock(`ebg`, 继承 ChestBlock)
+        if (name.equals("stonecutter") || name.equals("chiseled_bookshelf")
+                || name.equals("bee_nest") || name.equals("beehive")
+                || name.equals("vault") || name.equals("end_portal_frame")
+                || name.equals("carved_pumpkin") || name.equals("jack_o_lantern")
+                || name.endsWith("_glazed_terracotta") || name.endsWith("_shelf")
+                || name.endsWith("copper_chest") || name.endsWith("copper_golem_statue")) {
+            if (hasFacing) stateId = BlockStateHelper.withProp(stateId, "facing", oppositeFacing(facing));
+        }
+
+        // (B) 水平朝向 = 玩家水平朝向（**不反向**）
+        //   DecoratedPotBlock(`ebt`: `this.m().b(c, $$0.g())`) /
+        //   CalibratedSculkSensorBlock(`eaf`: `super.a($$0).b(b, $$0.g())`) /
+        //   FlowerBedBlock(`ecx`: pink_petals / wildflowers / leaf_litter → `getHorizontalDirection()`)
+        if (name.equals("decorated_pot") || name.equals("calibrated_sculk_sensor")
+                || name.equals("pink_petals") || name.equals("wildflowers")
+                || name.equals("leaf_litter")) {
+            if (hasFacing) stateId = BlockStateHelper.withProp(stateId, "facing", facing);
+        }
+
+        // (C) 朝向 = **被点击面**（原版 `ctx.getClickedFace()`）
+        //   ShulkerBoxBlock(`ehd`: `this.m().b(c, $$0.k())`) /
+        //   LightningRodBlock(`een`: `.b(a, $$0.k())`，含氧化/打蜡变体) /
+        //   AmethystClusterBlock(`dyp`: `.b(d, $$0.k())`，含 *_amethyst_bud) /
+        //   BaseCoralWallFanBlock(`dzb`: 扫描最近朝向找有支撑的面 ≈ 点击面) /
+        //   TripWireHookBlock(`eja`: 扫描最近朝向找有支撑的面)
+        if (name.endsWith("_shulker_box") || name.equals("shulker_box")
+                || name.equals("amethyst_cluster") || name.endsWith("_amethyst_bud")
+                || name.endsWith("_coral_wall_fan") || name.equals("tripwire_hook")) {
+            if (hasFacing) stateId = BlockStateHelper.withProp(stateId, "facing", faceName(face));
+        }
+
+        // (D) 钟（BellBlock `dzm`）：
+        //   attachment：点击底面→ceiling，点击顶面→floor，其余→single_wall（墙面）；
+        //   facing：点顶/底面→`$$0.g()`（玩家水平朝向）；点侧面→`$$0.k().g()`（点击面**反方向**，
+        //           钟的 facing 指向墙内）—— 见下方 2026-10-29 的修正说明。
+        if (name.equals("bell")) {
+            if (BlockStateHelper.getProp(stateId, "attachment") != null) {
+                stateId = BlockStateHelper.withProp(stateId, "attachment",
+                    face == 0 ? "ceiling" : face == 1 ? "floor" : "single_wall");
+            }
+            if (hasFacing) {
+                // ★★★【2026-10-29 修正】原版 `BellBlock.getStateForPlacement`（`dzm`）：
+                //   点顶/底面 → `facing = getHorizontalDirection()`（玩家水平朝向）；
+                //   点**侧面** → `facing = clickedFace.getOpposite()` —— 钟的 facing 指向**墙内**
+                //   （与墙火把/告示牌相反）⇒ 支撑在 `facing` 方向。
+                //   旧实现一律用玩家水平朝向 ⇒ 墙面钟的支撑方向算错，配合逐方块支撑表时被拒放。
+                stateId = BlockStateHelper.withProp(stateId, "facing",
+                    (face == 0 || face == 1) ? facing : oppositeFacing(faceName(face)));
+            }
+        }
+
+        // (E) 合成器（CrafterBlock `ebm` + CrafterOrientation `jb`）：
+        //   direction = ctx.getNearestLookingDirection().getOpposite()   ← ★ 是**玩家视线主轴**，不是点击面！
+        //   facing'   = direction==DOWN ? 玩家水平反向 : direction==UP ? 玩家水平 : UP；
+        //   orientation = CrafterOrientation(direction, facing')。
+        //   取值枚举（`jb` 逐项核对）：down_east/down_north/down_south/down_west /
+        //   up_east/up_north/up_south/up_west / west_up/east_up/north_up/south_up。
+        //   ★ 方法名务必按映射表核对：`dpw.d()` = getNearestLookingDirection（**不是** getClickedFace，
+        //     后者是 `dpw.k()`）；早期按"点击面"实现会得到相反/错位的 orientation。
+        if (name.equals("crafter") && BlockStateHelper.getProp(stateId, "orientation") != null) {
+            String dirOpp = oppositeFull(nearestLookingDirection());   // getNearestLookingDirection().getOpposite()
+            String ori;
+            if (dirOpp.equals("down"))      ori = "down_" + oppositeFacing(facing);
+            else if (dirOpp.equals("up"))   ori = "up_" + facing;
+            else                            ori = dirOpp + "_up";
+            stateId = BlockStateHelper.withProp(stateId, "orientation", ori);
+        }
+
         return stateId;
+    }
+
+    /**
+     * 对齐原版 {@code Direction.orderedByNearest(Entity)[0]}（混淆名 {@code iz.a(cgk)}）——
+     * 玩家**视线主轴**方向。
+     * <pre>
+     * float f1 = entity.getViewXRot(1) * DEG2RAD;   // ★ Entity.getViewXRot -> i  (俯仰)
+     * float f2 = -entity.getViewYRot(1) * DEG2RAD;  // ★ Entity.getViewYRot -> j  (偏航)
+     * s1=sin(f1) c1=cos(f1) ; s2=sin(f2) c2=cos(f2)
+     * b7=(s2>0)  b8=(s1<0)  b9=(c2>0)
+     * v10=|s2| v11=|s1| v12=|c2| ; v13=v10*c1 ; v14=v12*c1
+     * d15 = b7?EAST:WEST ; d16 = b8?UP:DOWN ; d17 = b9?SOUTH:NORTH
+     * if (v10>v12) { if (v11>v13) [0]=d16; if (v14>v11) [0]=d15; else [0]=d15; }
+     * else { if (v11>v14) [0]=d16; if (v13>v11) [0]=d17; else [0]=d17; }
+     * </pre>
+     * ★ 映射表务必核对：`getViewXRot`(俯仰) → {@code i}、`getViewYRot`(偏航) → {@code j}。
+     *   两者写反时"水平注视"仍能碰对，但俯仰/偏航非零时结论全错（本项目曾踩）。
+     * <p>项目 `pitch` 直接来自客户端移动包（原版约定：正值 = 向下看），可直接代入。
+     */
+    private String nearestLookingDirection() {
+        final float r = (float) (Math.PI / 180.0);
+        float pitchR = this.pitch * r;
+        float yawR = -this.yaw * r;
+        float s1 = (float) Math.sin(pitchR), c1 = (float) Math.cos(pitchR);
+        float s2 = (float) Math.sin(yawR), c2 = (float) Math.cos(yawR);
+        boolean b7 = s2 > 0f;      // sin(-yaw) > 0
+        boolean b8 = s1 < 0f;      // sin(pitch) < 0 ⇒ 向上看
+        boolean b9 = c2 > 0f;      // cos(-yaw) > 0
+        float v10 = b7 ? s2 : -s2;      // |sin(yaw)|
+        float v11 = b8 ? -s1 : s1;      // |sin(pitch)|
+        float v12 = b9 ? c2 : -c2;      // |cos(yaw)|
+        float v13 = v10 * c1;           // |sin(yaw)| * cos(pitch)
+        float v14 = v12 * c1;           // |cos(yaw)| * cos(pitch)
+        String d15 = b7 ? "east" : "west";
+        String d16 = b8 ? "up" : "down";
+        String d17 = b9 ? "south" : "north";
+        if (v10 > v12) {
+            if (v11 > v13) return d16;
+            if (v14 > v11) return d15;
+            return d15;
+        }
+        if (v11 > v14) return d16;
+        if (v13 > v11) return d17;
+        return d17;
+    }
+
+    /** face 枚举(0=down 1=up 2=north 3=south 4=west 5=east) → 方向名。 */
+    private static String faceName(int face) {
+        return switch (face) {
+            case 0 -> "down"; case 1 -> "up"; case 2 -> "north";
+            case 3 -> "south"; case 4 -> "west"; default -> "east";
+        };
+    }
+
+    /** 水平方向取反（up/down 原样返回）。 */
+    private static String oppositeFacing(String d) {
+        return switch (d) {
+            case "north" -> "south"; case "south" -> "north";
+            case "east" -> "west"; case "west" -> "east";
+            default -> d;
+        };
+    }
+
+    /** 六方向取反（对齐 Direction.getOpposite()）。 */
+    private static String oppositeFull(String d) {
+        return switch (d) {
+            case "north" -> "south"; case "south" -> "north";
+            case "east" -> "west"; case "west" -> "east";
+            case "up" -> "down"; case "down" -> "up";
+            default -> d;
+        };
     }
 
     /** #35 铁轨自动连接: 检查目标位置 4 方向相邻铁轨, 返回连接 shape。
@@ -11958,6 +16978,12 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
     /** 向附近玩家广播方块实体数据(0x09 block_entity_data: pos + typeId + data NBT)。 */
     private void broadcastBlockEntityData(int x, int y, int z, int state, org.cloudburstmc.nbt.NbtMap be) {
+        broadcastBlockEntity(this.currentDim, x, y, z, be);
+    }
+
+    /** 0x06 block_entity_data 广播(维度显式传入, 供 /data 等命令与控制台共用)。 */
+    public static void broadcastBlockEntity(DimensionType dim, int x, int y, int z,
+                                            org.cloudburstmc.nbt.NbtMap be) {
         String id = be.getString("id", "minecraft:chest");
         if (id.startsWith("minecraft:")) id = id.substring(10);
         int typeId = blockEntityTypeIdFor(id);
@@ -11977,7 +17003,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         final org.cloudburstmc.nbt.NbtMap fPayload = payload.build();
         for (NetworkHandler p : players.values()) {
             if (p.ctx == null || !p.ctx.channel().isActive()) continue;
-            if (p.currentDim != this.currentDim) continue;
+            if (p.currentDim != dim) continue;
             int dx = (int) p.x - x, dz = (int) p.z - z;
             if (dx * dx + dz * dz > 16384) continue;
             p.sendPacket(p.ctx, 0x06, pb -> {
@@ -11988,7 +17014,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
-    private int blockEntityTypeIdFor(String name) {
+    private static int blockEntityTypeIdFor(String name) {
         return com.CharunCore.server.utils.RegistryHelper.blockEntityTypeId(name);
     }
 
@@ -12007,6 +17033,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         WorldManager.setBlock(this.currentDim,fx, fy, fz, footState);
         WorldManager.setBlock(this.currentDim,hx, fy, hz, headState);
+        if (!LEGACY_BED_BE) {
+            createInitialBlockEntity(fx, fy, fz, bedName);
+            createInitialBlockEntity(hx, fy, hz, bedName);
+        }
         broadcastBlockChange(this.currentDim, fx, fy, fz, footState);
         broadcastBlockChange(this.currentDim, hx, fy, hz, headState);
     }
@@ -12035,20 +17065,55 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
      * 下界/末地睡床会爆炸（原版行为）。
      */
     private void handleBedUse(int x, int y, int z) {
+        // ── 非自然维度（下界/末地）：原版 BedBlock.useWithoutItem 会移除**两格**床并爆炸 ──
         if (currentDim != DimensionType.OVERWORLD) {
-            WorldManager.setBlock(currentDim, x, y, z, 0);
-            broadcastBlockChange(currentDim, x, y, z, 0);
+            int st0 = WorldManager.getBlockState(currentDim, x, y, z);
+            int[] d0 = horizontalDelta(BlockStateHelper.getProp(st0, "facing"));
+            boolean head = "head".equals(BlockStateHelper.getProp(st0, "part"));
+            int ox = head ? x - d0[0] : x + d0[0];
+            int oz = head ? z - d0[1] : z + d0[1];
+            for (int[] c : new int[][]{{x, z}, {ox, oz}}) {
+                int st = WorldManager.getBlockState(currentDim, c[0], y, c[1]);
+                String n = BlockStateHelper.getName(st);
+                if (n != null && n.endsWith("_bed")) {
+                    WorldManager.setBlock(currentDim, c[0], y, c[1], 0);
+                    broadcastBlockChange(currentDim, c[0], y, c[1], 0);
+                }
+            }
             ExplosionEngine.explode(
                     currentDim, x + 0.5, y + 0.5, z + 0.5, 5.0f, true);
             return;
         }
 
-        double dx = this.x - (x + 0.5), dy = this.y - y, dz = this.z - (z + 0.5);
-        if (dx * dx + dy * dy + dz * dz > 100.0) {
+        if (sleeping) return;
+
+        // ★ 归一化到床头（原版：PART != HEAD 时沿 FACING 走一格再重新取 state）
+        int st = WorldManager.getBlockState(currentDim, x, y, z);
+        if (!"head".equals(BlockStateHelper.getProp(st, "part"))) {
+            int[] d = horizontalDelta(BlockStateHelper.getProp(st, "facing"));
+            x += d[0];
+            z += d[1];
+            st = WorldManager.getBlockState(currentDim, x, y, z);
+            String n2 = BlockStateHelper.getName(st);
+            if (n2 == null || !n2.endsWith("_bed")) return;   // 半张床，吞掉
+        }
+
+        // ★★★【#165】距离判据按原版 `ServerPlayer.startSleepInBed`：
+        //   `Math.abs(dx) <= 3 && Math.abs(dy) <= 2 && Math.abs(dz) <= 3`，
+        //   且**床头/床尾任一**满足即可（`this.i(pos) || this.i(pos.above())` 那套）。
+        //   旧实现用"半径 10 格的球" ⇒ 隔着两堵墙也能躺上去。
+        if (!withinBedReach(x, y, z)) {
             sendFeedback("§c床太远了", "white");
             return;
         }
 
+        // ★★★【#165】原版 `b(pos, state)`：床的**两格都必须是床**（半张床 / 被堵住 ⇒ OBSTRUCTED）
+        if (!isWholeBed(x, y, z)) {
+            sendActionBar("这张床被挡住了");
+            return;
+        }
+
+        // 设重生点（原版在 canSetSpawn 通过后无条件写重生点，与能否入睡无关）
         boolean firstTime = data.respawnY == Integer.MIN_VALUE
                 || data.respawnX != x || data.respawnZ != z;
         data.respawnX = x;
@@ -12057,30 +17122,259 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         data.respawnDimension = "minecraft:overworld";
         if (firstTime) sendFeedback("§7已设置重生点", "white");
 
+        if ("true".equals(BlockStateHelper.getProp(st, "occupied"))) {
+            sendActionBar("这张床已被占用");
+            return;
+        }
+
+        // ★★★【#165】原版 `canSleep` = 夜晚**或雷暴**（`level.isNight() || level.isThundering()`）。
+        //   旧实现只判夜晚 ⇒ 白天雷暴时躺不上床。
         long t = Main.dayTime % 24000;
-        boolean night = t >= 12542 && t <= 23459;
+        boolean night = (t >= 12542 && t <= 23459) || Main.isThundering;
         if (!night) {
-            sendFeedback("§c你只能在夜间睡觉", "white");
+            sendFeedback("§c你只能在夜间或雷暴时睡觉", "white");
             return;
         }
 
         if (!isBedSafe(x, y, z)) {
-            sendFeedback("§c你无法在此休息, 附近有怪物", "white");
+            sendActionBar("你现在不能休息, 周围有怪物在游荡");
             return;
         }
 
         var bedEvent = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerBedEnterEvent(this, x, y, z));
         if (bedEvent.isCancelled()) return;
 
-        Main.dayTime = 0;
-        for (NetworkHandler p : players.values()) {
-            p.sendPacket(p.ctx, 0x6F, pb -> {
-                pb.writeLong(0);
-                pb.writeLong(0);
-                pb.writeBoolean(true);
-            });
+        startSleeping(x, y, z);
+        broadcastSystemMessage(username + " 正在睡觉…", "gray");
+        checkAllSleeping();
+    }
+
+    /** 【#165】原版入睡距离：|dx|≤3、|dy|≤2、|dz|≤3，床头/床尾任一满足。 */
+    private boolean withinBedReach(int bx, int by, int bz) {
+        int st = WorldManager.getBlockState(currentDim, bx, by, bz);
+        int[] d = horizontalDelta(BlockStateHelper.getProp(st, "facing"));
+        boolean head = "head".equals(BlockStateHelper.getProp(st, "part"));
+        int fx = head ? bx - d[0] : bx;
+        int fz = head ? bz - d[1] : bz;
+        for (int[] c : new int[][]{{bx, bz}, {fx, fz}}) {
+            if (Math.abs(this.x - (c[0] + 0.5)) <= 3.0
+                && Math.abs(this.y - by) <= 2.0
+                && Math.abs(this.z - (c[1] + 0.5)) <= 3.0) return true;
         }
-        broadcastSystemMessage(username + " 睡了一觉, 天亮了", "yellow");
+        return false;
+    }
+
+    /**
+     * 【#165】整张床存在：另一格必须是**同一张床的另一半**。
+     * ★ 床是**水平**两格（沿 facing），不是上下两格 —— 第一版写成 `y±1` 直接导致
+     *   所有"正常床"都被判成 OBSTRUCTED（用例 `bed` 立刻 4 项失败）。
+     */
+    private boolean isWholeBed(int bx, int by, int bz) {
+        int st = WorldManager.getBlockState(currentDim, bx, by, bz);
+        String n = BlockStateHelper.getName(st);
+        if (n == null || !n.endsWith("_bed")) return false;
+        int[] d = horizontalDelta(BlockStateHelper.getProp(st, "facing"));
+        boolean head = "head".equals(BlockStateHelper.getProp(st, "part"));
+        int ox = head ? bx - d[0] : bx + d[0];
+        int oz = head ? bz - d[1] : bz + d[1];
+        int st2 = WorldManager.getBlockState(currentDim, ox, by, oz);
+        String n2 = BlockStateHelper.getName(st2);
+        if (n2 == null || !n2.equals(n)) return false;
+        // 两格的 part 必须互补（防两张床首尾相接被误判成一张）
+        String p2 = BlockStateHelper.getProp(st2, "part");
+        return p2 != null && !p2.equals(BlockStateHelper.getProp(st, "part"));
+    }
+
+    /** 水平朝向 → (dx, dz)。 */
+    private static int[] horizontalDelta(String facing) {
+        if (facing == null) return new int[]{0, 0};
+        return switch (facing) {
+            case "north" -> new int[]{0, -1};
+            case "south" -> new int[]{0, 1};
+            case "west" -> new int[]{-1, 0};
+            case "east" -> new int[]{1, 0};
+            default -> new int[]{0, 0};
+        };
+    }
+
+    /**
+     * 原版 {@code Player.startSleeping} + {@code ServerPlayer.startSleeping}：
+     * pose=SLEEPING、位置对齐床头（y+0.6875）、床 occupied=true。
+     */
+    private void startSleeping(int bx, int by, int bz) {
+        sleeping = true;
+        sleepingPos = new int[]{bx, by, bz};
+        sleepTicks = 0;
+        this.x = bx + 0.5;
+        this.y = by + 0.6875;
+        this.z = bz + 0.5;
+        // ★★★【躺下姿势歪 · 2026-10-19】客户端渲染"躺着"的朝向来自
+        //   `Player.getBedOrientation()`（读**玩家所在方块**的 BedBlock.FACING）；
+        //   读不到时退回玩家 yaw —— 而 yaw 是进床前的随机朝向，所以模型是歪的。
+        //   这里把 yaw 对齐床的 facing（0=south/+Z, 90=west/-X, 180=north/-Z, -90=east/+X），
+        //   即使客户端拿不到床方块，躺下方向也是正的。
+        int bedState = WorldManager.getBlockState(currentDim, bx, by, bz);
+        String bedFacing = BlockStateHelper.getProp(bedState, "facing");
+        if (bedFacing != null) {
+            this.yaw = switch (bedFacing) {
+                case "south" -> 0f;
+                case "west" -> 90f;
+                case "north" -> 180f;
+                case "east" -> -90f;
+                default -> this.yaw;
+            };
+        }
+        this.fallDistance = 0.0f;
+        setBedOccupied(bx, by, bz, true);
+        // 诊断（低频操作，保留）：确认 pose 包是否真的发出去了。
+        // 客户端"没有起床按钮" ⇒ isSleeping() 为 false ⇒ pose 没到客户端，
+        // 有了这行就能区分"没执行 startSleeping" 与"包发了但客户端不认"。
+        System.out.println("[睡觉] " + username + " 入睡 pos=(" + bx + "," + by + "," + bz
+            + ") pose=" + currentPose() + " 在线=" + players.size()
+            + " 本人ctx=" + (ctx != null));
+        // ★【#195】顺序很重要：先同步位置，再发 pose。
+        //   客户端处理 `synchronize_player_position` 时会 `setPos` 并触发一次本地姿态重算
+        //   （此刻它还不知道自己睡着了 ⇒ 算成 STANDING）。若 pose 先发，就被这次重算冲掉
+        //   ⇒ 实机"点了床、人还是站着"。
+        syncSelfPosition();
+        broadcastPose();
+    }
+
+    /**
+     * 原版 {@code Player.stopSleeping}：清 sleeping 状态、床 occupied=false、
+     * pose 复位；若床已不存在则只清状态。
+     */
+    public void stopSleeping() {
+        if (!sleeping) return;
+        if (Boolean.getBoolean("charun.sleepDebug")) {
+            StackTraceElement[] st = new Throwable().getStackTrace();
+            System.out.println("[睡觉调试] " + username + " 被唤醒，调用点: "
+                + (st.length > 1 ? st[1] : "?"));
+        }
+        sleeping = false;
+        if (sleepingPos != null) {
+            setBedOccupied(sleepingPos[0], sleepingPos[1], sleepingPos[2], false);
+            // 醒来站到床上方（原版是床脚侧面；这里取床中心上方，避免卡进床方块）
+            this.x = sleepingPos[0] + 0.5;
+            this.y = sleepingPos[1] + 0.6;
+            this.z = sleepingPos[2] + 0.5;
+            sleepingPos = null;
+        }
+        broadcastPose();
+        syncSelfPosition();
+    }
+
+    private void setBedOccupied(int bx, int by, int bz, boolean occupied) {
+        applyBedOccupied(bx, by, bz, occupied);
+        // ★【#195】原版 `BedBlock.setOccupied` 会把**两半**都改（head + foot）；
+        //   只改一半时客户端会画出"半张空床"，也是"床看着不对"的来源之一。
+        int[][] nbs = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+        for (int[] d : nbs) {
+            int st = WorldManager.getBlockState(currentDim, bx + d[0], by, bz + d[2]);
+            String n = BlockStateHelper.getName(st);
+            if (n != null && n.endsWith("_bed") && sameBed(st, WorldManager.getBlockState(currentDim, bx, by, bz))) {
+                applyBedOccupied(bx + d[0], by, bz + d[2], occupied);
+                return;
+            }
+        }
+    }
+
+    private void applyBedOccupied(int bx, int by, int bz, boolean occupied) {
+        int st = WorldManager.getBlockState(currentDim, bx, by, bz);
+        String n = BlockStateHelper.getName(st);
+        if (n == null || !n.endsWith("_bed")) return;
+        int ns = BlockStateHelper.withProp(st, "occupied", occupied ? "true" : "false");
+        if (ns == st) return;
+        WorldManager.setBlock(currentDim, bx, by, bz, ns);
+        broadcastBlockChange(currentDim, bx, by, bz, ns);
+    }
+
+    /** 同一种床（同名方块）。 */
+    private static boolean sameBed(int a, int b) {
+        String na = BlockStateHelper.getName(a), nb = BlockStateHelper.getName(b);
+        return na != null && na.equals(nb);
+    }
+
+    /** 把自身位置同步给客户端（0x46 synchronize_player_position）。 */
+    private void syncSelfPosition() {
+        if (ctx == null) return;
+        final int tpId = ++this.teleportIdCounter;
+        final double tx = this.x, ty = this.y, tz = this.z;
+        markTeleportPending(tx, ty, tz);
+        sendPlayerPositionPacket(ctx, tpId, tx, ty, tz);
+    }
+
+    /**
+     * 睡觉中每 tick 检查（原版 {@code ServerLevel} 的睡眠维护）：
+     * 床没了 / 天亮 / 附近有敌对生物 → 唤醒；然后判"全员入睡"。
+     */
+    private void tickSleeping() {
+        if (sleepingPos == null) { stopSleeping(); return; }
+        sleepTicks++;
+        int bx = sleepingPos[0], by = sleepingPos[1], bz = sleepingPos[2];
+        int st = WorldManager.getBlockState(currentDim, bx, by, bz);
+        String n = BlockStateHelper.getName(st);
+        if (n == null || !n.endsWith("_bed")) { stopSleeping(); return; }
+        long t = Main.dayTime % 24000;
+        if (t < 12542 || t > 23459) { stopSleeping(); return; }
+        // ★★★【#100 修复】原版**只在入睡那一刻**查"周围有没有怪物"
+        //   （`ServerPlayer.startSleepInBed` 的 NOT_SAFE 分支）。`ddm.tick()` 的字节码里
+        //   **完全没有** `getEntities` / `AABB.inflate` 调用 ⇒ 睡着之后怪物靠近**不会**被叫醒。
+        //   旧实现每 100 tick 复查一次 ⇒ 夜里刷出只僵尸就把玩家弹出床，与"完全不像原版"吻合。
+        if (Boolean.getBoolean("charun.legacySleep")
+                && clientTick % 100 == 0 && !isBedSafe(bx, by, bz)) {
+            sendActionBar("你现在不能休息, 周围有怪物在游荡");
+            stopSleeping();
+            return;
+        }
+        checkAllSleeping();
+    }
+
+    /** 原版 {@code SleepStatus}：所有非旁观玩家都睡着才跳过夜晚（默认 100%）。 */
+    private static void checkAllSleeping() {
+        int need = 0, asleep = 0;
+        for (NetworkHandler p : players.values()) {
+            if ((p.ctx == null && !p.testPlayer) || p.isDead || p.gameMode == 3) continue;
+            if (p.currentDim != DimensionType.OVERWORLD) continue;
+            need++;
+            if (p.sleeping) asleep++;
+        }
+        boolean all = need > 0 && asleep >= need;
+        if (all) {
+            // ★★ 还要"真的躺够 MIN_SLEEP_TICKS"：单人时若同 tick 就跳夜，
+            //   客户端连一帧 pose=SLEEPING 都画不出来 —— 实机观感就是"点一下床天就亮了"。
+            for (NetworkHandler p : players.values()) {
+                if (p.sleeping && p.sleepTicks < MIN_SLEEP_TICKS) { all = false; break; }
+            }
+        }
+        if (!all) { allSleepingLatched = false; return; }
+        if (allSleepingLatched) return;      // 只在"翻转为全员入睡"那一刻跳一次
+        allSleepingLatched = true;
+        skipNight();
+    }
+
+    /** 跳过夜晚：dayTime 推到黎明、停雨、清失眠计时、全员起床。 */
+    private static void skipNight() {
+        Main.dayTime = 0;
+        Main.clearWeatherForSleep();
+        final long age = Main.worldAge;
+        for (NetworkHandler p : players.values()) {
+            // ★ 不能只按 ctx 过滤：测试假玩家 ctx==null 但也要起床/清 occupied
+            if (p.ctx == null && !p.testPlayer) continue;
+            // 0x6F(update_time) 字段顺序是 (gameTime, dayTime, tickDelta)：
+            // 曾把 gameTime 也写成 0 -> 客户端世界年龄被重置, 进服后时间/年龄显示错乱。
+            if (p.ctx != null) {
+                p.sendPacket(p.ctx, 0x6F, pb -> {
+                    pb.writeLong(age);
+                    pb.writeLong(0);
+                    pb.writeBoolean(true);
+                });
+            }
+            p.data.ticksSinceRest = 0;   // 入睡清零失眠计时(幻翼不再来)
+            if (p.sleeping) p.stopSleeping();
+        }
+        allSleepingLatched = false;
+        broadcastSystemMessage("天亮了", "yellow");
     }
 
     /** 重生锚: 下界内右键设置复活点; 手持萤石充能(每块+1, 上限4); 主世界/末地右键爆炸。 */
@@ -12129,8 +17423,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 EntityManager.getAllEntities()) {
             if (!(e instanceof MobEntity m)) continue;
             if (m.dim != currentDim || !m.isHostile()) continue;
-            double dx = m.x - x, dy = m.y - y, dz = m.z - z;
-            if (dx * dx + dy * dy + dz * dz <= 64.0) return false;
+            // 原版：`AABB(pos).inflate(8.0, 5.0, 8.0)`（不是球）
+            if (Math.abs(m.x - (x + 0.5)) <= 8.0
+                && Math.abs(m.y - y) <= 5.0
+                && Math.abs(m.z - (z + 0.5)) <= 8.0) return false;
         }
         return true;
     }
@@ -12204,7 +17500,13 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     }
 
     public int[] locateStructure(String name, int playerChunkX, int playerChunkZ, long seed) {
-        StructureSet set = resolveStructureSet(name);
+        String norm = name == null ? "" : name.toLowerCase();
+        if (norm.startsWith("minecraft:")) norm = norm.substring(10);
+        if (!Boolean.getBoolean("charun.legacyLocate")
+                && (norm.equals("stronghold") || norm.equals("strongholds"))) {
+            return locateStrongholdRing(playerChunkX, playerChunkZ, seed);
+        }
+        StructureSet set = resolveStructureSet(norm);
         if (set == null || set.getPlacement() == null) return null;
         RandomSpreadStructurePlacement pl = set.getPlacement();
         int maxRing = 200; // 单群系结构(desert_pyramid/mansion/monument 等)锚点×群系组合稀疏, 128 环内常无解
@@ -12215,29 +17517,192 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     int cx = playerChunkX + dx;
                     int cz = playerChunkZ + dz;
                     if (!pl.isStructureChunk(seed, cx, cz)) continue;
-                    if (biomeValidForSet(set, cx, cz)) return new int[]{cx, cz};
+                    if (biomeValidForSet(set, norm, cx, cz)) return new int[]{cx, cz};
                 }
             }
         }
         return null;
     }
 
-    private boolean biomeValidForSet(StructureSet set, int cx, int cz) {
+    private boolean biomeValidForSet(StructureSet set, String requestedName, int cx, int cz) {
         DensityRouterChunkGenerator gen =
             WorldManager.getGenerator(this.currentDim);
         if (gen == null) return true;
         int centerX = (cx << 4) + 8;
         int centerZ = (cz << 4) + 8;
-        int biome = gen.getColumnBiome(centerX, centerZ);
+        int surfaceBiome = gen.getColumnBiome(centerX, centerZ);
+        if (Boolean.getBoolean("charun.legacyLocate")) {
+            for (StructureSelectionEntry e : set.getStructures()) {
+                StructureRegistry.ConfiguredStructure cs =
+                    StructureRegistry.get(e.structureId());
+                if (cs == null) continue;
+                java.util.Set<Integer> biomes =
+                    BiomeTagResolver.getBiomesForStructure(cs.biomesTag);
+                if (biomes != null && biomes.contains(surfaceBiome)) return true;
+            }
+            return false;
+        }
+        boolean exactMatchExists = false;
+        for (StructureSelectionEntry e : set.getStructures()) {
+            String sid = e.structureId();
+            if (sid.startsWith("minecraft:")) sid = sid.substring(10);
+            if (sid.equalsIgnoreCase(requestedName)) {
+                exactMatchExists = true;
+                break;
+            }
+        }
         for (StructureSelectionEntry e : set.getStructures()) {
             StructureRegistry.ConfiguredStructure cs =
                 StructureRegistry.get(e.structureId());
             if (cs == null) continue;
+            String sid = cs.id;
+            if (exactMatchExists && !sid.equalsIgnoreCase(requestedName)) continue;
+            if (!gen.isStructureAllowed(sid)) continue;
             java.util.Set<Integer> biomes =
                 BiomeTagResolver.getBiomesForStructure(cs.biomesTag);
-            if (biomes != null && biomes.contains(biome)) return true;
+            if (biomes != null && biomes.contains(gen.structureBiomeAt(cs, centerX, centerZ, surfaceBiome))) {
+                return true;
+            }
         }
         return false;
+    }
+
+    // ─────────────────────────── #33: /place ───────────────────────────
+
+    /**
+     * /place structure &lt;id&gt; [pos]
+     * /place template  &lt;name&gt; [rotation] [mirror] [pos]
+     *
+     * <p>原版把 pos 默认为执行者所在坐标。这里同样处理；结构放置走
+     * {@link PlaceCommand}（与自然生成同源的分派逻辑），所以既能当运维工具，
+     * 也是结构系统的"手动验收"入口。
+     */
+    private void placeCommand(ChannelHandlerContext ctx, String[] parts) {
+        if (parts.length < 3) {
+            sendFeedback("用法: /place <structure|template> <id> [pos]", "red");
+            sendFeedback("示例: /place structure village_plains", "gray");
+            sendFeedback("      /place structure mansion 1000 ~ -200", "gray");
+            sendFeedback("      /place template end_city/ship", "gray");
+            return;
+        }
+        String kind = parts[1].toLowerCase();
+        String id = parts[2];
+
+        // pos: parts[3..5] 或 ~ 相对当前执行者坐标（本核心没有真玩家对象，取本连接坐标）
+        double ox = this.x, oy = this.y, oz = this.z;
+        int bx, by, bz;
+        if (parts.length >= 5) {
+            bx = (int) Math.floor(parseCoord(parts[3], ox));
+            by = (int) Math.floor(parseCoord(parts[4], oy));
+            bz = (int) Math.floor(parseCoord(parts[5], oz));
+        } else {
+            bx = (int) Math.floor(ox);
+            by = (int) Math.floor(oy);
+            bz = (int) Math.floor(oz);
+        }
+
+        DimensionType dim = this.currentDim;
+        long seed = WorldManager.getSeed();
+
+        com.CharunCore.server.worldgen.PlaceCommand.Result res;
+        switch (kind) {
+            case "structure" -> res = com.CharunCore.server.worldgen.PlaceCommand.placeStructure(
+                worldGenWindowForCommand(bx, bz), dim, id, bx, bz, seed);
+            case "template" -> {
+                com.CharunCore.server.worldgen.structure2.Rotation rot =
+                    parts.length >= 4 ? parseRotation(parts[3]) : null;
+                com.CharunCore.server.worldgen.structure2.Mirror mir = null;
+                int posIdx = 4;
+                if (parts.length >= 4 && parseRotation(parts[3]) != null) posIdx = 4;
+                if (parts.length >= 5 && parseMirror(parts[4]) != null) {
+                    mir = parseMirror(parts[4]);
+                    posIdx = 5;
+                }
+                res = com.CharunCore.server.worldgen.PlaceCommand.placeTemplate(
+                    worldGenWindowForCommand(bx, bz), id, bx, by, bz,
+                    rot, mir, seed);
+            }
+            default -> {
+                sendFeedback("未知的 /place 子类型: " + kind + " (可用: structure, template)", "red");
+                return;
+            }
+        }
+
+        if (res == null) {
+            sendFeedback("放置失败: 生成窗口不可用(目标区块未加载)", "red");
+            return;
+        }
+        sendFeedback(res.message, res.ok ? "green" : "red");
+        if (res.ok) {
+            // 放置写进了生成器窗口，需要把受影响区块重新下发给客户端才看得见
+            refreshChunksAfterPlace(bx, bz);
+        }
+    }
+
+    /** 解析 "~" / "~5" / 绝对坐标。 */
+    private static double parseCoord(String s, double base) {
+        if (s == null || s.isEmpty()) return base;
+        if (s.startsWith("~")) {
+            if (s.length() == 1) return base;
+            try { return base + Double.parseDouble(s.substring(1)); } catch (NumberFormatException e) { return base; }
+        }
+        try { return Double.parseDouble(s); } catch (NumberFormatException e) { return base; }
+    }
+
+    private static com.CharunCore.server.worldgen.structure2.Rotation parseRotation(String s) {
+        if (s == null) return null;
+        return switch (s.toLowerCase()) {
+            case "none" -> com.CharunCore.server.worldgen.structure2.Rotation.NONE;
+            case "clockwise_90", "90" -> com.CharunCore.server.worldgen.structure2.Rotation.CLOCKWISE_90;
+            case "180" -> com.CharunCore.server.worldgen.structure2.Rotation.CLOCKWISE_180;
+            case "counterclockwise_90", "270" -> com.CharunCore.server.worldgen.structure2.Rotation.COUNTERCLOCKWISE_90;
+            default -> null;
+        };
+    }
+
+    private static com.CharunCore.server.worldgen.structure2.Mirror parseMirror(String s) {
+        if (s == null) return null;
+        return switch (s.toLowerCase()) {
+            case "none" -> com.CharunCore.server.worldgen.structure2.Mirror.NONE;
+            case "left_right" -> com.CharunCore.server.worldgen.structure2.Mirror.LEFT_RIGHT;
+            case "front_back" -> com.CharunCore.server.worldgen.structure2.Mirror.FRONT_BACK;
+            default -> null;
+        };
+    }
+
+    /** 取目标点所在区块为中心的 3x3 生成窗口（与 generate() 内部口径一致）。 */
+    private com.CharunCore.server.worldgen.WorldGenLevel worldGenWindowForCommand(int bx, int bz) {
+        DensityRouterChunkGenerator gen = WorldManager.getGenerator(this.currentDim);
+        if (gen == null) return null;
+        int cx = bx >> 4, cz = bz >> 4;
+        java.util.Map<Long, Chunk> window = new java.util.HashMap<>();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                window.put(com.CharunCore.server.worldgen.WorldGenLevel.key(cx + dx, cz + dz),
+                    gen.generateBaseOnly(cx + dx, cz + dz));
+            }
+        }
+        com.CharunCore.server.worldgen.noisechunk.NoiseSettings settings =
+            (this.currentDim == DimensionType.THE_NETHER)
+                ? com.CharunCore.server.worldgen.noisechunk.NoiseSettings.NETHER
+                : (this.currentDim == DimensionType.THE_END)
+                ? com.CharunCore.server.worldgen.noisechunk.NoiseSettings.END
+                : com.CharunCore.server.worldgen.noisechunk.NoiseSettings.OVERWORLD;
+        return new com.CharunCore.server.worldgen.WorldGenLevel(cx, cz, window,
+            WorldManager.getSeed(), this.currentDim.seaLevel, this.currentDim.minY, settings.height());
+    }
+
+    /** /place 之后把目标区块重新下发（写入的是生成器缓存区块，客户端需要重收）。 */
+    private void refreshChunksAfterPlace(int bx, int bz) {
+        DensityRouterChunkGenerator gen = WorldManager.getGenerator(this.currentDim);
+        if (gen == null) return;
+        int cx = bx >> 4, cz = bz >> 4;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                gen.invalidateFeatures(cx + dx, cz + dz);
+            }
+        }
+        worldGenWindowForCommand(bx, bz);
     }
 
     /** 营火内容变化后持久化 BE 并广播 block_entity_data(#15 架上食物实时显示)。 */
@@ -12284,7 +17749,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private void handleBlockInteraction(int x, int y, int z, int stateId, int heldItemId) {
         String name = BlockStateHelper.getName(stateId);
         int newState = stateId;
-        System.out.println("[DBG interact] " + name + " @ " + x + "," + y + "," + z);
+        // #8: 每次右键方块都会走到这里，日志改由 DEBUG_INTERACT 控制（默认关闭）。
+        if (DEBUG_INTERACT) {
+            System.out.println("[DBG interact] " + name + " @ " + x + "," + y + "," + z);
+        }
 
         if (name.endsWith("_door") || name.endsWith("_trapdoor")) {
             // 门：同步切换上下两半的 open 属性
@@ -12433,7 +17901,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             return;
         }
 
-        else if (name.endsWith("_bed")) {
+        else if (name.equals("bell")) {
+            ringBell(x, y, z, stateId);
+            return;
+        } else if (name.endsWith("_bed")) {
             handleBedUse(x, y, z);
             return;
         } else if (name.equals("respawn_anchor")) {
@@ -12451,52 +17922,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             int windowId = nextWindowId();
             int[] slotIds = new int[27];
             int[] slotCounts = new int[27];
-            String lootTableId = null;
-            boolean hasLoot = false;
-
-            Chunk chunk = WorldManager.getChunk(this.currentDim,x >> 4, z >> 4);
-            if (chunk != null) {
-                org.cloudburstmc.nbt.NbtMap be = chunk.getBlockEntity(x & 15, y, z & 15);
-                if (be != null) {
-                    lootTableId = be.containsKey("LootTable")
-                        ? be.getString("LootTable") : null;
-                    if (lootTableId != null) {
-                        lootTableId = lootTableId.startsWith("minecraft:") ? lootTableId.substring(10) : lootTableId;
-                        long lootSeed = be.containsKey("LootTableSeed") ? be.getLong("LootTableSeed") : (long) x * 341873128712L ^ (long) z * 132897987541L ^ y;
-                        java.util.List<LootTableLoader.LootEntry> loot =
-                            LootTableLoader.generateLoot(lootTableId, lootSeed);
-                        int slot = 0;
-                        for (LootTableLoader.LootEntry entry : loot) {
-                            if (slot >= 27) break;
-                            int itemId = BlockManager.getItemIdByName(entry.itemName);
-                            if (itemId > 0) {
-                                slotIds[slot] = itemId;
-                                slotCounts[slot] = entry.count;
-                                hasLoot = true;
-                            }
-                            slot++;
-                        }
-                        org.cloudburstmc.nbt.NbtMapBuilder beBuilder = org.cloudburstmc.nbt.NbtMap.builder();
-                        for (String key : be.keySet()) {
-                            if (key.equals("LootTable") || key.equals("LootTableSeed")) continue;
-                            beBuilder.put(key, be.get(key));
-                        }
-                        chunk.setBlockEntity(x & 15, y, z & 15, beBuilder.build());
-                    } else {
-                        org.cloudburstmc.nbt.NbtList items = be.containsKey("Items")
-                            ? (org.cloudburstmc.nbt.NbtList) be.get("Items") : null;
-                        if (items != null) {
-                            for (int i = 0; i < items.size() && i < 27; i++) {
-                                org.cloudburstmc.nbt.NbtMap item = (org.cloudburstmc.nbt.NbtMap) items.get(i);
-                                String itemName = item.getString("id");
-                                itemName = itemName.startsWith("minecraft:") ? itemName.substring(10) : itemName;
-                                slotIds[i] = BlockManager.getItemIdByName(itemName);
-                                slotCounts[i] = item.containsKey("Count") ? item.getByte("Count") : 1;
-                            }
-                        }
-                    }
-                }
-            }
+            // ★★★【#155】战利品生成已下沉到 `ContainerStore.lootFromBE`（首次载入时按
+            //   BE 的 `LootTable` 生成，漏斗/比较器/开箱共用一条路径）。
+            //   旧实现在这里生成到**局部数组** `slotIds/slotCounts`，随后立刻被
+            //   `chestData` 覆盖 ⇒ 战利品被丢弃；同时还把 BE 的 `LootTable` 删掉
+            //   ⇒ 箱子永远为空（实机"村庄箱子里没有战利品"）。
 
             ContainerStore.Pos chestPos =
                 new ContainerStore.Pos(this.currentDim, x, y, z);
@@ -12542,11 +17972,14 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             final int[] fSlotCounts = slotCounts;
             final boolean doubleChest = partnerData != null;
             final int stateCount = doubleChest ? 90 : 63;
-            org.cloudburstmc.nbt.NbtMap title = org.cloudburstmc.nbt.NbtMap.builder()
-                    .putString("text", name.endsWith("_shulker_box") ? "Shulker Box"
-                        : name.equals("barrel") ? "Barrel"
-                        : (isEnder ? "Ender Chest" : "Chest"))
-                    .build();
+            // ★【#10 修复】容器标题必须发 `translate` 组件：原版客户端按玩家语言渲染
+            // （中文客户端显示"箱子/大箱子/末影箱/潜影盒/木桶"）。旧实现发的是硬编码英文
+            // 纯文本 `text`，中文客户端也只能显示英文 —— 这正是"服务器内 UI 全是英文"。
+            org.cloudburstmc.nbt.NbtMap title = containerTitle(
+                name.endsWith("_shulker_box") ? "container.shulkerBox"
+                    : name.equals("barrel") ? "container.barrel"
+                    : isEnder ? "container.enderchest"
+                    : (partnerData != null ? "container.chestDouble" : "container.chest"));
             sendPacket(ctx, 0x39, pb -> {
                 pb.writeVarInt(windowId);
                 pb.writeVarInt(RegistryHelper.menuType(doubleChest ? "generic_9x6" : "generic_9x3"));
@@ -12587,8 +18020,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             openDispensers.put(windowId, dpos);
             containerSyncVersion.put(windowId, dd.version);
             final int[] fDSlots = dd.slots;
-            org.cloudburstmc.nbt.NbtMap dtitle = org.cloudburstmc.nbt.NbtMap.builder()
-                .putString("text", name.equals("dropper") ? "Dropper" : "Dispenser").build();
+            org.cloudburstmc.nbt.NbtMap dtitle = containerTitle(
+                name.equals("dropper") ? "container.dropper" : "container.dispenser");
             sendPacket(ctx, 0x39, pb -> {
                 pb.writeVarInt(windowId);
                 pb.writeVarInt(RegistryHelper.menuType("generic_3x3"));
@@ -12612,7 +18045,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             openStonecutters.put(windowId, sp);
             containerSyncVersion.put(windowId, sd.version);
             final int[] fS = sd.slots;
-            org.cloudburstmc.nbt.NbtMap stitle = org.cloudburstmc.nbt.NbtMap.builder().putString("text", "Stonecutter").build();
+            org.cloudburstmc.nbt.NbtMap stitle = containerTitle("container.stonecutter");
             sendPacket(ctx, 0x39, pb -> {
                 pb.writeVarInt(windowId);
                 pb.writeVarInt(RegistryHelper.menuType("stonecutter"));
@@ -12629,7 +18062,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             openGrindstones.put(windowId, gp);
             containerSyncVersion.put(windowId, gd.version);
             final int[] fG = gd.slots;
-            org.cloudburstmc.nbt.NbtMap gtitle = org.cloudburstmc.nbt.NbtMap.builder().putString("text", "Grindstone").build();
+            org.cloudburstmc.nbt.NbtMap gtitle = containerTitle("container.grindstone_title");
             sendPacket(ctx, 0x39, pb -> {
                 pb.writeVarInt(windowId);
                 pb.writeVarInt(RegistryHelper.menuType("grindstone"));
@@ -12641,9 +18074,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             int windowId = nextWindowId();
             openCraftingGrids.put(windowId, new String[9]);
             openCraftingCounts.put(windowId, new int[9]);
-            org.cloudburstmc.nbt.NbtMap title = org.cloudburstmc.nbt.NbtMap.builder()
-                    .putString("text", "Crafting Table")
-                    .build();
+            org.cloudburstmc.nbt.NbtMap title = containerTitle("container.crafting");
             sendPacket(ctx, 0x39, pb -> {
                 pb.writeVarInt(windowId);
                 pb.writeVarInt(RegistryHelper.menuType("crafting"));
@@ -12660,11 +18091,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             openFurnaces.put(windowId, furnacePos);
             containerSyncVersion.put(windowId, furnaceData.version);
             final int[] fFurnaceSlots = furnaceData.slots;
-            String displayTitle = name.equals("blast_furnace") ? "Blast Furnace"
-                : name.equals("smoker") ? "Smoker" : "Furnace";
-            org.cloudburstmc.nbt.NbtMap title = org.cloudburstmc.nbt.NbtMap.builder()
-                    .putString("text", displayTitle)
-                    .build();
+            String displayTitle = name.equals("blast_furnace") ? "container.blast_furnace"
+                : name.equals("smoker") ? "container.smoker" : "container.furnace";
+            org.cloudburstmc.nbt.NbtMap title = containerTitle(displayTitle);
             int menuType = RegistryHelper.menuType(name);
             sendPacket(ctx, 0x39, pb -> {
                 pb.writeVarInt(windowId);
@@ -12688,9 +18117,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 ContainerStore.hopper(hopperPos);
             openHoppers.put(windowId, hopperPos);
             final int[] fHopperSlots = hopperData.slots;
-            org.cloudburstmc.nbt.NbtMap title = org.cloudburstmc.nbt.NbtMap.builder()
-                    .putString("text", "Hopper")
-                    .build();
+            org.cloudburstmc.nbt.NbtMap title = containerTitle("container.hopper");
             sendPacket(ctx, 0x39, pb -> {
                 pb.writeVarInt(windowId);
                 pb.writeVarInt(RegistryHelper.menuType("hopper"));
@@ -12717,8 +18144,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 ContainerStore.smithing(sp);
             openSmithing.put(windowId, sp);
             containerSyncVersion.put(windowId, sd.version);
-            org.cloudburstmc.nbt.NbtMap stitle = org.cloudburstmc.nbt.NbtMap.builder()
-                    .putString("text", "Smithing Table").build();
+            org.cloudburstmc.nbt.NbtMap stitle = containerTitle("container.upgrade");
             sendPacket(ctx, 0x39, pb -> {
                 pb.writeVarInt(windowId);
                 pb.writeVarInt(RegistryHelper.menuType("smithing"));
@@ -12964,23 +18390,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             pb.writeBoolean(false);              // enforcesSecureChat
         });
 
-        // Tab-list info for all players
-        for (NetworkHandler other : players.values()) {
-            other.sendPacket(other.ctx, 0x44, pb -> {
-                pb.writeByte(0x01 | 0x04 | 0x08);
-                pb.writeVarInt(1); pb.writeUUID(this.uuid); pb.writeString(this.username);
-                writeProfileProperties(pb, this.profileProperties);
-                pb.writeVarInt(1); pb.writeBoolean(true);
-            });
-            if (other != this) {
-                this.sendPacket(this.ctx, 0x44, pb -> {
-                    pb.writeByte(0x01 | 0x04 | 0x08);
-                    pb.writeVarInt(1); pb.writeUUID(other.uuid); pb.writeString(other.username);
-                    writeProfileProperties(pb, other.profileProperties);
-                    pb.writeVarInt(1); pb.writeBoolean(true);
-                });
-            }
-        }
+        // #28: tab-list 广播抽成独立方法，便于无头测试直接驱动生产代码（而非在测试里复刻）。
+        broadcastLoginPlayerInfo();
 
         sendPacket(ctx, 0x18, pb -> { pb.writeString("minecraft:brand"); pb.writeString("CharunCore"); });
 
@@ -13002,6 +18413,15 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             pb.writeInt(eid);
             pb.writeByte((byte) (24 + loginOpLevel));
         });
+        // #28: 登录必须下发 abilities。此前整条登录流程**从不调用** sendAbilitiesUpdate，
+        // 客户端 abilities 保持默认全 0 —— 旁观者因此既没有 mayfly 也没有 flying，
+        // 配合 player_info 里写死的创造模式，穿墙判定彻底失效（"旁观重进穿不过方块"）。
+        sendAbilitiesUpdate();
+        // 【#103】登录必须下发世界边界，否则客户端 border 保持"默认 6e7 大正方形"，
+        // 服务端设过的边界在客户端画不出来（且客户端不会自行钳制移动）。
+        sendInitializeBorder();
+        // 【#104】登录把已有队伍全部下发（否则客户端名牌/颜色/友伤显示全丢）
+        sendAllTeams();
         // 兜底: 进服后 1 秒重发一次, 覆盖客户端 LocalPlayer 重建导致的权限态丢失
         final ChannelHandlerContext loginCtx = ctx;
         ctx.executor().schedule(() -> {
@@ -13027,13 +18447,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         checkRecipeUnlocks();
 
         // Synchronize player position
-        sendPacket(ctx, 0x46, pb -> {
-            pb.writeVarInt(1);
-            pb.writeDouble(this.x); pb.writeDouble(this.y); pb.writeDouble(this.z);
-            pb.writeDouble(0); pb.writeDouble(0); pb.writeDouble(0);
-            pb.writeFloat(this.yaw); pb.writeFloat(this.pitch);
-            pb.writeInt(0);
-        });
+        int loginTpId = ++this.teleportIdCounter;
+        markTeleportPending(this.x, this.y, this.z);
+        sendPlayerPositionPacket(ctx, loginTpId, this.x, this.y, this.z);
 
         // Spawn existing players on this client, spawn this player on theirs
         for (NetworkHandler other : players.values()) {
@@ -13054,6 +18470,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         // 成就系统：登录后下发全量成就树与进度 (P12)
         AdvancementManager.onLogin(this);
+
+        // 记分板: 进服时下发 objective / 分数 / 显示槽 (/scoreboard 与插件共用同一份持久状态)
+        com.CharunCore.server.world.ScoreBoard.syncTo(this);
 
         // Keep-alive scheduler: 每秒探测, 60 秒无应答判超时断开。
         // #7: 大量区块下发时客户端网络线程被压缩/解码堵住, 应答会延迟到 30s+,
@@ -13096,7 +18515,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     // =========================================================================
 
     private void sendInitialChunks(ChannelHandlerContext ctx) {
-        int centerX = (int) x >> 4, centerZ = (int) z >> 4;
+        // 区块中心一律用 Math.floor 再 >>4：`(int) -0.5` 向零取整得 0，
+        // 会把负坐标玩家定位到错误的区块(与 updateViewCentre 保持同一口径)。
+        int centerX = (int) Math.floor(x) >> 4, centerZ = (int) Math.floor(z) >> 4;
         System.out.println("[区块] 初始加载区块中心 (" + centerX + "," + centerZ + ") 坐标 (" + (int)x + "," + (int)z + ") 维度=" + this.currentDim);
         // update_view_position (0x5C): 告知客户端初始区块中心
         sendPacket(ctx, 0x5C, pb -> { pb.writeVarInt(centerX); pb.writeVarInt(centerZ); });
@@ -13121,18 +18542,20 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         // ---- 其余区块入队, 由 tickSurvival 的 pumpChunkSends 每 tick 限量发送 ----
         // Bug44: 曾一次性把全部视距区块丢进 IO 线程同步生成+压缩 -> 进服初期帧率剧烈波动。
-        int radius = VIEW_DISTANCE;
+        int radius = effectiveViewDistance();
         java.util.List<long[]> order = new java.util.ArrayList<>();
-        for (int d = 0; d <= radius * 2; d++) {
-            int dx = (d <= radius) ? -d : d - radius - 1;
-            for (int dz = -radius; dz <= radius; dz++) {
-                if (Math.abs(dx) > radius) continue;
-                if (dx == 0 && dz == 0) continue; // 中心块已发
-                int nx = centerX + dx, nz = centerZ + dz;
-                long key = ((long) nx << 32) | (nz & 0xFFFFFFFFL);
-                if (!loadedChunks.contains(key) && !queuedChunkKeys.contains(key)) {
-                    order.add(new long[]{(long) dx * dx + dz * dz, key, nx, nz});
-                }
+        // ★★★【区块缺失修复 · 2026-10-18】旧实现用 `d` 扫两段来枚举 dx：
+        //   `int dx = (d <= radius) ? -d : d - radius - 1;`
+        //   d=r+1 时又得到 0（重复中心列），且最大只到 r-1
+        //   ⇒ **`dx = +r` 那一整列（2r+1 个区块）永远不入队**，
+        //   实机表现就是"某个方向上整条视距都是透明的"。
+        //   改为直接枚举 dx,dz ∈ [-r,r]（与 updateViewCentre 同一口径），
+        //   并抽成 `viewOffsets(radius)` 以便用例把"覆盖完整"钉死。
+        for (int[] off : viewOffsets(radius)) {
+            int nx = centerX + off[0], nz = centerZ + off[1];
+            long key = ((long) nx << 32) | (nz & 0xFFFFFFFFL);
+            if (!loadedChunks.contains(key) && !queuedChunkKeys.contains(key)) {
+                order.add(new long[]{(long) off[0] * off[0] + off[1] * off[1], key, nx, nz});
             }
         }
         order.sort((a, b) -> Long.compare(a[0], b[0]));
@@ -13140,14 +18563,23 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             queuedChunkKeys.add(e[1]);
             pendingChunkSends.add(new long[]{e[1], e[2], e[3]});
         }
-        // ChunkBatchFinished: 中心块已同步发出, 客户端可立即退出"加载地形中"界面,
-        // 其余区块随后每 tick 流式补发(与原版渐进加载一致)。
-        final int fc = order.size();
+        // ChunkBatchFinished: ★ batchSize 的语义是"**本批实际发出的区块数**"，
+        // 不是"应发的总区块数"（反编译原版 PlayerChunkSender(ayd).sendNextChunks:
+        // `$$5.b(new ado($$4.size()))` —— 传入的就是本批 for 循环真正发出去的条数）。
+        //
+        // #24 根因：此处曾写 `fc + 1`（视距内全部区块数）。客户端 ClientChunkCache 用
+        // batchSize 累加"已接收"、据此计算加载进度；写总量而实际此刻只发出了中心块 1 个
+        // → 客户端认为还差几百个区块没到 → "加载地形中"界面永远填不满 → 重进卡加载页
+        // （终端却显示所有区块已加载完，因为服务端确实把包都排进队列了）。
+        //
+        // 修复：本批实际只同步发了中心块 1 个，故 batchSize = 1；其余区块随后每 tick
+        // 由 pumpChunkSends 以独立批次流式补发，每次也各自配一对 Start/Finished。
         final DimensionType batchDim = sendDim;
         ctx.executor().execute(() -> {
             if (this.currentDim == batchDim && ctx.channel().isActive()) {
-                sendPacket(ctx, 0x0B, pb -> pb.writeVarInt(fc + 1));
-                System.out.println("[区块] 初始加载排队完成, 共 " + (fc + 1) + " 个区块(含中心块), 维度=" + batchDim);
+                sendPacket(ctx, 0x0B, pb -> pb.writeVarInt(1));
+                System.out.println("[区块] 初始批次完成: 本批发出 1 个(中心块), 其余 "
+                    + order.size() + " 个走流式批次, 维度=" + batchDim);
             }
         });
     }
@@ -13246,48 +18678,33 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
     /** Bug51: 箱子/陷阱箱相邻合并时同步原版 type 属性(single/left/right)。
      *  客户端靠该属性渲染大箱子模型, 曾不设置 → 两个箱子永远各自独立, 无法成大箱子。
-     *  规则(原版 ChestBlock): 邻箱在 facing 顺时针侧 → 本箱 left/邻箱 right; 逆时针侧反之。
-     *  任一箱上方有实体方块则不合并。 */
+     *  <p>规则全部走 {@link ContainerStore#computeChestPair}, 与打开箱子时的
+     *  {@code findChestPartner} 同一实现 —— 曾在本方法内另写一份更宽松的判定(不校验
+     *  邻居 facing / 邻居上方遮挡), 导致"渲染成大箱子但打开仍是 27 格"。 */
     private void updateChestType(int x, int y, int z) {
-        int st = WorldManager.getBlockState(this.currentDim, x, y, z);
+        ContainerStore.Pos self = new ContainerStore.Pos(this.currentDim, x, y, z);
+        ContainerStore.ChestPair pair = ContainerStore.computeChestPair(self);
+        // pair == null(上方被压住 / 邻居没了) 必须回退 single, 否则邻箱会残留 left/right
+        // 变成"渲染成半截大箱子、但没有另一半"的幽灵状态。
+        applyChestType(self, pair == null ? "single" : pair.myType());
+        if (pair != null) {
+            applyChestType(new ContainerStore.Pos(this.currentDim,
+                    x + pair.dx(), y, z + pair.dz()), pair.otherType());
+        }
+    }
+
+    /** 把指定箱子的 type 写成 want(非箱子时不动), 需要时广播给客户端。 */
+    private void applyChestType(ContainerStore.Pos p, String want) {
+        if (want == null) return;
+        int st = WorldManager.getBlockState(p.dim(), p.x(), p.y(), p.z());
         String name = BlockStateHelper.getName(st);
         if (!"chest".equals(name) && !"trapped_chest".equals(name)) return;
-        String facing = BlockStateHelper.getProp(st, "facing");
-        if (facing == null || BlockStateHelper.getProp(st, "type") == null) return;
-        String cw = switch (facing) {
-            case "north" -> "east"; case "east" -> "south";
-            case "south" -> "west"; default -> "north";
-        };
-        int cwX = x + ("east".equals(cw) ? 1 : "west".equals(cw) ? -1 : 0);
-        int cwZ = z + ("south".equals(cw) ? 1 : "north".equals(cw) ? -1 : 0);
-        int ccwX = x - ("east".equals(cw) ? 1 : "west".equals(cw) ? -1 : 0);
-        int ccwZ = z - ("south".equals(cw) ? 1 : "north".equals(cw) ? -1 : 0);
-        String nbCw = BlockStateHelper.getName(WorldManager.getBlockState(this.currentDim, cwX, y, cwZ));
-        String nbCcw = BlockStateHelper.getName(WorldManager.getBlockState(this.currentDim, ccwX, y, ccwZ));
-        int aboveState = WorldManager.getBlockState(this.currentDim, x, y + 1, z);
-        boolean blocked = BlockStateHelper.isSolidOpaque(aboveState);
-        String myType = "single";
-        String otherType = "single";
-        int[] otherPos = null;
-        if (!blocked && name.equals(nbCw)) {
-            myType = "left"; otherType = "right"; otherPos = new int[]{cwX, y, cwZ};
-        } else if (!blocked && name.equals(nbCcw)) {
-            myType = "right"; otherType = "left"; otherPos = new int[]{ccwX, y, ccwZ};
-        }
-        String curType = BlockStateHelper.getProp(st, "type");
-        if (!myType.equals(curType)) {
-            int ns = BlockStateHelper.withProp(st, "type", myType);
-            WorldManager.setBlock(this.currentDim, x, y, z, ns);
-            broadcastBlockChange(this.currentDim, x, y, z, ns);
-        }
-        if (otherPos != null) {
-            int os = WorldManager.getBlockState(this.currentDim, otherPos[0], otherPos[1], otherPos[2]);
-            if (!otherType.equals(BlockStateHelper.getProp(os, "type"))) {
-                int ns = BlockStateHelper.withProp(os, "type", otherType);
-                WorldManager.setBlock(this.currentDim, otherPos[0], otherPos[1], otherPos[2], ns);
-                broadcastBlockChange(this.currentDim, otherPos[0], otherPos[1], otherPos[2], ns);
-            }
-        }
+        String cur = BlockStateHelper.getProp(st, "type");
+        if (want.equals(cur)) return;
+        int ns = BlockStateHelper.withProp(st, "type", want);
+        if (ns == st) return;
+        WorldManager.setBlock(p.dim(), p.x(), p.y(), p.z(), ns);
+        broadcastBlockChange(p.dim(), p.x(), p.y(), p.z(), ns);
     }
 
     /** Bug60: 玩家死亡时向所有追踪者移除玩家实体模型(原版死亡动画后实体消失)。 */
@@ -13312,7 +18729,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (consumeEvent.isCancelled()) return;
         sendSoundAt("minecraft:entity.player.burp", x, y, z, 0.5f, 1.0f);
         if (mode == 1) {
-            String pt = data.inventoryPotion[slot];
+            String pt = canonicalPotionValue(data.inventoryPotion[slot]);
             if (pt != null) {
                 for (String e : pt.split(",")) {
                     String[] kv = e.split("\\|");
@@ -13332,13 +18749,18 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             sendInventoryUpdate();
             return;
         }
+        // 蜂蜜瓶: 原版不回饥饿值但会清中毒, 所以必须排在 foodValue<=0 提前返回之前
+        if (itemName.equals("honey_bottle")) {
+            removeEffect("poison");
+        }
         int foodValue = getFoodValue(itemName);
         if (foodValue <= 0) return;
         data.food = Math.min(20, data.food + foodValue);
+        // 原版饱和度回复量 = foodPoints * saturationModifier * 2 (曾漏掉 *2 -> 所有食物只回一半饱和)
         data.saturation = Math.min(data.food,
-            data.saturation + foodValue * getSaturationModifier(itemName));
+            data.saturation + foodValue * getSaturationModifier(itemName) * 2.0f);
         if (itemName.equals("golden_apple") || itemName.equals("enchanted_golden_apple")) {
-            health = Math.min(20.0f, health + 4.0f);
+            health = Math.min(effectiveMaxHealth(), health + 4.0f);
             if (itemName.equals("enchanted_golden_apple")) {
                 addEffect("regeneration", 1, 600);
                 addEffect("absorption", 3, 4800);
@@ -13383,7 +18805,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             lingering ? "lingering_potion" : "splash_potion",
             this.x, this.y + 1.5, this.z,
             dx / len * speed, dy / len * speed + 0.1, dz / len * speed,
-            this, lingering, data.inventoryPotion[slot]);
+            this, lingering, canonicalPotionValue(data.inventoryPotion[slot]));
         EntityManager.addEntity(pot);
         sendSoundAt("minecraft:entity.potion.throw", this.x, this.y + 1.5, this.z, 0.5f, 0.5f);
     }
@@ -13476,14 +18898,20 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     /** 校验非完整方块的支撑面。clicks = 被点击的方块(state), 用于墙面支撑。统一走 SupportEngine。 */
     private boolean hasPlacementSupport(int ppX, int ppY, int ppZ, String blockName, int clickedState) {
         if (!blockNeedsSupport(blockName)) return true;
+        // ★ 用**待放置的 state** 判定（原版 canSurvive 是 per-state 的）：
+        //   上半段看正下方同方块、墙面挂件看 facing 反方向、吊挂看上方。
+        if (clickedState != 0) {
+            return com.CharunCore.server.world.SupportEngine
+                .hasSupportState(this.currentDim, ppX, ppY, ppZ, clickedState);
+        }
         return com.CharunCore.server.world.SupportEngine.hasSupport(this.currentDim, ppX, ppY, ppZ, blockName);
     }
 
-    /** Bug34: 移动包坐标合法性 —— 非有限值/越界/单包瞬移>512 格一律拒收。 */
+    /** Bug34: 移动包坐标合法性 —— 非有限值/极端越界一律拒收，高空正常/异常飞行 Y 不再被 +/-2048 截断触发脱节假死。 */
     private static boolean validPlayerPos(double rx, double ry, double rz) {
         return Double.isFinite(rx) && Double.isFinite(ry) && Double.isFinite(rz)
-            && Math.abs(rx) <= 3.2e7 && Math.abs(rz) <= 3.2e7
-            && ry > -2048.0 && ry < 2048.0;
+            && Math.abs(rx) <= 3.0e7 && Math.abs(rz) <= 3.0e7
+            && ry > -4096.0 && ry < 3.2e7;
     }
 
     private void savePlayerData() {
@@ -13515,12 +18943,18 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private int pktSeq = 0;
 
     public void sendPacket(ChannelHandlerContext ctx, int id, java.util.function.Consumer<PacketBuffer> action) {
+        // 【修复】ctx 可能为 null：玩家断开后 ctx 被置空，但广播（实体生成/移动等）
+        // 仍可能在本 tick 内遍历到该玩家 → 原先直接 ctx.writeAndFlush 抛 NPE，
+        // 被实体 tick 的 try/catch 吞成海量 "[实体] tick 异常" 日志（无头测试下每 tick 数千条）。
+        if (ctx == null) return;
         // 1. Write body (packetId + payload) into a temporary buffer
         ByteBuf bodyBuf = Unpooled.buffer();
         PacketBuffer bodyPb = new PacketBuffer(bodyBuf);
         bodyPb.writeVarInt(id);
         action.accept(bodyPb);
         int bodyLen = bodyBuf.readableBytes();
+
+
 
         if (PACKET_LOG && ctx != null) {
             System.out.println("[pkt] seq=" + (pktSeq++) + " id=0x" + Integer.toHexString(id)
@@ -13549,8 +18983,64 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
         bodyBuf.release(); // temp buffer no longer needed
 
-        // 3. Single writeAndFlush — Netty will auto-release 'out' after writing
-        ctx.writeAndFlush(out);
+        // 3. #4: 用 write() 入队而非 writeAndFlush()。
+        //
+        // 【根因】旧实现每发一个包就 writeAndFlush 一次 —— flush() 会立刻把 TCP 缓冲区
+        // 推给网卡（绕过 Nagle 合并）。一个世界 tick 内可能产生几十上百个包（实体移动/
+        // 块更新/区块数据/音效…），于是变成 N 次系统调用 + N 个 TCP 小包。客户端在某一帧
+        // 突然收到成堆的包 → 卡一下；下一 tick 又几乎空闲 → 帧率飙高。正是玩家实测的
+        // "帧率忽高忽低，一会 400 一会 30"（#4）的锯齿来源。
+        //
+        // 【修复】tick 线程内只入队，等本 tick 末尾由 flushAllConnections() 统一 flush
+        // 一次 —— Netty 的 ChannelOutboundBuffer 会把相邻小包合并成一个大包，
+        // 系统调用与 TCP 段数都降一个数量级。
+        //
+        // IO 线程路径（响应客户端点击/移动包）必须**立即 flush**，否则交互会有 50ms 级延迟，
+        // 因为那种场景没有"tick 末尾"这个汇合点。
+        ctx.write(out);
+        if (!WorldManager.isOnTickThread()) {
+            STAT_IMMEDIATE_FLUSH.incrementAndGet();
+            ctx.flush();
+        } else {
+            STAT_TICK_WRITES.incrementAndGet();
+        }
+    }
+
+    /**
+     * #4: 出站统计（供无头测试断言"tick 内合并 flush"）。
+     * 生产环境不读取，仅在测试里反射取值。
+     */
+    public static final java.util.concurrent.atomic.AtomicLong STAT_IMMEDIATE_FLUSH =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** #4: tick 上下文内的出站包计数（这些包不立即 flush）。 */
+    public static final java.util.concurrent.atomic.AtomicLong STAT_TICK_WRITES =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** #4: {@link #flushAllConnections()} 实际触发的 flush 次数。 */
+    public static final java.util.concurrent.atomic.AtomicLong STAT_BATCH_FLUSH =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * #4: 把某连接已入队的出站包统一 flush 一次。
+     *
+     * <p>由世界 tick 末尾对每个在线玩家调用；配合 {@link #sendPacket} 的
+     * "tick 内只 write 不 flush" 策略，把一整个 tick 的包合并成尽量少的 TCP 段。
+     */
+    public void flushConnection() {
+        ChannelHandlerContext c = this.ctx;
+        if (c == null) return;
+        try {
+            c.flush();
+            STAT_BATCH_FLUSH.incrementAndGet();
+        } catch (Throwable ignored) {
+            // 连接可能在 flush 前已断开；忽略即可（下一 tick 的 isActive 判定会剔除）
+        }
+    }
+
+    /** #4: 对全部在线玩家统一 flush（世界 tick 末尾调用一次）。 */
+    public static void flushAllConnections() {
+        for (NetworkHandler p : players.values()) {
+            p.flushConnection();
+        }
     }
 
     /** 完整消费一个 DataComponentPatch(774 ItemStack 协议): added 组件数 + 每组件(type+dataLen+data) + removed 组件数 + 每组件 type。 */

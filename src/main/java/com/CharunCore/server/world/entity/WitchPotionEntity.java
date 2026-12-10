@@ -9,6 +9,8 @@ import com.CharunCore.server.network.NetworkHandler;
 public class WitchPotionEntity extends Entity {
     private static final double GRAVITY = 0.05;
     public NetworkHandler shooter;
+    /** 投掷它的生物: 命中检测需排除自己(否则药水刚出手就打到自己)。 */
+    public LivingEntity thrower;
     private final double damageAmount = 3.0;
     private int life = 0;
     private boolean landed = false;
@@ -50,6 +52,11 @@ public class WitchPotionEntity extends Entity {
                 onHit(hit);
                 return;
             }
+            LivingEntity mobHit = findMobHit(nx, ny, nz);
+            if (mobHit != null) {
+                onHitMob(mobHit);
+                return;
+            }
             if (isSolidAt(nx, ny, nz)) {
                 x = nx; y = ny; z = nz;
                 landed = true;
@@ -75,11 +82,35 @@ public class WitchPotionEntity extends Entity {
         return null;
     }
 
+    /** 女巫也把村民当目标(原版 NearestAttackableWitchTargetGoal), 药水需能命中生物。 */
+    private LivingEntity findMobHit(double nx, double ny, double nz) {
+        for (Entity e : EntityManager.getAllEntities()) {
+            if (!(e instanceof MobEntity m) || m == thrower) continue;
+            if (m.dim != this.dim || m.deathTime > 0 || m.health <= 0) continue;
+            double hw = m.width / 2.0 + 0.3;
+            if (nx < m.x - hw || nx > m.x + hw) continue;
+            if (nz < m.z - hw || nz > m.z + hw) continue;
+            if (ny < m.y - 0.3 || ny > m.y + m.height + 0.3) continue;
+            return m;
+        }
+        return null;
+    }
+
+    private void onHitMob(LivingEntity target) {
+        target.damage((float) damageAmount, "potion");
+        if (target instanceof MobEntity mo && mo.health > 0 && mo.deathTime == 0) {
+            mo.addEffect("slowness", 0, 100);
+            mo.addEffect("poison", 0, 80);
+        }
+        remove();
+    }
+
     private void onHit(NetworkHandler target) {
         target.damagePlayer((float) damageAmount, "mob", x, z);
         target.addEffect("slowness", 0, 100); // 减速 ~5 秒
         target.addEffect("poison", 0, 80);    // 中毒 ~4 秒
-        if (shooter != null) shooter.sendSoundAt("minecraft:entity.witch.throw", x, y, z, 1.0f, 1.0f);
+        NetworkHandler.broadcastSoundAt(dim, x, y, z,
+            "minecraft:entity.witch.throw", 1.0f, 1.0f);
         remove();
     }
 }

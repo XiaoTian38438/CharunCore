@@ -31,8 +31,21 @@ public final class DfJsonDiffDiag {
     public static void main(String[] args) {
         BlockStateHelper.init();
         DensityFunction.NoiseHolder.setWorldSeed(1234567L, 0L);
+        // ★#46：必须在新建生成器**之前**设好标志。
+        // DensityRouterChunkGenerator 构造里会调用 WorldManager.getIoExecutor()，
+        // 触发 WorldManager 静态块按 overworld->nether->end 重建三个生成器，
+        // 把全局 USE_LEGACY_RANDOM 留在 true。原先把 setUseLegacyRandomSource(false)
+        // 写在构造之后已经太晚，导致 JSON 参照侧的 old_blended_noise 走了 legacy 分支，
+        // 报出一个纯属诊断工具自身缺陷的假DIFF（base_3d: 0.284723 vs -0.018591）。
+        DensityFunction.NoiseHolder.setUseLegacyRandomSource(false);
         var gen = new DensityRouterChunkGenerator(1234567L, DimensionType.OVERWORLD);
         var dfMap = gen.getDensityMap();
+        System.out.println("[setup] legacyRandomSource=" + DensityFunction.NoiseHolder.useLegacyRandomSource());
+
+        if (args.length > 0 && args[0].equals("caves")) {
+            cavesMode(gen);
+            System.exit(0);
+        }
 
         String[] names = {
             "minecraft:overworld/continents", "minecraft:overworld/erosion",
@@ -154,6 +167,169 @@ public final class DfJsonDiffDiag {
 
     private static String shortName(String s) { return s.replace("minecraft:overworld/", ""); }
 
+    /** 洞穴密度链对照: 官方 density_function JSON(参照实现) vs 项目代码版, 逐分量找首个偏离。 */
+    static void cavesMode(DensityRouterChunkGenerator gen0) {
+        // 主世界 noise_settings 的 legacy_random_source=false; 参照实现与代码版必须在同一
+        // 标志下构建 noise 实例, 否则 base_3d_noise 等噪声种子不同, 对照无意义。
+        // ★#46：这里新建了一个**全新**生成器，所以必须重新把标志设回 false；
+        // main() 里那次设置早在 WorldManager 静态块把标志改回 true 之前就被覆盖了。
+        DensityFunction.NoiseHolder.setUseLegacyRandomSource(false);
+        DensityRouterChunkGenerator gen = new DensityRouterChunkGenerator(1234567L, DimensionType.OVERWORLD);
+        System.out.println("[caves] legacyRandomSource=" + DensityFunction.NoiseHolder.useLegacyRandomSource()
+            + " (必须在 new Generator 之前设，构造过程会触发 WorldManager 静态块改写它)");
+        String[] keys = {
+            "minecraft:overworld/base_3d_noise",
+            "minecraft:overworld/sloped_cheese",
+            "minecraft:overworld/caves/entrances",
+            "minecraft:overworld/caves/pillars",
+            "minecraft:overworld/caves/spaghetti_2d",
+            "minecraft:overworld/caves/spaghetti_2d_thickness_modulator",
+            "minecraft:overworld/caves/spaghetti_roughness_function",
+            "minecraft:overworld/caves/noodle",
+        };
+        int[] ys = {-60, -44, -32, -20, -8, 4, 24, 48};
+        var map = gen.getDensityMap();
+        try {
+            Evaluator b3 = get("minecraft:overworld/base_3d_noise");
+            DensityFunction b3o = map.get("minecraft:overworld/base_3d_noise");
+            System.out.println("base_3d_noise 抽样 (json / ours):");
+            for (int[] p : new int[][]{{0, 60, 0}, {0, 20, 0}, {0, -20, 0}, {0, -60, 0}, {8, 40, 8}, {-40, 12, 12}}) {
+                System.out.printf("  (%3d,%4d,%3d)  %8.4f  %8.4f%n", p[0], p[1], p[2],
+                    b3.compute(p[0], p[1], p[2]),
+                    b3o.compute(new DensityFunction.SinglePointContext(p[0], p[1], p[2])));
+            }
+            System.out.println("  ours class = " + b3o.getClass().getName()
+                + " legacyRandom=" + DensityFunction.NoiseHolder.useLegacyRandomSource()
+                + " worldSeed=" + DensityFunction.NoiseHolder.worldSeed());
+            var fresh = new com.CharunCore.server.worldgen.density.functions.BlendedNoiseAsDF(
+                "minecraft:overworld/base_3d_noise", 0.25, 0.125, 80.0, 160.0, 8.0);
+            System.out.printf("  fresh BlendedNoiseAsDF@(0,60,0) = %.4f%n",
+                fresh.compute(new DensityFunction.SinglePointContext(0, 60, 0)));
+        } catch (Throwable t) { System.out.println("sample err " + t); }
+
+        System.out.println("分量                         不同样本   平均|Δ|     最大|Δ|    参照正值率  我们正值率");
+        for (String key : keys) {
+            Evaluator ref;
+            try { ref = get(key); } catch (Throwable t) { System.out.println(shortName(key) + " 无 JSON: " + t.getMessage()); continue; }
+            DensityFunction ours = map.get(key);
+            if (ours == null) { System.out.println(shortName(key) + " 未注册"); continue; }
+            long n = 0, bad = 0, refPos = 0, ourPos = 0;
+            double maxAbs = 0, sumAbs = 0;
+            for (int x = -80; x <= 80; x += 11) {
+                for (int z = -80; z <= 80; z += 13) {
+                    for (int y : ys) {
+                        double a = ref.compute(x, y, z);
+                        double b = ours.compute(new DensityFunction.SinglePointContext(x, y, z));
+                        n++;
+                        if (a > 0) refPos++;
+                        if (b > 0) ourPos++;
+                        double d = Math.abs(a - b);
+                        if (d > 1e-6) bad++;
+                        sumAbs += d;
+                        maxAbs = Math.max(maxAbs, d);
+                    }
+                }
+            }
+            System.out.printf("%-26s %6d/%d  %9.5f  %9.5f   %7.3f%%   %7.3f%%%n",
+                shortName(key), bad, n, sumAbs / n, maxAbs, 100.0 * refPos / n, 100.0 * ourPos / n);
+        }
+        try {
+            JsonObject nr = loadNoiseSettings("overworld");
+            Evaluator fd = eval(nr.getAsJsonObject("noise_router").get("final_density"));
+            DensityFunction ours = gen.getRouter().finalDensity();
+            System.out.println("final_density 逐层实心率对照 (参照 JSON vs 代码):");
+            for (int y : ys) {
+                long n = 0, rp = 0, op = 0, bad = 0;
+                for (int x = -80; x <= 80; x += 3) {
+                    for (int z = -80; z <= 80; z += 3) {
+                        double a = fd.compute(x, y, z);
+                        double b = ours.compute(new DensityFunction.SinglePointContext(x, y, z));
+                        n++;
+                        if (a > 0) rp++;
+                        if (b > 0) op++;
+                        if ((a > 0) != (b > 0)) bad++;
+                    }
+                }
+                System.out.printf("  y=%4d  参照实心=%5.1f%%  我们实心=%5.1f%%  判定不同=%5.1f%%%n",
+                    y, 100.0 * rp / n, 100.0 * op / n, 100.0 * bad / n);
+            }
+        } catch (Throwable t) {
+            System.out.println("final_density 对照失败: " + t);
+        }
+        try {
+            JsonObject nr = loadNoiseSettings("overworld");
+            JsonObject router = nr.getAsJsonObject("noise_router");
+            String[] vein = {"vein_toggle", "vein_ridged", "vein_gap"};
+            System.out.println("矿脉密度对照 (JSON vs 代码):");
+            for (String v : vein) {
+                Evaluator ref = eval(router.get(v));
+                var r = gen.getRouter();
+                DensityFunction ours = v.equals("vein_toggle") ? r.veinToggle()
+                    : v.equals("vein_ridged") ? r.veinRidged() : r.veinGap();
+                long n = 0, bad = 0, rp = 0, op = 0;
+                double sum = 0, max = 0;
+                for (int x = -80; x <= 80; x += 5) {
+                    for (int z = -80; z <= 80; z += 5) {
+                        for (int y : ys) {
+                            double a = ref.compute(x, y, z);
+                            double b = ours.compute(new DensityFunction.SinglePointContext(x, y, z));
+                            n++;
+                            if (a > 0) rp++;
+                            if (b > 0) op++;
+                            if (Math.abs(a - b) > 1e-6) bad++;
+                            sum += Math.abs(a - b);
+                            max = Math.max(max, Math.abs(a - b));
+                        }
+                    }
+                }
+                System.out.printf("  %-12s 不同=%5d/%5d 平均|Δ|=%.5f 最大|Δ|=%.5f 正值率 %.2f%% vs %.2f%%%n",
+                    v, bad, n, sum / n, max, 100.0 * rp / n, 100.0 * op / n);
+            }
+        } catch (Throwable t) {
+            System.out.println("vein 对照失败: " + t);
+        }
+        veinGates(gen);
+    }
+
+    /** 矿脉门控通过率: 逐条统计原版判定链各关卡, 与实得方块数对照。 */
+    static void veinGates(DensityRouterChunkGenerator gen) {
+        var r = gen.getRouter();
+        var fac = com.CharunCore.server.worldgen.density.DensityFunction.NoiseHolder.sharedFactory()
+            .fromHashOf("minecraft:ore").forkPositional();
+        long n = 0, gToggle = 0, gSolid = 0, gRidge = 0, gGap = 0;
+        for (int x = -80; x <= 80; x += 5) {
+            for (int z = -80; z <= 80; z += 5) {
+                for (int y = -60; y <= -10; y += 5) {
+                    var ctx = new com.CharunCore.server.worldgen.density.DensityFunction.SinglePointContext(x, y, z);
+                    double toggle = r.veinToggle().compute(ctx);
+                    double abs = Math.abs(toggle);
+                    int dist = Math.min(y - -60, -8 - y);
+                    double edge = com.CharunCore.server.world.gen.Mth.clampedMap(dist, 0, 20, -0.2, 0.0);
+                    n++;
+                    if (abs + edge < 0.4) continue;
+                    gToggle++;
+                    var rnd = fac.at(x, y, z);
+                    if (rnd.nextFloat() > 0.7f) continue;
+                    gSolid++;
+                    if (r.veinRidged().compute(ctx) >= 0.0) continue;
+                    gRidge++;
+                    if (rnd.nextFloat() < com.CharunCore.server.world.gen.Mth.clampedMap(abs, 0.4, 0.6, 0.1, 0.3)
+                        && r.veinGap().compute(ctx) > -0.3) { gGap++; }
+                }
+            }
+        }
+        System.out.printf("矿脉门控: 样本=%d 阈值通过=%d(%.3f%%) 实体度通过=%d(%.3f%%) 脊面通过=%d(%.3f%%) 矿脉内矿石=%d(%.3f%%)%n",
+            n, gToggle, 100.0 * gToggle / n, gSolid, 100.0 * gSolid / n, gRidge, 100.0 * gRidge / n,
+            gGap, 100.0 * gGap / n);
+    }
+
+    static JsonObject loadNoiseSettings(String name) throws Exception {
+        try (FileInputStream fis = new FileInputStream("json/minecraft/worldgen/noise_settings/" + name + ".json");
+             InputStreamReader r = new InputStreamReader(fis, StandardCharsets.UTF_8)) {
+            return JsonParser.parseReader(r).getAsJsonObject();
+        }
+    }
+
     static Evaluator get(String key) {
         Evaluator e = nodeCache.get(key);
         if (e == null) { e = eval(loadFile(key)); nodeCache.put(key, e); }
@@ -250,9 +426,10 @@ public final class DfJsonDiffDiag {
                 String noiseKey = strip(o.get("noise").getAsString());
                 double xz = o.has("xz_scale") ? o.get("xz_scale").getAsDouble() : 1.0;
                 double ys = o.has("y_scale") ? o.get("y_scale").getAsDouble() : 1.0;
+                String fullKey = "minecraft:" + noiseKey;
                 NormalNoise n = new NormalNoise(
-                    DensityFunction.NoiseHolder.sharedFactory().fromHashOf(noiseKey),
-                    NoiseParameters.get(noiseKey.startsWith("minecraft:") ? noiseKey : "minecraft:" + noiseKey));
+                    DensityFunction.NoiseHolder.sharedFactory().fromHashOf(fullKey),
+                    NoiseParameters.get(fullKey));
                 return (x, y, z) -> n.getValue(x * xz, y * ys, z * xz);
             }
             case "shifted_noise": {
@@ -268,10 +445,10 @@ public final class DfJsonDiffDiag {
             }
             case "shift_a": case "shift_b": {
                 boolean b = type.equals("shift_b");
-                String noiseKey = strip(o.has("noise") ? o.get("noise").getAsString() : "offset");
+                String fullKey = "minecraft:" + strip(o.has("noise") ? o.get("noise").getAsString() : "offset");
                 NormalNoise n = new NormalNoise(
-                    DensityFunction.NoiseHolder.sharedFactory().fromHashOf(noiseKey),
-                    NoiseParameters.get(noiseKey));
+                    DensityFunction.NoiseHolder.sharedFactory().fromHashOf(fullKey),
+                    NoiseParameters.get(fullKey));
                 return b ? (x, y, z) -> n.getValue(z * 0.25, x * 0.25, 0.0) * 4.0
                          : (x, y, z) -> n.getValue(x * 0.25, 0.0, z * 0.25) * 4.0;
             }

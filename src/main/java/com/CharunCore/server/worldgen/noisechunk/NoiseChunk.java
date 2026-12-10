@@ -21,6 +21,32 @@ import com.CharunCore.server.worldgen.noisechunk.aquifer.NoiseBasedAquifer;
  */
 public class NoiseChunk implements DensityFunction.ContextProvider, DensityFunction.FunctionContext {
 
+    /**
+     * 含水层位置随机工厂的键。
+     *
+     * <p>原版 {@code RandomState}（{@code eve}）构造里是
+     * {@code this.f = this.a.a(amo.b("aquifer")).e();}，而 {@code evd.a(ResourceLocation)}
+     * 是 default 方法 {@code return this.a($$0.toString());} —— 即传给
+     * {@code fromHashOf(String)} 的是 <b>ResourceLocation.toString()</b>，
+     * 也就是带命名空间的 {@code "minecraft:aquifer"}。{@code evf.a(String)} 用
+     * <b>MD5(该字符串)</b> 取 128-bit 种子，所以裸 {@code "aquifer"} 会得到完全不同的哈希
+     * → 含水层单元中心整体错位 → 真值是水的地方我方产 air。
+     */
+    public static final String AQUIFER_RANDOM_KEY = "minecraft:aquifer";
+
+    /** 矿脉位置随机工厂的键（原版 {@code this.g = this.a.a(amo.b("ore")).e();}）。 */
+    public static final String ORE_RANDOM_KEY = "minecraft:ore";
+
+    /**
+     * 测试用：最近一次构造的 NoiseChunk 是否给矿脉规则挂了 density 守卫。
+     *
+     * <p>原版 {@code fec}(MaterialRuleList) 只有两条规则、**没有任何 density 守卫**：
+     * {@code rule1 = aquifer.computeSubstance(ctx, density)}、
+     * {@code rule2 = veinifier.calculate(ctx)}。挂守卫会改变
+     * 「density ≤ 0 且含水层压力分支返回 null」时的落块（应为石头 → 变空气）。
+     */
+    public static volatile boolean LAST_VEIN_RULE_GUARDED = false;
+
     public final int cellCountXZ;
     public final int cellCountY;
     public final int cellNoiseMinY;
@@ -29,6 +55,21 @@ public class NoiseChunk implements DensityFunction.ContextProvider, DensityFunct
     final int firstNoiseX;
     final int firstNoiseZ;
     final List<NoiseInterpolator> interpolators;
+
+    /**
+     * 【P1-14 性能】`interpolators` 的数组快照。
+     *
+     * <p>★★ 旧实现每次 `updateForX/updateForY/updateForZ` 都走 `for (X x : list)` ——
+     * 增强 for 在 `ArrayList` 上会**新建一个 Iterator 对象**，而这三个方法
+     * 是**逐方块**调用的（一个区块 16×16×384 = 98304 次 × 2~3 个方法），
+     * 即每区块约 20 万次 Iterator 分配 + 接口分派。JFR 实测
+     * `updateForX` 自身时间 **14.7%**、`updateForZ` **5.1%**。
+     * 改成数组 + 下标循环后零分配、单态分派。
+     *
+     * <p>生命周期：`wrapNew` 添加新插值器时置 null，下次取用时重建；
+     * `initializeForFirstCellX` 也会显式重建一次。
+     */
+    private NoiseInterpolator[] interpArr;
     final List<CacheAllInCell> cellCaches;
     private final Map<DensityFunction, DensityFunction> wrapped = new HashMap<>();
     final int noiseSizeXZ;
@@ -127,8 +168,17 @@ public class NoiseChunk implements DensityFunction.ContextProvider, DensityFunct
             };
             int chunkMaxX = chunkStartX + cellCountXZ * this.cellWidth - 1;
             int chunkMaxZ = chunkStartZ + cellCountXZ * this.cellWidth - 1;
+            // ★★ 键名必须是 **带命名空间** 的 `minecraft:aquifer`。
+            //   原版 RandomState 构造（`eve.<init>`）：
+            //     this.f = this.a.a(amo.b("aquifer")).e();     // aquiferRandom
+            //   其中 `evd.a(amo)` 是 default 方法 `return this.a($$0.toString())`
+            //   → 传给 `fromHashOf(String)` 的是 `ResourceLocation.toString()` =
+            //     **"minecraft:aquifer"**；而 `evf.a(String)` 用 **MD5(该字符串)**
+            //   取 128-bit 种子。用裸 `"aquifer"` 会得到**完全不同的**哈希 →
+            //   含水层单元中心（`at(gx,gy,gz).nextInt(10/9/10)`）整体错位 →
+            //   局部 fluidLevel 错 → 真值是水的地方我方产 air。
             PositionalRandomFactory aquiferRandomFactory = DensityFunction.NoiseHolder.sharedFactory()
-                    .fromHashOf("aquifer").forkPositional();
+                    .fromHashOf(AQUIFER_RANDOM_KEY).forkPositional();
             finalAquifer = new NoiseBasedAquifer(this,
                     chunkStartX, chunkStartZ, chunkMaxX, chunkMaxZ,
                     this, aquiferRandomFactory,
@@ -154,18 +204,33 @@ public class NoiseChunk implements DensityFunction.ContextProvider, DensityFunct
             double d = finalDensity.compute(ctx);
             return finalAquifer.computeSubstance(ctx, d);
         };
+        // ★ 同上：原版 `eve.<init>` 是 `this.g = this.a.a(amo.b("ore")).e();`
+        //   → 键名必须是 "minecraft:ore"，不是裸 "ore"。
         PositionalRandomFactory oreRandomFactory = DensityFunction.NoiseHolder.sharedFactory()
-                .fromHashOf("ore").forkPositional();
+                .fromHashOf(ORE_RANDOM_KEY).forkPositional();
         NoiseChunk.BlockStateFiller veinFiller = OreVeinifier.create(
                 this.wrappedRouter.veinToggle(), this.wrappedRouter.veinRidged(),
                 this.wrappedRouter.veinGap(), oreRandomFactory, isNether);
-        // Bug46: 矿脉只允许替换固体(density>0)。曾放任 aquifer 压力分支返回 null 落穿到
-        // 矿脉判定 -> 应为空气/流体的格位被矿脉/凝灰岩回填, 洞穴顶悬空矿脉。
-        NoiseChunk.BlockStateFiller guardedVeinFiller = (DensityFunction.FunctionContext ctx) -> {
-            if (finalDensity.compute(ctx) <= 0.0) return 0;
-            return veinFiller.calculate(ctx);
-        };
-        NoiseChunk.BlockStateFiller[] materialRules = { aquiferFiller, guardedVeinFiller };
+        // ★【#46 续 9】原版 `fec`(MaterialRuleList) 只做「第一个非 null 者胜出」，
+        //   最后返回 null；**没有**任何 density 守卫：
+        //     rule1 = ctx -> aquifer.computeSubstance(ctx, density.compute(ctx))
+        //     rule2 = ctx -> veinifier.calculate(ctx)
+        //   于是当 density<=0 但含水层因**压力分支**返回 null 时，原版会继续跑矿脉判定，
+        //   矿脉判定可以返回 granite/tuff（矿脉外壳）或 null；null 再落到调用方 →
+        //   **默认方块（石头/深板岩）**。⇒ 原版在这里是**石头**。
+        //   项目曾用 `return 0`（空气）短路，把「含水层压力边界」变成空气 —— 这正是
+        //   过度雕刻的来源之一（当时含水层键名还是错的，压力分支大面积误触发，
+        //   于是加了这个守卫去挡「矿脉回填空气」；键名修好后该守卫变成纯粹的偏差）。
+        //   `-Dcharun.veinGuard=true` 可复现旧行为做 A/B。
+        boolean veinGuard = Boolean.parseBoolean(System.getProperty("charun.veinGuard", "false"));
+        LAST_VEIN_RULE_GUARDED = veinGuard;
+        NoiseChunk.BlockStateFiller veinFillerRule = veinGuard
+            ? (DensityFunction.FunctionContext ctx) -> {
+                if (finalDensity.compute(ctx) <= 0.0) return 0;
+                return veinFiller.calculate(ctx);
+            }
+            : (DensityFunction.FunctionContext ctx) -> veinFiller.calculate(ctx);
+        NoiseChunk.BlockStateFiller[] materialRules = { aquiferFiller, veinFillerRule };
         this.blockStateRule = ctx -> {
             for (NoiseChunk.BlockStateFiller rule : materialRules) {
                 Integer result = rule.calculate(ctx);
@@ -218,12 +283,23 @@ public class NoiseChunk implements DensityFunction.ContextProvider, DensityFunct
             this.cellStartBlockZ = n2 * this.cellWidth;
             this.inCellZ = 0;
             ++this.arrayInterpolationCounter;
-            for (NoiseInterpolator interpolator : this.interpolators) {
-                double[] slice = (firstSlice ? interpolator.slice0 : interpolator.slice1)[i];
-                interpolator.fillArray(slice, this.sliceFillingContextProvider);
+            NoiseInterpolator[] ia = interps();
+            for (int j = 0; j < ia.length; j++) {
+                double[] slice = (firstSlice ? ia[j].slice0 : ia[j].slice1)[i];
+                ia[j].fillArray(slice, this.sliceFillingContextProvider);
             }
         }
         ++this.arrayInterpolationCounter;
+    }
+
+    /** 取插值器数组（惰性重建，见 {@link #interpArr}）。 */
+    private NoiseInterpolator[] interps() {
+        NoiseInterpolator[] a = this.interpArr;
+        if (a == null) {
+            a = this.interpolators.toArray(new NoiseInterpolator[0]);
+            this.interpArr = a;
+        }
+        return a;
     }
 
     public void initializeForFirstCellX() {
@@ -232,6 +308,7 @@ public class NoiseChunk implements DensityFunction.ContextProvider, DensityFunct
         }
         this.interpolating = true;
         this.interpolationCounter = 0L;
+        this.interpArr = this.interpolators.toArray(new NoiseInterpolator[0]);
         this.fillSlice(true, this.firstCellX);
     }
 
@@ -242,9 +319,8 @@ public class NoiseChunk implements DensityFunction.ContextProvider, DensityFunct
     }
 
     public void selectCellYZ(int cellY, int cellZ) {
-        for (NoiseInterpolator interpolator : this.interpolators) {
-            interpolator.selectCellYZ(cellY, cellZ);
-        }
+        NoiseInterpolator[] ia = interps();
+        for (int i = 0; i < ia.length; i++) ia[i].selectCellYZ(cellY, cellZ);
         this.fillingCell = true;
         this.cellStartBlockY = (cellY + this.cellNoiseMinY) * this.cellHeight;
         this.cellStartBlockZ = (this.firstCellZ + cellZ) * this.cellWidth;
@@ -258,24 +334,21 @@ public class NoiseChunk implements DensityFunction.ContextProvider, DensityFunct
 
     public void updateForY(int n, double d) {
         this.inCellY = n - this.cellStartBlockY;
-        for (NoiseInterpolator interpolator : this.interpolators) {
-            interpolator.updateForY(d);
-        }
+        NoiseInterpolator[] ia = interps();
+        for (int i = 0; i < ia.length; i++) ia[i].updateForY(d);
     }
 
     public void updateForX(int n, double d) {
         this.inCellX = n - this.cellStartBlockX;
-        for (NoiseInterpolator interpolator : this.interpolators) {
-            interpolator.updateForX(d);
-        }
+        NoiseInterpolator[] ia = interps();
+        for (int i = 0; i < ia.length; i++) ia[i].updateForX(d);
     }
 
     public void updateForZ(int n, double d) {
         this.inCellZ = n - this.cellStartBlockZ;
         ++this.interpolationCounter;
-        for (NoiseInterpolator interpolator : this.interpolators) {
-            interpolator.updateForZ(d);
-        }
+        NoiseInterpolator[] ia = interps();
+        for (int i = 0; i < ia.length; i++) ia[i].updateForZ(d);
     }
 
     public void stopInterpolation() {
@@ -286,7 +359,8 @@ public class NoiseChunk implements DensityFunction.ContextProvider, DensityFunct
     }
 
     public void swapSlices() {
-        this.interpolators.forEach(NoiseInterpolator::swapSlices);
+        NoiseInterpolator[] ia = interps();
+        for (int i = 0; i < ia.length; i++) ia[i].swapSlices();
     }
 
     @Override
@@ -383,6 +457,7 @@ public class NoiseChunk implements DensityFunction.ContextProvider, DensityFunct
             this.slice0 = allocateSlice(NoiseChunk.this.cellCountY, NoiseChunk.this.cellCountXZ);
             this.slice1 = allocateSlice(NoiseChunk.this.cellCountY, NoiseChunk.this.cellCountXZ);
             NoiseChunk.this.interpolators.add(this);
+            NoiseChunk.this.interpArr = null;   // 【P1-14】数组快照失效，下次重建
         }
 
         private double[][] allocateSlice(int cellCountY, int cellCountXZ) {

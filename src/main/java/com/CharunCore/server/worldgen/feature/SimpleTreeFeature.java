@@ -172,6 +172,12 @@ public class SimpleTreeFeature {
                 int radius = fromTop == 0 ? 0 : Math.min(2, 1 + fromTop / 4);
                 for (int dx = -radius; dx <= radius; dx++) {
                     for (int dz = -radius; dz <= radius; dz++) {
+                        // ⚠ 这里**故意**保留菱形（而非普通 spruce 那种方形去角）：
+                        //   原版 pine 形态的半径序列是 `r0/r1/r2` 交错增长且**每层都放**
+                        //   （`fbu.createFoliage`），我方是近似（每 2 层一环 + `fromTop/4` 半径）。
+                        //   实测：把 pine 也改成方形去角会让 spruce_leaves 从 97.5% 涨到
+                        //   **111.1%**（过密）、spruce_log 从 94.3% 掉到 88.7%。
+                        //   要彻底对齐需连半径序列一起移植（见 bug.md 待办）。
                         int d = Math.abs(dx) + Math.abs(dz);
                         if (d > radius) continue;
                         int bx = x + dx;
@@ -192,8 +198,8 @@ public class SimpleTreeFeature {
                         int bx = x + dx;
                         int bz = z + dz;
                         if (!canPlaceLeaf(level, bx, ly, bz)) continue;
-                        int d = Math.abs(dx) + Math.abs(dz);
-                        if (d > radius) continue;
+                        // ★ 同上：原版是方形去 (r,r) 角，不是菱形
+                        if (dx == radius && dz == radius && radius > 0) continue;
                         level.setBlock(bx, ly, bz, SPRUCE_LEAVES);
                     }
                 }

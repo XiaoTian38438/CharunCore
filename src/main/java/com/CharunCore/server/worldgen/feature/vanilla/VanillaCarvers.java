@@ -2,6 +2,8 @@ package com.CharunCore.server.worldgen.feature.vanilla;
 
 import com.CharunCore.server.utils.BlockStateHelper;
 import com.CharunCore.server.world.gen.LegacyRandomSource;
+import com.CharunCore.server.worldgen.density.DensityFunction;
+import com.CharunCore.server.worldgen.noisechunk.aquifer.Aquifer;
 import com.CharunCore.server.worldgen.WorldGenLevel;
 
 import java.util.BitSet;
@@ -21,6 +23,30 @@ public final class VanillaCarvers {
     }
 
     private static final int AIR = BlockStateHelper.getDefault("cave_air");
+
+    /**
+     * 当前区块的含水层(原版 carveBlock 经 {@code aquifer.computeSubstance(pos, 0.0)}
+     * 决定雕成空气/水/熔岩, 返回 null 则不雕)。
+     *
+     * <p>用 ThreadLocal 传递而非逐层加参数: 调用链有 6 层
+     * (carveChunk→carveCaveStart/carveCanyonStart→carveTunnel→carveEllipsoid→carveBlock),
+     * 且世界生成可能并发 —— ThreadLocal 既避免污染签名又保证线程安全。
+     */
+    private static final ThreadLocal<Aquifer> CURRENT_AQUIFER = new ThreadLocal<>();
+
+    /** 可复用的单点上下文(避免每次雕刻都新建对象)。 */
+    private static final class Pos implements DensityFunction.FunctionContext {
+        int x, y, z;
+        Pos at(int x, int y, int z) { this.x = x; this.y = y; this.z = z; return this; }
+        @Override public int blockX() { return x; }
+        @Override public int blockY() { return y; }
+        @Override public int blockZ() { return z; }
+    }
+    private static final ThreadLocal<Pos> CTX = ThreadLocal.withInitial(Pos::new);
+
+
+
+
     private static final int LAVA = BlockStateHelper.getDefault("lava");
     private static final int DIRT = BlockStateHelper.getDefault("dirt");
 
@@ -29,38 +55,135 @@ public final class VanillaCarvers {
     // getRange()=4 -> SectionPos.sectionToBlockCoord(4*2-1)=112
     private static final int MAX_STEPS = (4 * 2 - 1) * 16;
 
-    // carveEllipsoid 上界余量 n6 = chunkAccess.isUpgrading() ? 0 : 7
+    // 原版 carveEllipsoid 上界余量 n6 = chunkAccess.isUpgrading() ? 0 : 7
+    // 已核对 eqf.A() -> (z() != null), 而 ChunkAccess.z() 恒返回 null => 新版生成恒 false,
+    // 所以 7 是**新版生成的正确值**, 不是待修项。
     private static final int CARVE_Y_MARGIN = 7;
+
+    /** 诊断: 打印指定 y 高度的雕刻决策; -1 = 关闭。 */
+    private static final int TRACE_Y =
+        Integer.getInteger("charun.carverTraceY", -1);
+
+    /** #46 诊断: carveBlock 逐 Y 调用次数直方图(索引 = y - MIN_Y_HIST)。 */
+    private static final int MIN_Y_HIST = -64;
+    private static final long[] CARVE_Y_HIST = new long[384];
+    /** #46 诊断: 洞穴房间采样到的 y 直方图, 与 CARVE_Y_HIST 对比可区分
+     *  "采样偏了" vs "采样对了但椭球没覆盖到"。 */
+    private static final long[] ROOM_Y_HIST = new long[384];
+    /** #46 诊断: carveBlock 实际写入(返回 true)的次数。 */
+    private static long CARVE_OK;
+
+    private static int clampY(int y) {
+        int i = y - MIN_Y_HIST;
+        return i < 0 ? 0 : (i >= CARVE_Y_HIST.length ? CARVE_Y_HIST.length - 1 : i);
+    }
+
+    /** #46 诊断: 打印逐 Y 雕刻次数直方图。 */
+    public static void dumpCarveYHist(String tag) {
+        System.out.println("[carveYHist:" + tag + "]  carveBlock总调用=" + CARVE_Y_TOTAL
+            + "  实际写入=" + CARVE_OK);
+        System.out.println("    y范围     房间采样Y    carveBlock调用");
+        for (int y = MIN_Y_HIST; y < MIN_Y_HIST + CARVE_Y_HIST.length; y += 8) {
+            long sum = 0, room = 0;
+            for (int k = y; k < y + 8 && k < MIN_Y_HIST + CARVE_Y_HIST.length; k++) {
+                sum += CARVE_Y_HIST[k - MIN_Y_HIST];
+                room += ROOM_Y_HIST[k - MIN_Y_HIST];
+            }
+            if (sum > 0 || room > 0) {
+                System.out.printf("  y=%4d..%4d  %8d   %10d  %s%n", y, y + 7, room, sum,
+                    "#".repeat((int) Math.min(40, sum / 200)));
+            }
+        }
+    }
+
+    private static long CARVE_Y_TOTAL;
 
     private static final int NEIGHBOR_RADIUS = 8;
 
     // 官方 biome json carvers 数组顺序即 carverIndex(plains.json=[cave,cave_extra_underground,canyon], 下界=[nether_cave])
-    // CaveParityDiag 实测: 参数逐行对齐原版(carve/createTunnel/seed 链均与 cfr-source 一致)时
-    // 洞穴体积仍超量 ~3.7 倍(256 区块对比)。原因疑为执行环境语义差异(start 邻域重算/mask 范围),
-    // 故按实测把概率校准到"洞穴总量对齐原版"(0.15/3.7≈0.04), 目标是观感一致而非参数字面一致。
+    // 概率取官方 configured_carver JSON 原值。
+    //
+    // ★ 历史坑: 曾把概率人工缩小 3.7 倍(0.15→0.04 等), 理由是"参数对齐原版时洞穴体积超量 3.7 倍"。
+    //   该结论来自一个**错误的度量**: CaveParityDiag 用 static final 字段取 cave_air 的 stateId,
+    //   而静态字段在 main() 之前求值(那时方块表还没 init) → 恒为 0 → 度量只认 stateId 0 的空气,
+    //   把雕刻器写入的 cave_air(15091) 当成了**固体**: 既漏计雕刻空气, 又抬高 topSolid 使上方空气被误计。
+    //   修好度量后实测: 原版概率下总量 106%、y<-54 为 99.8%、y=0..31 为 99.97%。
+    //   即**原版概率本来就是对的**, 缩概率是纯粹的误修。
+    //
+    // 诊断: -Dcharun.carver.probScale=<f> 把全部概率乘以该系数(默认 1.0)。
+    private static final float PROB_SCALE =
+        Float.parseFloat(System.getProperty("charun.carver.probScale", "1.0"));
+
     private static final Config CAVE =
-        caveConfig(0, false, 0.040F, aboveBottom(8), absolute(180), aboveBottom(8));
+        caveConfig(0, false, 0.15F * PROB_SCALE, aboveBottom(8), absolute(180), aboveBottom(8));
     private static final Config CAVE_EXTRA_UNDERGROUND =
-        caveConfig(1, false, 0.019F, aboveBottom(8), absolute(47), aboveBottom(8));
+        caveConfig(1, false, 0.07F * PROB_SCALE, aboveBottom(8), absolute(47), aboveBottom(8));
     private static final Config CANYON = buildCanyon();
     private static final Config NETHER_CAVE =
         caveConfig(0, true, 0.2F, absolute(0), belowTop(1), aboveBottom(10));
 
-    // #minecraft:overworld_carver_replaceables 展开（按任务约束剔除 water，流体不雕）
+    /**
+     * {@code #minecraft:overworld_carver_replaceables} 完整展开。
+     *
+     * <p><b>★ #46 修复</b>：原实现漏了 3 个方块，其中 {@code snow} 是关键——
+     * 积雪层正是浅层洞穴顶盖，真值 {@code cave_air} 集中在 y=8~23 与此直接相关。
+     * 原版 {@code WorldCarver.canReplaceBlock} 查的是 HolderSet 标签（字段 {@code i}），
+     * 硬编码展开时必须与 {@code data/minecraft/tags/block/overworld_carver_replaceables.json}
+     * 逐项对齐，不能凭印象列举。
+     *
+     * <p>展开明细：
+     * <pre>
+     * #base_stone_overworld -> stone granite diorite andesite tuff deepslate
+     * #dirt                -> dirt grass_block podzol coarse_dirt mycelium rooted_dirt
+     *                          moss_block pale_moss_block mud muddy_mangrove_roots
+     * #sand                -> sand red_sand suspicious_sand
+     * #terracotta          -> terracotta + 16 种彩色陶瓦
+     * #iron_ores           -> iron_ore deepslate_iron_ore
+     * #copper_ores         -> copper_ore deepslate_copper_ore
+     * #snow                -> snow snow_block powder_snow
+     * 其余直项 -> gravel suspicious_gravel sandstone red_sandstone calcite
+     *            packed_ice raw_iron_block raw_copper_block water
+     * </pre>
+     *
+     * <p>{@code water} 保留在集合里：原版 {@code Material.isReplaceable()} 对流体为 true，
+     * 但 {@code getCarveState} 会先经含水层把水格改写成对应的流体状态，
+     * 因此"可替换"与"会变成水"并不矛盾。
+     */
     private static final Set<String> OVERWORLD_REPLACEABLE = Set.of(
-        "stone", "granite", "diorite", "andesite", "deepslate", "tuff",
+        // #base_stone_overworld
+        "stone", "granite", "diorite", "andesite", "tuff", "deepslate",
+        // #dirt
         "dirt", "grass_block", "podzol", "coarse_dirt", "mycelium", "rooted_dirt",
-        "moss_block", "mud", "muddy_mangrove_roots",
-        "sand", "red_sand", "gravel", "suspicious_gravel",
-        "sandstone", "red_sandstone", "calcite", "packed_ice",
+        "moss_block", "pale_moss_block", "mud", "muddy_mangrove_roots",
+        // #sand
+        "sand", "red_sand", "suspicious_sand",
+        // #iron_ores / #copper_ores
         "iron_ore", "deepslate_iron_ore", "copper_ore", "deepslate_copper_ore",
-        "snow_block", "powder_snow", "raw_iron_block", "raw_copper_block");
+        // #snow —— ★ 修复新增 snow（原先只有 snow_block / powder_snow）
+        "snow", "snow_block", "powder_snow",
+        // 直项
+        "water", "gravel", "suspicious_gravel",
+        "sandstone", "red_sandstone", "calcite", "packed_ice",
+        "raw_iron_block", "raw_copper_block");
 
-    // #minecraft:nether_carver_replaceables 展开
+    /**
+     * {@code #minecraft:nether_carver_replaceables} 展开（已核对完整）。
+     * <pre>
+     * #base_stone_overworld -> stone granite diorite andesite tuff deepslate
+     * #base_stone_nether    -> netherrack basalt blackstone
+     * #dirt                -> dirt grass_block podzol coarse_dirt mycelium rooted_dirt
+     *                          moss_block pale_moss_block mud muddy_mangrove_roots
+     * #nylium              -> crimson_nylium warped_nylium
+     * #wart_blocks         -> nether_wart_block warped_wart_block
+     * 直项 -> soul_sand soul_soil
+     * </pre>
+     */
     private static final Set<String> NETHER_REPLACEABLE = Set.of(
         "stone", "granite", "diorite", "andesite", "deepslate", "tuff",
         "dirt", "grass_block", "podzol", "coarse_dirt", "mycelium", "rooted_dirt",
-        "netherrack", "basalt", "blackstone", "crimson_nylium", "warped_nylium",
+        "moss_block", "pale_moss_block", "mud", "muddy_mangrove_roots",
+        "netherrack", "basalt", "blackstone",
+        "crimson_nylium", "warped_nylium",
         "nether_wart_block", "warped_wart_block", "soul_sand", "soul_soil");
 
     public static boolean isStartChunk(String carverId, long levelSeed, int chunkX, int chunkZ) {
@@ -71,7 +194,21 @@ public final class VanillaCarvers {
 
     /** 雕刻 target 区块：遍历 -8..8 邻居 start（原版 applyCarvers 双层循环），只写落在本区块的格子。 */
     public static void carveChunk(String carverId, long levelSeed, int chunkX, int chunkZ,
-                                  WorldGenLevel level) {
+                                  WorldGenLevel level, Aquifer aquifer) {
+        if (TRACE_Y >= 0) {
+            System.out.println("[trace carveChunk] id=" + carverId
+                + " chunk=(" + chunkX + "," + chunkZ + ") aquifer=" + (aquifer != null));
+        }
+        CURRENT_AQUIFER.set(aquifer);
+        try {
+            carveChunkInner(carverId, levelSeed, chunkX, chunkZ, level);
+        } finally {
+            CURRENT_AQUIFER.remove();
+        }
+    }
+
+    private static void carveChunkInner(String carverId, long levelSeed, int chunkX, int chunkZ,
+                                        WorldGenLevel level) {
         Config cfg = byId(carverId);
         int minY = level.getMinY();
         int genDepth = level.getHeight();
@@ -81,10 +218,16 @@ public final class VanillaCarvers {
                 int startX = chunkX + dx;
                 int startZ = chunkZ + dz;
                 LegacyRandomSource rng = largeFeatureSeed(levelSeed + cfg.seedIndex, startX, startZ);
-                if (rng.nextFloat() > cfg.probability) {
+                float rv = rng.nextFloat();
+                if (TRACE_Y >= 0) {
+                    System.out.println("[trace start] id=" + carverId
+                        + " start=(" + startX + "," + startZ + ")"
+                        + " nextFloat=" + rv + " prob=" + cfg.probability
+                        + (rv > cfg.probability ? " -> SKIP" : " -> RUN"));
+                }
+                if (rv > cfg.probability) {
                     continue;
                 }
-
                 if (cfg.canyon) {
                     carveCanyonStart(cfg, rng, level, mask, chunkX, chunkZ, startX, startZ, minY, genDepth);
                 } else {
@@ -122,6 +265,11 @@ public final class VanillaCarvers {
                                        int targetCX, int targetCZ, int startX, int startZ,
                                        int minY, int genDepth) {
         int rooms = rng.nextInt(rng.nextInt(rng.nextInt(cfg.caveBound) + 1) + 1);
+        if (TRACE_Y >= 0) {
+            System.out.println("[trace room] rooms=" + rooms
+                + " caveBound=" + cfg.caveBound
+                + " minY=" + minY + " genDepth=" + genDepth);
+        }
         for (int i = 0; i < rooms; i++) {
             double x = startX * 16 + rng.nextInt(16);
             double y = cfg.y.sample(rng, minY, genDepth);
@@ -129,6 +277,10 @@ public final class VanillaCarvers {
             double hMult = cfg.hRadiusMult.sample(rng);
             double vMult = cfg.vRadiusMult.sample(rng);
             double floorLevel = cfg.floorLevel.sample(rng);
+            if (TRACE_Y >= 0) {
+                System.out.println("[trace roompos] x=" + x + " y=" + y + " z=" + z
+                    + " hMult=" + hMult + " vMult=" + vMult + " floorLevel=" + floorLevel);
+            }
             Skip skip = (xn, yn, zn, wy) -> yn <= floorLevel || xn * xn + yn * yn + zn * zn >= 1.0;
             int tunnels = 1;
             if (rng.nextInt(4) == 0) {
@@ -333,6 +485,18 @@ public final class VanillaCarvers {
     // WorldCarver.carveBlock（含 grass_block/mycelium -> 下方 dirt 修复）
     private static boolean carveBlock(Config cfg, WorldGenLevel level, int x, int y, int z,
                                       int lavaY, boolean[] grassAbove) {
+        // #46 诊断: 逐 Y 直方图, 用于定位"某高度段完全不被雕刻"的根因
+        CARVE_Y_HIST[clampY(y)]++;
+        CARVE_Y_TOTAL++;
+        // #46 诊断: -Dcharun.carverTraceY=<n> 打印该高度的雕刻决策
+        int traceY = TRACE_Y;
+        if (traceY >= 0 && y == traceY) {
+            String tn = BlockStateHelper.getName(level.getBlock(x, y, z));
+            System.out.println("[trace y=" + y + "] block=" + tn
+                + " canReplace=" + cfg.canReplace(tn)
+                + " lavaY=" + lavaY
+                + " aquifer=" + CURRENT_AQUIFER.get());
+        }
         String name = BlockStateHelper.getName(level.getBlock(x, y, z));
         if (name.equals("grass_block") || name.equals("mycelium")) {
             grassAbove[0] = true;
@@ -340,7 +504,21 @@ public final class VanillaCarvers {
         if (!cfg.canReplace(name)) {
             return false;
         }
-        level.setBlock(x, y, z, y <= lavaY ? LAVA : AIR);
+        // 原版 WorldCarver.getCarveState: 先判熔岩高度, 再问含水层; 含水层返回 null 则不雕。
+        int state;
+        if (y <= lavaY) {
+            state = LAVA;
+        } else {
+            Aquifer aq = CURRENT_AQUIFER.get();
+            if (aq == null) {
+                state = AIR;
+            } else {
+                Integer st = aq.computeSubstance(CTX.get().at(x, y, z), 0.0);
+                if (st == null) return false;
+                state = st;
+            }
+        }
+        level.setBlock(x, y, z, state);
         if (grassAbove[0]) {
             String belowName = BlockStateHelper.getName(level.getBlock(x, y - 1, z));
             if (belowName.equals("dirt")) {
@@ -493,7 +671,7 @@ public final class VanillaCarvers {
         c.canyon = true;
         c.nether = false;
         c.seedIndex = 2;
-        c.probability = 0.0027F;
+        c.probability = 0.01F * PROB_SCALE;
         c.y = uniformHeight(absolute(10), absolute(67));
         c.yScale = constant(3.0F);
         c.verticalRotation = uniformFloat(-0.125F, 0.125F);
@@ -531,7 +709,9 @@ public final class VanillaCarvers {
         boolean canReplace(String name) {
             // 原版 WorldCarver.canReplaceBlock: Material.isReplaceable() 包含 air
             if (name.equals("air") || name.equals("cave_air")) return true;
-            if (!nether && name.endsWith("_terracotta")) {
+            // #46：#terracotta 标签含无前缀的 terracotta + 16 种彩色陶瓦，
+            // 不能只靠 endsWith("_terracotta")（那样漏掉 terracotta 本身）。
+            if (!nether && (name.equals("terracotta") || name.endsWith("_terracotta"))) {
                 return true;
             }
             return nether ? NETHER_REPLACEABLE.contains(name) : OVERWORLD_REPLACEABLE.contains(name);

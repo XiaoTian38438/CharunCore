@@ -13,14 +13,20 @@ public class FluidEngine {
     // 入队去重 + 在途标记：位置在处理期间驻留于此，处理完成后移除 (见 B2)。
     // key 形如 "<dimOrdinal>:<x>,<y>,<z>"，使不同维度同名坐标互不干扰。
     private static final java.util.Set<String> activeFluids = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    // 本轮待处理队列；每个元素为 {x, y, z, stateId, dimOrdinal}。
-    private static final java.util.Set<long[]> pendingFluids = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    // 本轮即时待处理队列；每个元素为 {x, y, z, stateId, dimOrdinal}。
+    private static final java.util.concurrent.ConcurrentLinkedQueue<long[]> readyFluids =
+        new java.util.concurrent.ConcurrentLinkedQueue<>();
+    // 按触发刻 (dueTick) 分桶的延迟队列，避免每 tick 全表空扫未到期条目。
+    private static final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.ConcurrentLinkedQueue<long[]>> delayedFluids =
+        new java.util.concurrent.ConcurrentHashMap<>();
     // 已扫描过流体的区块, 避免重复扫描造成性能浪费
     private static final java.util.Set<Long> scannedChunks = java.util.concurrent.ConcurrentHashMap.newKeySet();
     // 全局调度上限, 防止极端地形象限下流体级联失控
     private static final int MAX_ACTIVE_FLUIDS = 600000;
-    // 每 tick 处理预算 (B6)：将大批量待处理流体分摊到多 tick，避免单次卡顿。
-    private static final int MAX_PROCESS_PER_TICK = 30000;
+    private static final boolean LEGACY_FLUID_BUDGET =
+        Boolean.getBoolean("charun.legacyFluidBudget");
+    private static final int MAX_PROCESS_PER_TICK = LEGACY_FLUID_BUDGET ? 4000 : 400;
+    private static final long PROCESS_BUDGET_NANOS = 4_000_000L;   // 4ms 含调度/执行/火刻 total budget
     // 原版流体在随机 tick 中流动(平均每 5 游戏刻处理一次流动)。
     private static final int FLOW_DELAY_TICKS = 5;
 
@@ -35,6 +41,87 @@ public class FluidEngine {
     // ── 调度入口 ──────────────────────────────────────────────
 
     /** 默认维度（主世界）的调度入口，兼容既有调用方（桶放置 / 区块扫描）。 */
+    /**
+     * 气泡柱判定: 处于连续水柱中, 柱底为灵魂沙 → +1(上推)、岩浆块 → -1(下吸), 否则 0。
+     * 原版由 BubbleColumnBlock 驱动; 本服流体引擎不生成 bubble_column 方块, 故按
+     * "同列连续水 + 柱底触发方块"判定。玩家/生物/掉落物共用 —— 物品电梯是农场基础设施。
+     */
+    public static int bubbleColumnForce(DimensionType dim, double wx, double wy, double wz) {
+        int bx = (int) Math.floor(wx), bz = (int) Math.floor(wz), by = (int) Math.floor(wy);
+        String feet = BlockStateHelper.getName(WorldManager.getBlockStateCached(dim, bx, by, bz));
+        String head = BlockStateHelper.getName(WorldManager.getBlockStateCached(dim, bx, by + 1, bz));
+        if (!"water".equals(feet) && !"water".equals(head)) return 0;
+        for (int d = 0; d <= 64; d++) {
+            int cy = by - d;
+            if (cy <= dim.minY) return 0;
+            int st = WorldManager.getBlockStateCached(dim, bx, cy, bz);
+            if (st == 0) return 0;
+            String n = BlockStateHelper.getName(st);
+            if (n == null) return 0;
+            if ("soul_sand".equals(n)) return 1;
+            if ("magma_block".equals(n)) return -1;
+            if (!"water".equals(n) && !"bubble_column".equals(n)) return 0;
+        }
+        return 0;
+    }
+
+    /**
+     * 【生电 F6】流动水的流向单位向量(水平分量), 非流动水返回 null。
+     *
+     * <p>原版 {@code FlowingFluid.getFlow} 的等价实现: 对 4 个水平邻居取"液面高度"
+     * (水源/下落=1.0, 流动 level 1..7 → (8-level)/8), 邻居高度之和的<b>反方向</b>
+     * 即为下游方向(水从高处流向低处)。
+     *
+     * <p>此前实体物理里完全没有水流推力 —— 刷怪塔/农田的水流冲怪、掉落物沿水道
+     * 汇入收集箱、物品电梯的入口导流全部失效(实体在水里只会下沉, 原地不动)。
+     */
+    public static double[] flowVector(DimensionType dim, int x, int y, int z) {
+        int selfState = WorldManager.getBlockStateCached(dim, x, y, z);
+        String selfName = BlockStateHelper.getName(selfState);
+        if (!"water".equals(selfName)) return null;
+        String lv = BlockStateHelper.getProp(selfState, "level");
+        int selfLevel = lv == null ? 0 : Integer.parseInt(lv);
+        if (selfLevel == 0 && !isFlowingNeighbor(dim, x, y, z)) return null; // 静水塘不推
+        double sx = 0, sz = 0;
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (int[] d : dirs) {
+            double h = fluidHeight(dim, x + d[0], y, z + d[1]);
+            if (h <= 0) {
+                // 侧向无水: 原版会再看"上方是否有同种流体"来判定是否值得继续扩散, 这里忽略
+                continue;
+            }
+            sx += d[0] * h;
+            sz += d[1] * h;
+        }
+        double len = Math.sqrt(sx * sx + sz * sz);
+        if (len < 1e-4) return null;
+        return new double[]{-sx / len, 0.0, -sz / len};
+    }
+
+    /** 本格是否被相邻流动水"喂着"(用于判定静水塘)。 */
+    private static boolean isFlowingNeighbor(DimensionType dim, int x, int y, int z) {
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (int[] d : dirs) {
+            int st = WorldManager.getBlockStateCached(dim, x + d[0], y, z + d[1]);
+            if (!"water".equals(BlockStateHelper.getName(st))) continue;
+            String lv = BlockStateHelper.getProp(st, "level");
+            int l = lv == null ? 0 : Integer.parseInt(lv);
+            if (l != 0) return true;   // 邻格是流动水 -> 本格是被喂的
+        }
+        return false;
+    }
+
+    /** 液面高度: 水源与下落水 = 1.0, 流动水 level 1..7 = (8-level)/8。 */
+    private static double fluidHeight(DimensionType dim, int x, int y, int z) {
+        int st = WorldManager.getBlockStateCached(dim, x, y, z);
+        String n = BlockStateHelper.getName(st);
+        if (!"water".equals(n)) return 0.0;
+        String lv = BlockStateHelper.getProp(st, "level");
+        int l = lv == null ? 0 : Integer.parseInt(lv);
+        if (l == 0 || l >= 8) return 1.0;
+        return (8 - l) / 8.0;
+    }
+
     public static void scheduleFluidTick(int x, int y, int z, int stateId) {
         scheduleFluidTick(DimensionType.OVERWORLD, x, y, z, stateId);
     }
@@ -52,8 +139,13 @@ public class FluidEngine {
             activeFluids.remove(key);
             return;
         }
-        long due = Main.worldAge + Math.max(0, delayTicks);
-        pendingFluids.add(new long[]{x, y, z, stateId, dim.ordinal(), due});
+        if (delayTicks <= 0) {
+            readyFluids.add(new long[]{x, y, z, stateId, dim.ordinal()});
+        } else {
+            long due = Main.worldAge + delayTicks;
+            delayedFluids.computeIfAbsent(due, k -> new java.util.concurrent.ConcurrentLinkedQueue<>())
+                .add(new long[]{x, y, z, stateId, dim.ordinal()});
+        }
     }
 
     /**
@@ -89,11 +181,12 @@ public class FluidEngine {
         if (!scannedChunks.add(chunkKey)) return;
         Chunk.Section[] sections = chunk.getSections();
         for (int sec = 0; sec < sections.length; sec++) {
+            if (sections[sec] == null || sections[sec].getNonAirCount() == 0) continue;
             int[] blocks = sections[sec].getBlocks();
             int baseY = (sec - 4) * 16;
             for (int i = 0; i < 4096; i++) {
                 int stateId = blocks[i];
-                if (stateId == 0) continue;
+                if (stateId == 0 || !BlockStateHelper.isFluidLike(stateId)) continue;
                 String name = BlockStateHelper.getName(stateId);
                 if (!"water".equals(name) && !"lava".equals(name)) continue;
                 // 只处理水源(level=0); 流动水靠玩家交互(neighborChanged)触发, 不主动排洪
@@ -107,25 +200,36 @@ public class FluidEngine {
                 int wy = baseY + ly;
                 // 悬空水源(下方可流)不调度: 不主动排洪, 保持生成状态
                 if (canDisplace(WorldManager.getBlockState(dim, wx, wy - 1, wz))) continue;
+                // ★ 静水剪枝：六面都是同种流体（或上方是流体）⇒ 这一格永远流不动，排进队列只会白扫。
+                //   海洋/湖泊内部占绝大多数，剪掉之后新区块只排队岸边那一圈。
+                if (surroundedBySameFluid(dim, wx, wy, wz, name)) continue;
                 scheduleFluidTick(dim, wx, wy, wz, stateId);
             }
         }
     }
 
-    /** 每 tick 驱动：限制单 tick 处理预算，处理完成后回收 activeFluids 标记 (B2/B6)。 */
+    /** 每 tick 驱动：在真正的执行循环内执行时间 + 数量双闸，处理完回收 activeFluids 标记。 */
     public static void tick() {
-        if (pendingFluids.isEmpty()) return;
         long now = Main.worldAge;
-        java.util.List<long[]> batch = new java.util.ArrayList<>(MAX_PROCESS_PER_TICK);
-        java.util.Iterator<long[]> it = pendingFluids.iterator();
-        while (it.hasNext() && batch.size() < MAX_PROCESS_PER_TICK) {
-            long[] p = it.next();
-            // 延迟到期检查: 未到期的重新放回(通过 remove+add 原子性近似; 简单起见跳过)
-            if (p.length >= 6 && p[5] > now) continue;
-            it.remove();
-            batch.add(p);
+        long deadline = System.nanoTime() + PROCESS_BUDGET_NANOS;
+        if (!delayedFluids.isEmpty()) {
+            var dueIt = delayedFluids.entrySet().iterator();
+            while (dueIt.hasNext()) {
+                var e = dueIt.next();
+                if (e.getKey() <= now) {
+                    dueIt.remove();
+                    var q = e.getValue();
+                    long[] item;
+                    while ((item = q.poll()) != null) readyFluids.add(item);
+                }
+            }
         }
-        for (long[] pos : batch) {
+        int processed = 0;
+        while (processed < MAX_PROCESS_PER_TICK) {
+            if (!LEGACY_FLUID_BUDGET && (processed & 7) == 7 && System.nanoTime() > deadline) break;
+            long[] pos = readyFluids.poll();
+            if (pos == null) break;
+            processed++;
             int x = (int) pos[0], y = (int) pos[1], z = (int) pos[2];
             int stateId = (int) pos[3];
             DimensionType dim = DimensionType.values()[(int) pos[4]];
@@ -135,8 +239,7 @@ public class FluidEngine {
             } catch (Exception e) {
                 System.err.println("[流体] 处理异常 @ " + key + ": " + e);
             } finally {
-                // B2: 处理完毕即从 activeFluids 移除，允许稳定流体后续被重新调度，
-                // 同时防止集合只增不减导致的内存泄漏。
+                // 处理完毕（或转入 delayedFluids 前）维护 activeFluids 语义
                 activeFluids.remove(key);
             }
         }
@@ -144,6 +247,17 @@ public class FluidEngine {
     }
 
     // ── 火的调度 (原版 FireBlock 计划刻, 每 ~30 刻一次) ─────────────────────
+    /**
+     * 【#172 测试基建】清空所有待处理的火焰与流体计划刻。
+     */
+    public static void clearScheduledTicks() {
+        pendingFires.clear();
+        activeFires.clear();
+        readyFluids.clear();
+        delayedFluids.clear();
+        activeFluids.clear();
+    }
+
     public static void scheduleFireTick(DimensionType dim, int x, int y, int z, int stateId) {
         scheduleFireTick(dim, x, y, z, stateId, 0);
     }
@@ -268,6 +382,10 @@ public class FluidEngine {
                 if (FIRE_RND.nextInt(age + 10) < 5) {
                     int above = WorldManager.getBlockState(dim, nx, ny + 1, nz);
                     if (above == 0 || "air".equals(BlockStateHelper.getName(above))) {
+                        // #23: 原版 BaseFireBlock#onPlace —— **任何一次火被放下**都会检查门框。
+                        // 所以"木板放在黑曜石边、火烧过去"也要能点燃下界门（旧实现只在右键
+                        // 点到黑曜石时才判定，火蔓延过来不会开门）。
+                        if (PortalShape.tryIgnite(dim, nx, ny + 1, nz)) continue;
                         int fs = fireStateAt(dim, nx, ny + 1, nz,
                                 Math.min(15, age + FIRE_RND.nextInt(5) / 4));
                         WorldManager.setBlock(dim, nx, ny + 1, nz, fs);
@@ -297,6 +415,8 @@ public class FluidEngine {
                     int n6 = (ignite + 40) / (age + 30);
                     if (n6 <= 0) continue;
                     if (FIRE_RND.nextInt(n4) <= n6) {
+                        // #23: 同上 —— 火蔓延到门框内部空格时点燃下界门。
+                        if (PortalShape.tryIgnite(dim, cx, cy, cz)) continue;
                         int fs = fireStateAt(dim, cx, cy, cz,
                                 Math.min(15, age + FIRE_RND.nextInt(5) / 4));
                         WorldManager.setBlock(dim, cx, cy, cz, fs);
@@ -352,6 +472,11 @@ public class FluidEngine {
     }
 
     /** 可燃等级: 0 不可燃; >0 为 ignite/burn 概率基准(原版 FireBlock.setFlammable 表简化)。 */
+    /** 【#172】该方块是否可燃（供"点火判据"等外部使用）。 */
+    public static boolean isFlammableBlock(String name) {
+        return flammability(name) > 0;
+    }
+
     private static int flammability(String name) {
         if (name == null) return 0;
         // 高可燃 (叶子/羊毛/地毯/植物/花/藤/竹/干草等) ignite~60
@@ -424,7 +549,8 @@ public class FluidEngine {
         // 玩家放水/挖水时玩家必在附近, 不影响正常交互。
         // 无人时不丢弃: 100 tick 后慢速重试, 玩家回来流体继续流动。
         if (!anyPlayerNearby(dim, x, z, 128)) {
-            pendingFluids.add(new long[]{x, y, z, stateId, dim.ordinal(), Main.worldAge + 100});
+            delayedFluids.computeIfAbsent(Main.worldAge + 100, k -> new java.util.concurrent.ConcurrentLinkedQueue<>())
+                .add(new long[]{x, y, z, stateId, dim.ordinal()});
             return;
         }
 
@@ -578,6 +704,22 @@ public class FluidEngine {
     }
 
     /** 流体是否可流入/冲走该方块：空气，或不可被流体置换的非固体方块（植物/雪等）。流体自身不可被置换 (B4)。 */
+    /**
+     * 该流体格的六个邻居是不是都还是同种流体 —— 是则它不可能流动，不必进队列。
+     *
+     * <p>判据取"上下左右前后都不是可替换方块（空气/草/花…）且不是异种流体"。
+     * 保守实现：只要有一个邻居可替换 → 返回 false（照常调度），因此不会漏掉真实的流动。
+     */
+    private static boolean surroundedBySameFluid(DimensionType dim, int x, int y, int z, String name) {
+        if (canDisplace(WorldManager.getBlockState(dim, x, y + 1, z))) return false;
+        if (canDisplace(WorldManager.getBlockState(dim, x, y - 1, z))) return false;
+        if (canDisplace(WorldManager.getBlockState(dim, x + 1, y, z))) return false;
+        if (canDisplace(WorldManager.getBlockState(dim, x - 1, y, z))) return false;
+        if (canDisplace(WorldManager.getBlockState(dim, x, y, z + 1))) return false;
+        if (canDisplace(WorldManager.getBlockState(dim, x, y, z - 1))) return false;
+        return true;
+    }
+
     private static boolean canDisplace(int stateId) {
         if (stateId == 0) return true;
         if (isWater(stateId) || isLava(stateId)) return false; // 不覆盖流体

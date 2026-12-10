@@ -401,6 +401,22 @@ public class ConsoleCommandHandler {
                         out("闪电召唤功能待实现");
                     } else {
                         MobEntity mob = new MobEntity(EntityManager.allocateId(), entityType, sx, sy, sz);
+                        // 原版第三段实体 NBT: /summon cow <x y z> {Tags:["pet"],NoAI:1b}
+                        if (parts.length > 5) {
+                            StringBuilder nb = new StringBuilder();
+                            for (int pi = 5; pi < parts.length; pi++) {
+                                if (pi > 5) nb.append(' ');
+                                nb.append(parts[pi]);
+                            }
+                            try {
+                                var applied = EntityManager.applyEntityNbt(mob,
+                                    com.CharunCore.server.command.Snbt.parseCompound(nb.toString()));
+                                out("NBT 已应用: " + (applied.isEmpty() ? "(无可存储键)" : String.join(",", applied)));
+                            } catch (Exception ne) {
+                                err("NBT 解析失败: " + ne.getMessage());
+                                return;
+                            }
+                        }
                         EntityManager.addEntity(mob);
                         out("已召唤 " + entityType + " 于 " + sx + " " + sy + " " + sz);
                     }
@@ -1029,7 +1045,14 @@ public class ConsoleCommandHandler {
                     }
                 }
 
-                default -> err("未知命令: /" + label + " (输入 /help 查看可用命令)");
+                default -> {
+                    if (com.CharunCore.server.command.VanillaCommands.isHandled(label)) {
+                        com.CharunCore.server.command.VanillaCommands.run(
+                            null, label, parts, ConsoleCommandHandler::out);
+                        return;
+                    }
+                    err("未知命令: /" + label + " (输入 /help 查看可用命令)");
+                }
             }
         } catch (Exception e) {
             err("执行命令出错: " + e);

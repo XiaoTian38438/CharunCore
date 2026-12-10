@@ -164,27 +164,31 @@ public final class ExplosionEngine {
                 && com.CharunCore.server.utils.BlockManager.hasCollision(n);
     }
 
-    private static float blastResistance(String name) {
+    /**
+     * 方块爆炸抗性（原版 {@code BlockState.getExplosionResistance}）。
+     *
+     * <p>★★★【2026-10-28 修复】旧实现是**硬编码 switch + `default -> 1.0f`**，
+     * 而原版 1166 个方块里 **1062 个（91.1%）抗爆值 ≠ 1.0**，实测分布：
+     * <pre>
+     *   过度破坏（原版更耐爆）589 个：command_block / structure_block / end_gateway /
+     *       light 原版 3.6e6（**爆炸免疫**）却被按 1.0 处理 ⇒ 一发 TNT 就没了；
+     *       bricks / stone_bricks / iron_bars 原版 6.0 ⇒ 按 1.0 过度破坏。
+     *   破坏不足（原版更脆）426 个：oak_sapling / 各种花 原版 0.0 ⇒ 按 1.0 反而不易炸掉。
+     * </pre>
+     * 现在一律查 {@link com.CharunCore.server.utils.BlockManager#getExplosionResistance}
+     * （数据源 `blocks.json` 的 `resistance`，已与 jar 逐条对拍 1166/1166 = 100%）。
+     *
+     * <p>★ 提升为 {@code public} 是为了让审查用例 {@code blockmeta} 能直接断言
+     * 「引擎真的用了表」而不只是「表里有值」——否则把本方法改回硬编码 switch，
+     * 用例仍然全绿（零判别力）。
+     *
+     * <p>返回值语义：**负数 = 射线终止**（原版抗爆 ≥ 1e6 的方块，任何爆炸都炸不掉；
+     * 保持与旧实现 `-1.0f` 相同的调用约定，见 {@code intensity < 0 → break}）。
+     */
+    public static float blastResistance(String name) {
         if (name == null) return 0.0f;
-        return switch (name) {
-            case "water", "lava" -> 100.0f;
-            case "bedrock", "barrier", "end_portal_frame", "end_portal",
-                 "obsidian", "crying_obsidian", "respawn_anchor",
-                 "reinforced_deepslate", "ancient_debris" -> -1.0f;
-            case "stone", "cobblestone", "deepslate", "cobbled_deepslate",
-                 "granite", "diorite", "andesite", "tuff", "basalt", "blackstone" -> 6.0f;
-            case "iron_block", "gold_block", "diamond_block", "netherite_block" -> 6.0f;
-            case "dirt", "grass_block", "sand", "gravel", "clay", "snow_block",
-                 "podzol", "coarse_dirt", "red_sand", "soul_sand", "soul_soil" -> 0.5f;
-            case "oak_log", "birch_log", "spruce_log", "jungle_log", "acacia_log",
-                 "dark_oak_log", "oak_planks", "birch_planks", "spruce_planks" -> 2.0f;
-            case "oak_leaves", "birch_leaves", "spruce_leaves", "jungle_leaves",
-                 "acacia_leaves", "dark_oak_leaves" -> 0.2f;
-            case "glass", "glass_pane", "short_grass", "tall_grass", "fern" -> 0.0f;
-            case "netherrack" -> 0.4f;
-            case "end_stone" -> 9.0f;
-            default -> 1.0f;
-        };
+        float r = com.CharunCore.server.utils.BlockManager.getExplosionResistance(name);
+        return r >= 1.0e6f ? -1.0f : r;
     }
 
     private static String explosionDrop(String name) {

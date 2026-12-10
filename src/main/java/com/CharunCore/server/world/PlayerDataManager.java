@@ -40,17 +40,33 @@ public final class PlayerDataManager {
 
     private PlayerDataManager() {}
 
-    /** 单物品解析出的组件（与设计/读取共用）。lore 多行以 \n 分隔; glint: -1 无/0 强制关/1 强制开。 */
+    /** 单物品解析出的组件（与设计/读取共用）。lore 多行以 \n 分隔;
+     *  glint 约定以代码为准: <b>0=无(默认, 不写组件) / -1=强制关 / 1=强制开</b>。
+     *  (原注释写成"-1 无/0 强制关", 与 build/parse 实现相反, 已更正。) */
     public record ItemComps(int damage, java.util.Map<Integer, Integer> enchants, String potion, String customName,
                             int trimMaterial, int trimPattern,
-                            String lore, boolean unbreakable, int glint) {
+                            String lore, boolean unbreakable, int glint,
+                            java.util.List<String> pages, String bookTitle, String bookAuthor) {
         public ItemComps(int damage, java.util.Map<Integer, Integer> enchants, String potion, String customName) {
-            this(damage, enchants, potion, customName, -1, -1, null, false, 0);
+            this(damage, enchants, potion, customName, -1, -1, null, false, 0, null, null, null);
         }
 
         public ItemComps(int damage, java.util.Map<Integer, Integer> enchants, String potion, String customName,
                          int trimMaterial, int trimPattern) {
-            this(damage, enchants, potion, customName, trimMaterial, trimPattern, null, false, 0);
+            this(damage, enchants, potion, customName, trimMaterial, trimPattern, null, false, 0, null, null, null);
+        }
+
+        /** 无书页的旧 9 参形式（兼容）。 */
+        public ItemComps(int damage, java.util.Map<Integer, Integer> enchants, String potion, String customName,
+                         int trimMaterial, int trimPattern,
+                         String lore, boolean unbreakable, int glint) {
+            this(damage, enchants, potion, customName, trimMaterial, trimPattern,
+                    lore, unbreakable, glint, null, null, null);
+        }
+
+        /** 是否携带书页/书名（成书或写了一半的书与笔）。 */
+        public boolean hasBook() {
+            return bookTitle != null || (pages != null && !pages.isEmpty());
         }
     }
 
@@ -83,6 +99,18 @@ public final class PlayerDataManager {
             java.util.Map<Integer, Integer> enchants, String potion, String customName,
             int trimMaterial, int trimPattern,
             String lore, boolean unbreakable, int glint) {
+        return buildItemComponents(itemName, damage, enchants, potion, customName,
+                trimMaterial, trimPattern, lore, unbreakable, glint, null, null, null);
+    }
+
+    /** 完整组件构建 + 书页（writable_book_pages / written_book_content）。
+     *  BE 存储格式为内部归一化：页表是纯字符串列表（与 lore 同理，客户端不走此路径，
+     *  显示/编辑走 wire 组件 52/53）。有书名 ⇒ written_book_content；否则 ⇒ writable_book_pages。 */
+    public static NbtMap buildItemComponents(String itemName, int damage,
+            java.util.Map<Integer, Integer> enchants, String potion, String customName,
+            int trimMaterial, int trimPattern,
+            String lore, boolean unbreakable, int glint,
+            java.util.List<String> pages, String bookTitle, String bookAuthor) {
         NbtMapBuilder components = NbtMap.builder();
         if (damage > 0) components.putInt("minecraft:damage", damage);
         if (enchants != null && !enchants.isEmpty()) {
@@ -99,23 +127,37 @@ public final class PlayerDataManager {
             components.putCompound(book ? "minecraft:stored_enchantments" : "minecraft:enchantments", enchantments);
         }
         if (potion != null && !potion.isEmpty()) {
-            String[] parts = potion.split("\\|");
-            if (parts.length >= 3) {
-                NbtMapBuilder effect = NbtMap.builder()
-                        .putString("id", "minecraft:" + parts[0])
-                        .putInt("amplifier", Math.max(0, Integer.parseInt(parts[1]) - 1))
-                        .putInt("duration", Integer.parseInt(parts[2]))
-                        .putBoolean("ambient", false)
-                        .putBoolean("show_particles", true);
-                NbtMap contents = NbtMap.builder()
-                        .putList("custom_effects", NbtType.COMPOUND, List.of(effect.build()))
-                        .build();
-                components.putCompound("minecraft:potion_contents", contents);
-            } else {
-                // 原版 PotionContents NBT 形式: {potion:"minecraft:x"}, 仅有类型无自定义效果
-                String p = parts[0].startsWith("minecraft:") ? parts[0] : "minecraft:" + parts[0];
+            String stdName = com.CharunCore.server.network.NetworkHandler.potionNameForEffects(potion);
+            if (stdName != null) {
+                // 原版标准药水统一写成 {"potion": "minecraft:<name>"}，重进后客户端持有 Potion holder 而不会变成“不可合成的药水”
                 components.putCompound("minecraft:potion_contents", NbtMap.builder()
-                        .putString("potion", p).build());
+                        .putString("potion", "minecraft:" + stdName).build());
+            } else {
+                java.util.List<NbtMap> effectList = new java.util.ArrayList<>();
+                for (String entry : potion.split(",")) {
+                    String[] parts = entry.split("\\|");
+                    if (parts.length < 3) continue;
+                    try {
+                        String ename = parts[0].startsWith("minecraft:") ? parts[0] : "minecraft:" + parts[0];
+                        int amp = Math.max(0, Integer.parseInt(parts[1]));
+                        int dur = Math.max(1, Integer.parseInt(parts[2]));
+                        effectList.add(NbtMap.builder()
+                                .putString("id", ename)
+                                .putInt("amplifier", amp)
+                                .putInt("duration", dur)
+                                .putBoolean("ambient", false)
+                                .putBoolean("show_particles", true)
+                                .build());
+                    } catch (NumberFormatException ignored) {}
+                }
+                if (!effectList.isEmpty()) {
+                    components.putCompound("minecraft:potion_contents", NbtMap.builder()
+                            .putList("custom_effects", NbtType.COMPOUND, effectList).build());
+                } else {
+                    String p = potion.startsWith("minecraft:") ? potion : "minecraft:" + potion;
+                    components.putCompound("minecraft:potion_contents", NbtMap.builder()
+                            .putString("potion", p).build());
+                }
             }
         }
         if (customName != null && !customName.isEmpty()) {
@@ -146,6 +188,24 @@ public final class PlayerDataManager {
         if (glint != 0) {
             components.putBoolean("minecraft:enchantment_glint_override", glint > 0);
         }
+        if (bookTitle != null && !bookTitle.isEmpty()) {
+            // 原版 written_book_content 字段: title / author / generation / pages / resolved
+            NbtMapBuilder content = NbtMap.builder()
+                    .putString("title", bookTitle)
+                    .putString("author", bookAuthor == null ? "" : bookAuthor)
+                    .putInt("generation", 0)
+                    .putBoolean("resolved", true);
+            java.util.List<String> pg = new java.util.ArrayList<>();
+            if (pages != null) {
+                for (String s : pages) pg.add(s == null ? "" : s);
+            }
+            content.putList("pages", NbtType.STRING, pg);
+            components.putCompound("minecraft:written_book_content", content.build());
+        } else if (pages != null && !pages.isEmpty()) {
+            java.util.List<String> pg = new java.util.ArrayList<>();
+            for (String s : pages) pg.add(s == null ? "" : s);
+            components.putList("minecraft:writable_book_pages", NbtType.STRING, pg);
+        }
         return components.build();
     }
 
@@ -159,6 +219,9 @@ public final class PlayerDataManager {
         String lore = null;
         boolean unbreakable = false;
         int glint = 0;
+        java.util.List<String> pages = null;
+        String bookTitle = null;
+        String bookAuthor = null;
         NbtMap components = itemNbt.getCompound("components");
         if (components != null) {
             if (components.containsKey("minecraft:damage")) damage = components.getInt("minecraft:damage", 0);
@@ -177,18 +240,23 @@ public final class PlayerDataManager {
             }
             Object potionV = components.get("minecraft:potion_contents");
             if (potionV instanceof String ps) {
-                // 原版裸字符串形式: 仅有药水类型无自定义效果
-                potion = ps.startsWith("minecraft:") ? ps.substring(10) : ps;
+                potion = com.CharunCore.server.network.NetworkHandler.canonicalPotionValue(ps);
             } else if (potionV instanceof NbtMap potionC) {
                 String typeOnly = potionC.getString("potion", null);
                 List<NbtMap> effects = potionC.getList("custom_effects", NbtType.COMPOUND);
                 if (effects != null && !effects.isEmpty()) {
-                    NbtMap eff = effects.get(0);
-                    String eidName = eff.getString("id", "speed");
-                    eidName = eidName.startsWith("minecraft:") ? eidName.substring(10) : eidName;
-                    potion = eidName + "|" + (eff.getInt("amplifier", 0) + 1) + "|" + eff.getInt("duration", 3600);
+                    StringBuilder sb = new StringBuilder();
+                    for (NbtMap eff : effects) {
+                        String eidName = eff.getString("id", "speed");
+                        eidName = eidName.startsWith("minecraft:") ? eidName.substring(10) : eidName;
+                        if (sb.length() > 0) sb.append(',');
+                        sb.append(eidName).append('|')
+                          .append(Math.max(0, eff.getInt("amplifier", 0))).append('|')
+                          .append(Math.max(1, eff.getInt("duration", 3600)));
+                    }
+                    potion = sb.toString();
                 } else if (typeOnly != null && !typeOnly.isEmpty()) {
-                    potion = typeOnly.startsWith("minecraft:") ? typeOnly.substring(10) : typeOnly;
+                    potion = com.CharunCore.server.network.NetworkHandler.canonicalPotionValue(typeOnly);
                 }
             }
             String cn = components.getString("minecraft:custom_name", null);
@@ -231,9 +299,32 @@ public final class PlayerDataManager {
                 Boolean g = components.getBoolean("minecraft:enchantment_glint_override", false);
                 glint = g ? 1 : -1;
             }
+            // 书页: writable_book_pages(纯字符串列表) 或 written_book_content(复合)
+            Object wbp = components.get("minecraft:writable_book_pages");
+            if (wbp instanceof java.util.List<?> wl && !wl.isEmpty()) {
+                pages = new java.util.ArrayList<>();
+                for (Object o : wl) {
+                    if (o instanceof String s) pages.add(s);
+                    else if (o instanceof NbtMap m) {
+                        String raw = m.getString("raw", null);
+                        pages.add(raw != null ? raw : m.getString("text", ""));
+                    }
+                }
+            }
+            NbtMap wbc = components.getCompound("minecraft:written_book_content");
+            if (wbc != null && !wbc.isEmpty()) {
+                String t = wbc.getString("title", null);
+                if (t != null && !t.isEmpty()) bookTitle = t;
+                bookAuthor = wbc.getString("author", null);
+                java.util.List<String> pg = wbc.getList("pages", NbtType.STRING);
+                if (pg != null) {
+                    pages = new java.util.ArrayList<>();
+                    for (String s : pg) pages.add(s == null ? "" : s);
+                }
+            }
         }
         return new ItemComps(damage, enchants, potion, customName, trimMaterial, trimPattern,
-                lore, unbreakable, glint);
+                lore, unbreakable, glint, pages, bookTitle, bookAuthor);
     }
 
     public static void init() {
@@ -330,11 +421,18 @@ public final class PlayerDataManager {
         b.putInt("foodLevel", d.food);
         b.putFloat("foodSaturationLevel", d.saturation);
         b.putFloat("foodExhaustionLevel", d.exhaustion);
+        b.putInt("timeSinceRest", d.ticksSinceRest);
         b.putInt("XpLevel", d.xpLevel);
         b.putInt("XpTotal", d.xpTotal);
         b.putFloat("XpP", d.xpProgress);
         b.putLong("XpSeed", new java.util.Random().nextLong());
         b.putInt("SelectedItemSlot", d.heldSlot);
+        // 配方书状态（0x2D 回写）：默认掩码 0b0001（只开合成面板）
+        b.putInt("RecipeBookOpenMask", d.recipeBookOpenMask);
+        b.putInt("RecipeBookFilterMask", d.recipeBookFilterMask);
+        if (!d.recipeBookSeen.isEmpty()) {
+            b.putString("RecipeBookSeen", String.join("\n", d.recipeBookSeen));
+        }
         b.putString("Dimension", d.dimension == null ? "minecraft:overworld" : d.dimension);
         b.putInt("score", 0);
         b.putList("UUID", NbtType.INT, uuidToInts(uuid));
@@ -368,7 +466,11 @@ public final class PlayerDataManager {
                 d.inventoryTrimPattern != null && slot < d.inventoryTrimPattern.length ? d.inventoryTrimPattern[slot] : -1,
                 d.inventoryLore != null && slot < d.inventoryLore.length ? d.inventoryLore[slot] : null,
                 d.inventoryUnbreakable != null && slot < d.inventoryUnbreakable.length && d.inventoryUnbreakable[slot],
-                d.inventoryGlint != null && slot < d.inventoryGlint.length ? d.inventoryGlint[slot] : 0);
+                d.inventoryGlint != null && slot < d.inventoryGlint.length ? d.inventoryGlint[slot] : 0,
+                d.inventoryPages != null && slot < d.inventoryPages.length && d.inventoryPages[slot] != null
+                    ? java.util.Arrays.asList(d.inventoryPages[slot]) : null,
+                d.inventoryBookTitle != null && slot < d.inventoryBookTitle.length ? d.inventoryBookTitle[slot] : null,
+                d.inventoryBookAuthor != null && slot < d.inventoryBookAuthor.length ? d.inventoryBookAuthor[slot] : null);
             if (!builtComponents.isEmpty()) item.putCompound("components", builtComponents);
             inventory.add(item.build());
         }
@@ -404,7 +506,9 @@ public final class PlayerDataManager {
                 item.putInt("count", cnt);
                 NbtMap comps = buildItemComponents(name, ed.meta.slotDamage[s], ed.meta.slotEnchants[s],
                         ed.meta.slotPotion[s], ed.meta.slotCustomName[s], -1, -1,
-                        ed.meta.slotLore[s], ed.meta.slotUnbreakable[s], ed.meta.slotGlint[s]);
+                        ed.meta.slotLore[s], ed.meta.slotUnbreakable[s], ed.meta.slotGlint[s],
+                        ed.meta.slotPages[s] == null ? null : java.util.Arrays.asList(ed.meta.slotPages[s]),
+                        ed.meta.slotBookTitle[s], ed.meta.slotBookAuthor[s]);
                 if (!comps.isEmpty()) item.putCompound("components", comps);
                 ender.add(item.build());
             }
@@ -429,11 +533,39 @@ public final class PlayerDataManager {
             d.food = nbt.getInt("foodLevel", 20);
             d.saturation = nbt.getFloat("foodSaturationLevel", 5.0f);
             d.exhaustion = nbt.getFloat("foodExhaustionLevel", 0.0f);
+            d.ticksSinceRest = nbt.getInt("timeSinceRest", 0);
             d.xpLevel = nbt.getInt("XpLevel", 0);
             d.xpTotal = nbt.getInt("XpTotal", 0);
             d.xpProgress = nbt.getFloat("XpP", 0.0f);
             d.heldSlot = nbt.getInt("SelectedItemSlot", 0);
             if (d.heldSlot < 0 || d.heldSlot > 8) d.heldSlot = 0;
+            // ── 配方书状态恢复（老存档无字段 → 保持默认）──────────────────
+            if (nbt.containsKey("RecipeBookOpenMask")) {
+                d.recipeBookOpenMask = nbt.getInt("RecipeBookOpenMask", 0b0001);
+                d.recipeBookFilterMask = nbt.getInt("RecipeBookFilterMask", 0);
+            }
+            String rbSeen = nbt.getString("RecipeBookSeen", "");
+            if (rbSeen != null && !rbSeen.isEmpty()) {
+                for (String rid : rbSeen.split("\n")) {
+                    if (!rid.isEmpty()) d.recipeBookSeen.add(rid);
+                }
+            }
+            // ── 书页恢复 ────────────────────────────────────────────────
+            java.util.List<org.cloudburstmc.nbt.NbtMap> bookList =
+                nbt.getList("BookPages", org.cloudburstmc.nbt.NbtType.COMPOUND);
+            if (bookList != null) {
+                for (org.cloudburstmc.nbt.NbtMap be : bookList) {
+                    int bslot = be.getInt("slot", -1);
+                    if (bslot < 0 || bslot >= 46) continue;
+                    java.util.List<String> pg = be.getList("pages", org.cloudburstmc.nbt.NbtType.STRING);
+                    d.inventoryPages[bslot] = (pg == null || pg.isEmpty()) ? null
+                        : pg.toArray(new String[0]);
+                    String bt = be.getString("title", "");
+                    d.inventoryBookTitle[bslot] = (bt == null || bt.isEmpty()) ? null : bt;
+                    String ba = be.getString("author", "");
+                    d.inventoryBookAuthor[bslot] = (ba == null || ba.isEmpty()) ? null : ba;
+                }
+            }
             String dim = nbt.getString("Dimension", "minecraft:overworld");
             d.dimension = dim == null || dim.isEmpty() ? "minecraft:overworld" : dim;
             if (nbt.containsKey("SpawnX")) {
@@ -474,6 +606,13 @@ public final class PlayerDataManager {
                     d.inventoryLore[slot] = c.lore();
                     d.inventoryUnbreakable[slot] = c.unbreakable();
                     d.inventoryGlint[slot] = c.glint();
+                    // 书页组件(52/53)写进了 Inventory 的 components —— 修复"签名成书下线重进丢页"
+                    // (BookPages 列表只读不写, 那条路径从未生效; 这里保留为旧档回退)
+                    if (c.pages() != null && !c.pages().isEmpty()) {
+                        d.inventoryPages[slot] = c.pages().toArray(new String[0]);
+                    }
+                    if (c.bookTitle() != null) d.inventoryBookTitle[slot] = c.bookTitle();
+                    if (c.bookAuthor() != null) d.inventoryBookAuthor[slot] = c.bookAuthor();
                 }
             }
             // Bug4/33 修复: 末影箱内容从 EnderItems 还原到内存 (原未读取 -> 末影箱永远空)。
@@ -490,7 +629,12 @@ public final class PlayerDataManager {
                     int count = item.getInt("count", item.containsKey("Count") ? (int) item.getByte("Count", (byte) 0) : 1);
                     if (count <= 0) count = 1;
                     ItemComps c = parseItemComponents(item);
-                    ed.setChestSlot(s, itemId, count, c.damage(), c.enchants(), c.potion(), c.customName());
+                    // #4: 完整组件(含 lore/unbreakable/glint) + 书页, 否则末影箱里的
+                    // 附魔书/成书重进丢内容
+                    ed.setChestSlot(s, itemId, count, c.damage(), c.enchants(), c.potion(), c.customName(),
+                        c.lore(), c.unbreakable(), c.glint(),
+                        c.pages() == null ? null : c.pages().toArray(new String[0]),
+                        c.bookTitle(), c.bookAuthor());
                 }
             }
             return d;

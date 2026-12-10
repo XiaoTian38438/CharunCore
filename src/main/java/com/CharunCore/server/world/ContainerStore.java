@@ -8,9 +8,16 @@ import com.CharunCore.server.world.entity.ItemEntity;
 import com.CharunCore.server.utils.BlockManager;
 import com.CharunCore.server.utils.BlockStateHelper;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+
+import org.cloudburstmc.nbt.NbtList;
+import org.cloudburstmc.nbt.NbtMap;
+import org.cloudburstmc.nbt.NbtMapBuilder;
+import org.cloudburstmc.nbt.NbtType;
 
 import com.CharunCore.server.Main;
 
@@ -38,11 +45,21 @@ public final class ContainerStore {
         public void setChestSlot(int s, int id, int cnt, int dmg,
                 java.util.Map<Integer, Integer> ench, String pot, String name,
                 String lore, boolean unbreakable, int glint) {
+            setChestSlot(s, id, cnt, dmg, ench, pot, name, lore, unbreakable, glint, null, null, null);
+        }
+
+        /** 完整组件写槽(含书页 pages/title/author; pages 按页存, 不拼接)。 */
+        public void setChestSlot(int s, int id, int cnt, int dmg,
+                java.util.Map<Integer, Integer> ench, String pot, String name,
+                String lore, boolean unbreakable, int glint,
+                String[] pages, String bookTitle, String bookAuthor) {
             slots[2 * s] = id; slots[2 * s + 1] = cnt;
             meta.slotDamage[s] = dmg;
             meta.slotEnchants[s] = ench == null ? new java.util.HashMap<>() : new java.util.HashMap<>(ench);
             meta.slotPotion[s] = pot; meta.slotCustomName[s] = name;
             meta.slotLore[s] = lore; meta.slotUnbreakable[s] = unbreakable; meta.slotGlint[s] = glint;
+            meta.slotPages[s] = pages == null ? null : pages.clone();
+            meta.slotBookTitle[s] = bookTitle; meta.slotBookAuthor[s] = bookAuthor;
         }
     }
 
@@ -54,10 +71,16 @@ public final class ContainerStore {
         public final java.util.Map<Integer, Integer>[] slotEnchants;
         public final String[] slotPotion;
         public final String[] slotCustomName;
-        /** B1: 插件扩展组件 lore(多行 \n 分隔)/不可破坏/发光(-1 无,0 关,1 开)。 */
+        /** B1: 插件扩展组件 lore(多行 \n 分隔)/不可破坏/发光。
+         *  glint 约定: 0=无(默认) / -1=强制关 / 1=强制开。 */
         public final String[] slotLore;
         public final boolean[] slotUnbreakable;
         public final int[] slotGlint;
+        /** 书页组件: 每页一个字符串(**不用 \n 连接**, 页内容本身可含换行);
+         *  书与笔只有 pages, 成书还有 slotBookTitle/slotBookAuthor。 */
+        public final String[][] slotPages;
+        public final String[] slotBookTitle;
+        public final String[] slotBookAuthor;
         public SlotMeta(int n) {
             this.n = n;
             this.slotDamage = new int[n];
@@ -67,16 +90,21 @@ public final class ContainerStore {
             this.slotLore = new String[n];
             this.slotUnbreakable = new boolean[n];
             this.slotGlint = new int[n];
+            this.slotPages = new String[n][];
+            this.slotBookTitle = new String[n];
+            this.slotBookAuthor = new String[n];
             for (int i = 0; i < n; i++) slotEnchants[i] = new java.util.HashMap<>();
         }
         public void clear(int s) {
             slotDamage[s] = 0; slotEnchants[s].clear(); slotPotion[s] = null; slotCustomName[s] = null;
             slotLore[s] = null; slotUnbreakable[s] = false; slotGlint[s] = 0;
+            slotPages[s] = null; slotBookTitle[s] = null; slotBookAuthor[s] = null;
         }
         public boolean has(int s) {
             return slotDamage[s] > 0 || !slotEnchants[s].isEmpty()
                     || slotPotion[s] != null || slotCustomName[s] != null
-                    || slotLore[s] != null || slotUnbreakable[s] || slotGlint[s] != 0;
+                    || slotLore[s] != null || slotUnbreakable[s] || slotGlint[s] != 0
+                    || slotPages[s] != null || slotBookTitle[s] != null;
         }
     }
 
@@ -84,7 +112,8 @@ public final class ContainerStore {
         public final int[] slots = new int[6];
         public final SlotMeta meta = new SlotMeta(3);
         public volatile int cookTime = 0;
-        public volatile int cookTotal = 200;
+        public volatile int cookTotal = 0;    // ★ 对齐原版 cookingTotalTime 初值 0（完成/setItem 时才填）
+        public volatile int cookTotalFor = 0; // 已据以计算 cookTotal 的输入物品 id（原版 setItem 触发重算）
         public volatile int burnTime = 0;     // 剩余燃烧时间 (litTime)
         public volatile int burnTotal = 0;    // 当前燃料总燃烧时间 (litDuration)
         public volatile boolean lit = false;
@@ -182,16 +211,31 @@ public final class ContainerStore {
         /** 输入槽物品自定义名(窗口内显示), 输出名沿用 outName。 */
         public volatile String leftName = null;
         public volatile String rightName = null;
+        /** 书页: 左/右输入槽与输出的 pages/title/author。
+         *  铁砧给成书改名是常规操作(原版保留内容), 不跟踪就会把书褪成白板书。 */
+        public volatile String[] leftPages = null;
+        public volatile String[] rightPages = null;
+        public volatile String[] outPages = null;
+        public volatile String leftBookTitle = null;
+        public volatile String rightBookTitle = null;
+        public volatile String outBookTitle = null;
+        public volatile String leftBookAuthor = null;
+        public volatile String rightBookAuthor = null;
+        public volatile String outBookAuthor = null;
     }
 
     public static final class BrewingData {
-        public final int[] slots = new int[10]; // 0-2=瓶子, 3=燃料(烈焰粉), 4=材料
+        public final int[] slots = new int[10]; // 0-2=瓶子, 3=材料(IngredientSlot), 4=燃料(FuelSlot)
+        // 槽位以反编译原版 BrewingStandBlockEntity 为准: INGREDIENT_SLOT=3 / FUEL_SLOT=4。
+        // (旧注释写成"3=燃料,4=材料", 与实现相反, 已更正。)
         public final SlotMeta meta = new SlotMeta(5); // Bug4/33: 各槽附魔/自定义名/耐久
         public final String[] potionType = new String[3]; // 每个瓶子槽的药水效果字符串
         public volatile int brewTime = 0;
         public volatile int brewTotal = 400;
         public volatile int fuelTime = 0;
         public volatile int fuelTotal = 0;
+        /** 本次酿造**启动时**的材料 item id（原版 `elf.u`，用于"中途换材料即取消"）。 */
+        public volatile int brewIngredientId = 0;
         public volatile int version = 0;
         public volatile boolean loaded = false;
     }
@@ -206,7 +250,15 @@ public final class ContainerStore {
     private static final Map<Pos, CampfireData> CAMPFIRES = new ConcurrentHashMap<>();
     public static CampfireData campfire(Pos p) {
         CampfireData d = CAMPFIRES.computeIfAbsent(p, k -> new CampfireData());
-        if (!d.loaded) { loadCampfireFromBE(p, d); d.loaded = true; }
+        // MARK_RECUR
+        // ★★★【#91】先置 `loaded` 再加载：`loadXxxFromBE` 内部会 `WorldManager.getChunk`，
+        //   而 `convertNbtToChunk` 又会回调本访问器；`loaded` 若在加载**之后**才置位，
+        //   重入时仍为 false ⇒ **无限递归**（实测 `getChunk → convertNbtToChunk →
+        //   ContainerStore.furnace → getChunk` 栈溢出，任何大范围区块遍历直接崩）。
+        if (!d.loaded) {
+            if (LEGACY_RECUR) { loadCampfireFromBE(p, d); d.loaded = true; }
+            else { d.loaded = true; loadCampfireFromBE(p, d); }
+        }
         return d;
     }
     public static CampfireData peekCampfire(Pos p) { return CAMPFIRES.get(p); }
@@ -248,7 +300,10 @@ public final class ContainerStore {
 
     public static DispenserData dispenser(Pos p) {
         DispenserData d = DISPENSERS.computeIfAbsent(p, k -> new DispenserData());
-        if (!d.loaded) { loadDispenserFromBE(p, d); d.loaded = true; }
+        if (!d.loaded) {
+            if (LEGACY_RECUR) { loadDispenserFromBE(p, d); d.loaded = true; }
+            else { d.loaded = true; loadDispenserFromBE(p, d); }
+        }
         return d;
     }
 
@@ -277,7 +332,24 @@ public final class ContainerStore {
                 WorldManager.getChunk(p.dim(), p.x() >> 4, p.z() >> 4);
             if (chunk == null) return;
             org.cloudburstmc.nbt.NbtMap be = chunk.getBlockEntity(p.x() & 15, p.y(), p.z() & 15);
-            if (be == null || !be.containsKey("Items")) return;
+            if (be == null) return;
+            // 【#155】结构容器的 `LootTable`（见 loadChestFromBE 的说明）
+            java.util.Map<Integer, com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry>
+                loot = lootFromBE(p, be, slotCount);
+            if (loot != null) {
+                for (java.util.Map.Entry<Integer,
+                        com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry> ent
+                        : loot.entrySet()) {
+                    int slot = ent.getKey();
+                    int id = BlockManager.getItemIdByName(ent.getValue().itemName);
+                    if (id > 0 && slot >= 0 && slot < slotCount) {
+                        slots[slot * 2] = id;
+                        slots[slot * 2 + 1] = ent.getValue().count;
+                    }
+                }
+                return;
+            }
+            if (!be.containsKey("Items")) return;
             org.cloudburstmc.nbt.NbtList items = (org.cloudburstmc.nbt.NbtList) be.get("Items");
             for (int i = 0; i < items.size(); i++) {
                 org.cloudburstmc.nbt.NbtMap item = (org.cloudburstmc.nbt.NbtMap) items.get(i);
@@ -298,6 +370,15 @@ public final class ContainerStore {
                         meta.slotEnchants[slot] = c.enchants() == null ? new java.util.HashMap<>() : new java.util.HashMap<>(c.enchants());
                         meta.slotPotion[slot] = c.potion();
                         meta.slotCustomName[slot] = c.customName();
+                        // #4: 解析器已返回 lore/unbreakable/glint, 这里此前漏接 -> 重启即丢
+                        meta.slotLore[slot] = c.lore();
+                        meta.slotUnbreakable[slot] = c.unbreakable();
+                        meta.slotGlint[slot] = c.glint();
+                        // 书页: 放进箱子的书与笔/成书, 重启不得丢页
+                        meta.slotPages[slot] = c.pages() == null ? null
+                            : c.pages().toArray(new String[0]);
+                        meta.slotBookTitle[slot] = c.bookTitle();
+                        meta.slotBookAuthor[slot] = c.bookAuthor();
                     }
                 }
             }
@@ -311,7 +392,14 @@ public final class ContainerStore {
             Chunk chunk = WorldManager.getChunk(p.dim(), p.x() >> 4, p.z() >> 4);
             if (chunk == null) return;
             org.cloudburstmc.nbt.NbtMap be = chunk.getBlockEntity(p.x() & 15, p.y(), p.z() & 15);
-            if (be == null || !be.containsKey("Items")) return;
+            if (be == null) return;
+            // ★★★【#8】进度与燃料**必须**读回：落盘写了 `BrewTime`/`Fuel`/`FuelTotal`，
+            //   读回却一个都没取 ⇒ 重启（或区块重载）后酿造进度归零、燃料清零
+            //   （用户报"放进去的东西不消失"的又一半原因）。
+            if (be.containsKey("BrewTime")) d.brewTime = be.getInt("BrewTime", 0);
+            if (be.containsKey("Fuel")) d.fuelTime = be.getShort("Fuel", (short) 0);
+            if (be.containsKey("FuelTotal")) d.fuelTotal = be.getShort("FuelTotal", (short) 0);
+            if (!be.containsKey("Items")) return;
             org.cloudburstmc.nbt.NbtList items = (org.cloudburstmc.nbt.NbtList) be.get("Items");
             for (int i = 0; i < items.size(); i++) {
                 org.cloudburstmc.nbt.NbtMap item = (org.cloudburstmc.nbt.NbtMap) items.get(i);
@@ -326,10 +414,17 @@ public final class ContainerStore {
                     }
                 }
                 if (potion == null) potion = d.meta.slotPotion[slot]; // Bug8: components 形式回读
-                if (potion != null) d.potionType[slot] = potion;
+                if (potion != null) {
+                    String canon = com.CharunCore.server.network.NetworkHandler.canonicalPotionValue(potion);
+                    d.potionType[slot] = canon;
+                    d.meta.slotPotion[slot] = canon;
+                }
             }
         } catch (Exception ignored) {}
     }
+
+    /** 【#91 红测开关】复现旧行为：`loaded` 在加载**之后**才置位（无限递归）。 */
+    private static final boolean LEGACY_RECUR = Boolean.getBoolean("charun.legacyContainerRecur");
 
     /** 熔炉: 内容物 + 烧炼/燃烧进度一起从 BE 载入。 */
     private static void loadFurnaceFromBE(Pos p, FurnaceData d) {
@@ -368,8 +463,14 @@ public final class ContainerStore {
                     .putString("id", iname.startsWith("minecraft:") ? iname : "minecraft:" + iname)
                     .putByte("Count", (byte) Math.min(64, cnt));
                 if (d.meta.has(i)) {
+                    // #4: 必须走完整组件重载 —— 只传前 5 个参数会丢掉 lore/unbreakable/glint,
+                    // 导致这些物品放进箱子后重启即丢。
                     ib.putCompound("components", PlayerDataManager.buildItemComponents(iname,
-                        d.meta.slotDamage[i], d.meta.slotEnchants[i], d.meta.slotPotion[i], d.meta.slotCustomName[i]));
+                        d.meta.slotDamage[i], d.meta.slotEnchants[i], d.meta.slotPotion[i],
+                        d.meta.slotCustomName[i], -1, -1,
+                        d.meta.slotLore[i], d.meta.slotUnbreakable[i], d.meta.slotGlint[i],
+                        d.meta.slotPages[i] == null ? null : java.util.Arrays.asList(d.meta.slotPages[i]),
+                        d.meta.slotBookTitle[i], d.meta.slotBookAuthor[i]));
                 }
                 items.add(ib.build());
             }
@@ -424,26 +525,124 @@ public final class ContainerStore {
         // 打开 generic_9x6 把两箱各 27 格拼成 54 格。
         ChestData created = CHESTS.computeIfAbsent(p, k -> new ChestData());
         if (!created.loaded) {
-            loadChestFromBE(p, created);
-            created.loaded = true;
+            if (LEGACY_RECUR) { loadChestFromBE(p, created); created.loaded = true; }
+            else { created.loaded = true; loadChestFromBE(p, created); }
         }
         return created;
     }
 
-    /** Bug51: 检测水平相邻同类箱(大箱子另一半)。返回 null = 无相邻同类箱。 */
+    /** Bug51: 检测大箱子另一半(原版 ChestBlock.getPartner / getConnectedDirection 语义)。
+     *
+     *  <p>方向规则以 {@link #computeChestPair} 为准, 放置时写 type 也走同一实现, 保证
+     *  「渲染成大箱子」与「打开是 54 格」不会各说各话。
+     *
+     *  <p>【Bug51 修复】原实现只比对相邻方块名(不校验 type), 导致任意两个 single
+     *  箱子相邻都会被拼成 54 格窗口 —— 修复本身反而引入了新 bug。
+     *
+     *  @return 配对方块位置; 无合法配对返回 null
+     */
     public static Pos findChestPartner(Pos p) {
         int st = WorldManager.getBlockState(p.dim(), p.x(), p.y(), p.z());
         String n = BlockStateHelper.getName(st);
         if (n == null) return null;
         if (!("chest".equals(n) || "trapped_chest".equals(n))) return null;
-        int[][] dirs = {{0,0,-1},{0,0,1},{1,0,0},{-1,0,0}};
-        for (int[] d : dirs) {
-            Pos np = new Pos(p.dim(), p.x() + d[0], p.y() + d[1], p.z() + d[2]);
-            int ns = WorldManager.getBlockState(np.dim(), np.x(), np.y(), np.z());
-            String nn = BlockStateHelper.getName(ns);
-            if (n.equals(nn) && ("chest".equals(nn) || "trapped_chest".equals(nn))) return np;
-        }
+        String myType = BlockStateHelper.getProp(st, "type");
+        if (myType == null || "single".equals(myType)) return null;   // 单箱没有另一半
+
+        ChestPair pair = computeChestPair(p);
+        if (pair == null) return null;
+        // 本箱实际 type 必须与按位置推出的应有 type 一致; 否则说明这箱还没被并入
+        if (!pair.myType().equals(myType)) return null;
+
+        Pos np = new Pos(p.dim(), p.x() + pair.dx(), p.y(), p.z() + pair.dz());
+        int ns = WorldManager.getBlockState(np.dim(), np.x(), np.y(), np.z());
+        if (ns == 0 || !n.equals(BlockStateHelper.getName(ns))) return null;
+        String otherType = BlockStateHelper.getProp(ns, "type");
+        if (!pair.otherType().equals(otherType)) return null;
+        return np;
+    }
+
+    /**
+     * facing 的顺时针邻格偏移(原版 {@code Direction.getClockWise()})。
+     *
+     * <p>已用反编译的原版 {@code iz}(Direction) 核对: ordinal 为
+     * {@code a=down,b=up,c=north,d=south,e=west,f=east}, 且 {@code getClockWise()} 为
+     * {@code case 2(north)->east, case 5(east)->south, case 3(south)->west, case 4(west)->north}。
+     * 即顺时针环为 north→east→south→west→north —— 写反会导致大箱子左右半块镜像错位。
+     */
+    private static int[] clockwiseOffset(String facing) {
+        return switch (facing) {
+            case "north" -> new int[] { 1, 0 };    // north -> east
+            case "east" -> new int[] { 0, 1 };     // east -> south
+            case "south" -> new int[] { -1, 0 };   // south -> west
+            default -> new int[] { 0, -1 };       // west -> north
+        };
+    }
+
+    /**
+     * 大箱子配对判定所需的完整信息: 本箱 type/facing 与按原版规则推出的另一半偏移。
+     * 供 {@link #findChestPartner} 与放置时写 type 的逻辑共用, 避免两处规则漂移。
+     */
+    public record ChestPair(String myType, String otherType, int dx, int dz) {}
+
+    /**
+     * 计算本箱若参与大箱子, 另一半应在的位置与互补 type。
+     * 返回 null 表示本箱只能是单箱(上方被压住 / facing 非法)。
+     */
+    public static ChestPair computeChestPair(Pos p) {
+        int st = WorldManager.getBlockState(p.dim(), p.x(), p.y(), p.z());
+        String n = BlockStateHelper.getName(st);
+        if (n == null) return null;
+        if (!("chest".equals(n) || "trapped_chest".equals(n))) return null;
+        String facing = BlockStateHelper.getProp(st, "facing");
+        if (facing == null) return null;
+        // 原版 canMerge: 任一箱正上方被实体方块压住就不能合并
+        if (BlockStateHelper.isSolidOpaque(
+                WorldManager.getBlockState(p.dim(), p.x(), p.y() + 1, p.z()))) return null;
+
+        // 邻箱在本箱 facing 顺时针侧 -> 本箱 left / 邻箱 right; 逆时针侧反之
+        int[] cw = clockwiseOffset(facing);
+        int[] ccw = new int[] { -cw[0], -cw[1] };
+        int ax = p.x() + cw[0], az = p.z() + cw[1];
+        int bx = p.x() + ccw[0], bz = p.z() + ccw[1];
+        int aState = WorldManager.getBlockState(p.dim(), ax, p.y(), az);
+        int bState = WorldManager.getBlockState(p.dim(), bx, p.y(), bz);
+        // 合并条件(原版 eau.a(neighborState,...)): 同名箱子 + facing 相同 + 上方未被实体方块压住
+        boolean aOk = n.equals(BlockStateHelper.getName(aState))
+                && facing.equals(BlockStateHelper.getProp(aState, "facing"))
+                && !BlockStateHelper.isSolidOpaque(
+                        WorldManager.getBlockState(p.dim(), ax, p.y() + 1, az));
+        boolean bOk = n.equals(BlockStateHelper.getName(bState))
+                && facing.equals(BlockStateHelper.getProp(bState, "facing"))
+                && !BlockStateHelper.isSolidOpaque(
+                        WorldManager.getBlockState(p.dim(), bx, p.y() + 1, bz));
+        // 顺时针侧优先(与原版一致: 单箱总会被并入顺时针方向那一侧)
+        if (aOk) return new ChestPair("left", "right", cw[0], cw[1]);
+        if (bOk) return new ChestPair("right", "left", ccw[0], ccw[1]);
         return null;
+    }
+
+    /**
+     * ★★★【#155】从方块实体读取 `LootTable` 并生成战利品（原版"首次打开时填充"语义）。
+     *
+     * <p>结构模板（村庄/矿井/要塞/沉船/古城…）的箱子里**只有 `LootTable`，没有 `Items`**。
+     * 旧实现两条载入路径（{@link #loadChestFromBE} / {@link #loadPairedFromBE}）都只读 `Items`
+     * ⇒ 这类箱子永远空。更糟的是 `NetworkHandler` 里那段"开箱时生成战利品"的代码把结果写进
+     * **局部数组**后就丢弃了，还顺手把 BE 的 `LootTable` 删掉 ⇒ 空箱且永远补不回来。
+     *
+     * @return 生成的槽位表；BE 里没有 `LootTable` 时返回 {@code null}（调用方按 `Items` 载入）
+     */
+    private static java.util.Map<Integer,
+            com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry>
+            lootFromBE(Pos p, org.cloudburstmc.nbt.NbtMap be, int slotCount) {
+        if (be == null || !be.containsKey("LootTable") || be.containsKey("Items")) return null;
+        String tid = be.getString("LootTable", "");
+        if (tid.startsWith("minecraft:")) tid = tid.substring(10);
+        long seed = be.containsKey("LootTableSeed")
+            ? be.getLong("LootTableSeed")
+            : (long) p.x() * 341873128712L ^ (long) p.z() * 132897987541L ^ p.y();
+        return com.CharunCore.server.worldgen.structure2.LootTableLoader
+            .generateLootSlots(tid, seed, slotCount);
     }
 
     /** 箱子/木桶/潜影盒: 从区块 BE 的 Items 载入 (id,count) + 组件(附魔/药水/自定义名/耐久)。 */
@@ -452,7 +651,20 @@ public final class ContainerStore {
             Chunk chunk = WorldManager.getChunk(p.dim(), p.x() >> 4, p.z() >> 4);
             if (chunk == null) return;
             org.cloudburstmc.nbt.NbtMap be = chunk.getBlockEntity(p.x() & 15, p.y(), p.z() & 15);
-            if (be == null || !be.containsKey("Items")) return;
+            if (be == null) return;
+            java.util.Map<Integer, com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry>
+                loot = lootFromBE(p, be, 27);
+            if (loot != null) {
+                for (java.util.Map.Entry<Integer,
+                        com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry> ent
+                        : loot.entrySet()) {
+                    int id = BlockManager.getItemIdByName(ent.getValue().itemName);
+                    if (id > 0) d.setChestSlot(ent.getKey(), id, ent.getValue().count,
+                        0, null, null, null, null, false, 0, null, null, null);
+                }
+                return;
+            }
+            if (!be.containsKey("Items")) return;
             org.cloudburstmc.nbt.NbtList items = (org.cloudburstmc.nbt.NbtList) be.get("Items");
             for (int i = 0; i < items.size(); i++) {
                 org.cloudburstmc.nbt.NbtMap item = (org.cloudburstmc.nbt.NbtMap) items.get(i);
@@ -467,7 +679,9 @@ public final class ContainerStore {
                 if (slot < 0 || slot >= 27) continue;
                 PlayerDataManager.ItemComps c = PlayerDataManager.parseItemComponents(item);
                 d.setChestSlot(slot, id, cnt, c.damage(), c.enchants(), c.potion(), c.customName(),
-                        c.lore(), c.unbreakable(), c.glint());
+                        c.lore(), c.unbreakable(), c.glint(),
+                        c.pages() == null ? null : c.pages().toArray(new String[0]),
+                        c.bookTitle(), c.bookAuthor());
             }
         } catch (Exception ignored) {}
     }
@@ -526,6 +740,44 @@ public final class ContainerStore {
         flushAll(BREWINGS);
         flushDispensers();
         flushCampfires();
+        flushEnderChests();
+    }
+
+    /**
+     * 【测试/诊断】清空全部内存容器表。
+     *
+     * <p>用途：无头农场测试在用例之间回收内存 —— 每个用例搭的箱子/漏斗/熔炉等
+     * 都会以坐标键常驻这些静态表，多个用例叠加后持续增长。
+     * **仅用于测试/诊断**，生产环境绝不可调用（会丢玩家容器内容）。
+     */
+    public static void clearAll() {
+        CHESTS.clear();
+        FURNACES.clear();
+        HOPPERS.clear();
+        SMITHINGS.clear();
+        ENCHANTINGS.clear();
+        ANVILS.clear();
+        BREWINGS.clear();
+        BEACONS.clear();
+        JUKEBOXES.clear();
+        COMMANDBLOCKS.clear();
+        CAMPFIRES.clear();
+        DISPENSERS.clear();
+        STONECUTTERS.clear();
+        GRINDSTONES.clear();
+        ENDER_CHESTS.clear();
+        CHEST_VIEWERS.clear();
+        LAST_FLUSH_VERSION.clear();
+    }
+
+    /** 玩家下线时立即落盘其末影箱(不必等下一个 100 tick 周期)。 */
+    public static void saveEnderChestOnLogout(UUID player) {
+        if (player == null) return;
+        ChestData d = ENDER_CHESTS.get(player);
+        if (d == null) return;
+        persistEnderChest(player);
+        ENDER_CHESTS.remove(player);
+        LAST_ENDER_VERSION.remove(player);
     }
 
     /** 营火烹饪: 每槽独立计时, 满足原版 600 tick(30秒)出熟食; 灵魂营火速度翻倍(原版 2x)。 */
@@ -667,6 +919,14 @@ public final class ContainerStore {
                     meta.slotEnchants[i] = bd.meta.slotEnchants[i];
                     meta.slotCustomName[i] = bd.meta.slotCustomName[i];
                     meta.slotPotion[i] = (i < 3 && bd.potionType[i] != null) ? bd.potionType[i] : bd.meta.slotPotion[i];
+                    // #4: 这三个此前漏拷 -> 酿造台里的物品重启丢 lore/不可破坏/发光
+                    meta.slotLore[i] = bd.meta.slotLore[i];
+                    meta.slotUnbreakable[i] = bd.meta.slotUnbreakable[i];
+                    meta.slotGlint[i] = bd.meta.slotGlint[i];
+                    // 书页同理漏拷 -> 放进酿造台(虽然非常规)的书重启丢页
+                    meta.slotPages[i] = bd.meta.slotPages[i];
+                    meta.slotBookTitle[i] = bd.meta.slotBookTitle[i];
+                    meta.slotBookAuthor[i] = bd.meta.slotBookAuthor[i];
                 }
             }
             else continue;
@@ -785,8 +1045,12 @@ public final class ContainerStore {
                         .putByte("Count", (byte) Math.min(127, cnt));
                 if (meta != null && meta.has(i)) {
                     String pot = meta.slotPotion[i];
+                    // #4: 同上, 走完整组件重载
                     ib.putCompound("components", PlayerDataManager.buildItemComponents(iname,
-                            meta.slotDamage[i], meta.slotEnchants[i], pot, meta.slotCustomName[i]));
+                            meta.slotDamage[i], meta.slotEnchants[i], pot, meta.slotCustomName[i],
+                            -1, -1, meta.slotLore[i], meta.slotUnbreakable[i], meta.slotGlint[i],
+                            meta.slotPages[i] == null ? null : java.util.Arrays.asList(meta.slotPages[i]),
+                            meta.slotBookTitle[i], meta.slotBookAuthor[i]));
                 }
                 items.add(ib.build());
             }
@@ -813,9 +1077,112 @@ public final class ContainerStore {
         return CHESTS.get(p);
     }
 
-    /** 末影箱按玩家维度存储 (原版语义: 同一玩家所有末影箱共享一个 27 格背包)。 */
+    /**
+     * 末影箱按玩家维度存储 (原版语义: 同一玩家所有末影箱共享一个 27 格背包)。
+     * 首次访问时从 world/enderchests/<uuid>.nbt 读回 —— ENDER_CHESTS 原先纯内存,
+     * 重启后每个人的末影箱都被清空。
+     */
     public static ChestData enderChest(UUID player) {
-        return ENDER_CHESTS.computeIfAbsent(player, k -> new ChestData());
+        if (player == null) return new ChestData();
+        return ENDER_CHESTS.computeIfAbsent(player, k -> {
+            ChestData nd = new ChestData();
+            loadEnderChest(k, nd);
+            nd.loaded = true;
+            return nd;
+        });
+    }
+
+    private static java.io.File enderChestFile(UUID player) {
+        java.io.File dir = new java.io.File("world/enderchests");
+        dir.mkdirs();
+        return new java.io.File(dir, player + ".nbt");
+    }
+
+    private static void loadEnderChest(UUID player, ChestData d) {
+        java.io.File f = enderChestFile(player);
+        if (!f.exists()) return;
+        try (org.cloudburstmc.nbt.NBTInputStream in = new org.cloudburstmc.nbt.NBTInputStream(
+                 new DataInputStream(new java.util.zip.GZIPInputStream(new java.io.FileInputStream(f))))) {
+            NbtMap root = (NbtMap) in.readTag();
+            if (root == null) return;
+            NbtList items = (NbtList) root.get("Items");
+            if (items == null) return;
+            for (int i = 0; i < items.size(); i++) {
+                NbtMap item = (NbtMap) items.get(i);
+                String iname = item.getString("id");
+                if (iname == null) continue;
+                iname = iname.startsWith("minecraft:") ? iname.substring(10) : iname;
+                int id = BlockManager.getItemIdByName(iname);
+                if (id <= 0) continue;
+                int cnt = item.getByte("Count", (byte) 1);
+                if (cnt <= 0) cnt = 1;
+                int slot = item.getByte("Slot", (byte) i);
+                if (slot < 0 || slot >= 27) continue;
+                PlayerDataManager.ItemComps c = PlayerDataManager.parseItemComponents(item);
+                d.setChestSlot(slot, id, cnt, c.damage(), c.enchants(), c.potion(), c.customName(),
+                    c.lore(), c.unbreakable(), c.glint(),
+                    c.pages() == null ? null : c.pages().toArray(new String[0]),
+                    c.bookTitle(), c.bookAuthor());
+            }
+        } catch (Exception e) {
+            System.err.println("[末影箱] 读取 " + player + " 失败: " + e.getMessage());
+        }
+    }
+
+    /** 落盘单个玩家的末影箱(27 格), 带物品组件。原子写: 先 .tmp 再改名。 */
+    public static void persistEnderChest(UUID player) {
+        if (player == null) return;
+        ChestData d = ENDER_CHESTS.get(player);
+        if (d == null) return;
+        try {
+            java.util.List<NbtMap> items = new java.util.ArrayList<>();
+            for (int i = 0; i < 27; i++) {
+                int id = d.slots[i * 2], cnt = d.slots[i * 2 + 1];
+                if (id <= 0 || cnt <= 0) continue;
+                String iname = BlockManager.itemIdToName(id);
+                if (iname == null) continue;
+                NbtMapBuilder ib = NbtMap.builder()
+                    .putByte("Slot", (byte) i)
+                    .putString("id", iname.startsWith("minecraft:") ? iname : "minecraft:" + iname)
+                    .putByte("Count", (byte) Math.min(64, cnt));
+                if (d.meta.has(i)) {
+                    // #4: 完整组件重载(含 lore/unbreakable/glint), 否则重启丢组件
+                    ib.putCompound("components", PlayerDataManager.buildItemComponents(iname,
+                        d.meta.slotDamage[i], d.meta.slotEnchants[i], d.meta.slotPotion[i],
+                        d.meta.slotCustomName[i], -1, -1,
+                        d.meta.slotLore[i], d.meta.slotUnbreakable[i], d.meta.slotGlint[i],
+                        d.meta.slotPages[i] == null ? null : java.util.Arrays.asList(d.meta.slotPages[i]),
+                        d.meta.slotBookTitle[i], d.meta.slotBookAuthor[i]));
+                }
+                items.add(ib.build());
+            }
+            NbtMap root = NbtMap.builder()
+                .putList("Items", NbtType.COMPOUND, items).build();
+            java.io.File f = enderChestFile(player);
+            java.io.File tmp = new java.io.File(f.getPath() + ".tmp");
+            try (org.cloudburstmc.nbt.NBTOutputStream out = new org.cloudburstmc.nbt.NBTOutputStream(
+                     new DataOutputStream(new java.util.zip.GZIPOutputStream(
+                         new java.io.FileOutputStream(tmp))))) {
+                out.writeTag(root);
+            }
+            if (f.exists()) f.delete();
+            if (!tmp.renameTo(f)) System.err.println("[末影箱] 重命名失败: " + f.getName());
+        } catch (Exception e) {
+            System.err.println("[末影箱] 写入 " + player + " 失败: " + e.getMessage());
+        }
+    }
+
+    /** 把所有改动过的末影箱落盘(周期存档与退出/关窗时调用)。 */
+    private static final Map<UUID, Integer> LAST_ENDER_VERSION = new ConcurrentHashMap<>();
+
+    private static void flushEnderChests() {
+        for (Map.Entry<UUID, ChestData> e : ENDER_CHESTS.entrySet()) {
+            ChestData d = e.getValue();
+            Integer last = LAST_ENDER_VERSION.get(e.getKey());
+            if (last != null && last == d.version) continue;
+            LAST_ENDER_VERSION.put(e.getKey(), d.version);
+            persistEnderChest(e.getKey());
+        }
     }
 
     public static ChestData peekEnderChest(UUID player) {
@@ -824,7 +1191,10 @@ public final class ContainerStore {
 
     public static FurnaceData furnace(Pos p, String type) {
         FurnaceData d = FURNACES.computeIfAbsent(p, k -> new FurnaceData());
-        if (!d.loaded) { loadFurnaceFromBE(p, d); d.loaded = true; }
+        if (!d.loaded) {
+            if (LEGACY_RECUR) { loadFurnaceFromBE(p, d); d.loaded = true; }
+            else { d.loaded = true; loadFurnaceFromBE(p, d); }
+        }
         if (type != null) d.type = type;
         return d;
     }
@@ -879,12 +1249,63 @@ public final class ContainerStore {
 
     public static BrewingData brewing(Pos p) {
         BrewingData d = BREWINGS.computeIfAbsent(p, k -> new BrewingData());
-        if (!d.loaded) { loadBrewingFromBE(p, d); d.loaded = true; }
+        if (!d.loaded) {
+            if (LEGACY_RECUR) { loadBrewingFromBE(p, d); d.loaded = true; }
+            else { d.loaded = true; loadBrewingFromBE(p, d); }
+        }
         return d;
     }
 
     public static BrewingData peekBrewing(Pos p) {
         return BREWINGS.get(p);
+    }
+
+    /**
+     * 燃料剩余**次数**（原版 `BrewingStandBlockEntity.v`：加一次燃料置 **20**，每 400 tick 消耗 1 次）。
+     *
+     * <p>★★★ 客户端 data 槽 1 就是这个 0..20 的次数，不是"剩余 tick 比例"——
+     * 旧实现发 `fuelTime*20/fuelTotal`（连续衰减），燃料条会平滑滑落而不是**一格一格**掉。
+     */
+    public static int brewingFuelUses(BrewingData b) {
+        if (b == null || b.fuelTime <= 0) return 0;
+        // 只按整次扣减（每次 400 tick），故直接整除即精确值
+        return Math.min(20, b.fuelTime / 400);
+    }
+
+    /**
+     * 区块加载时把该区块里的**酿造台**登记进 tick 表。
+     *
+     * <p>★★★ 旧实现只在**打开 UI** 时才 `brewing(pos)` 登记 ⇒ **关掉界面酿造就停了**。
+     * 原版 `BrewingStandBlockEntity` 只要区块加载就在 tick（`serverTick` 由区块驱动）。
+     * 用户报的"放进去的东西不消失 / 烈焰粉不变能量"里，有一半就是这个：
+     * 玩家放下材料后关掉界面等着，服务端却再也没推进过。
+     */
+    public static void onChunkLoaded(DimensionType dim, int cx, int cz) {
+        com.CharunCore.server.world.chunk.Chunk c =
+            WorldManager.getChunkCached(dim, cx, cz);
+        if (c == null) return;
+        for (org.cloudburstmc.nbt.NbtMap be : c.getBlockEntities()) {
+            Object id = be.get("id");
+            if (!"minecraft:brewing_stand".equals(id)) continue;
+            Object ox = be.get("x"), oy = be.get("y"), oz = be.get("z");
+            if (!(ox instanceof Number nx) || !(oy instanceof Number ny) || !(oz instanceof Number nz)) continue;
+            Pos p = new Pos(dim, nx.intValue(), ny.intValue(), nz.intValue());
+            if (!BREWINGS.containsKey(p)) brewing(p);   // 懒加载 BE 内容并登记
+        }
+    }
+
+    /** 【用例入口】直接对给定 {@link BrewingData} 跑一次酿造 tick（不经过登记表）。 */
+    public static void tickBrewingForTest(Pos pos, BrewingData b) {
+        tickBrewing(pos, b);
+    }
+
+
+    /**
+     * 酿造台客户端的 data 槽值（原版 `BrewingStandMenu` 只有 **2** 个：
+     * `checkContainerDataCount(containerData, 2)` ⇒ 0 = `brewTime`、1 = 燃料次数）。
+     */
+    public static int[] brewingProperties(BrewingData b) {
+        return new int[]{b.brewTime, brewingFuelUses(b)};
     }
 
     public static SmithingData removeSmithing(Pos p) { return SMITHINGS.remove(p); }
@@ -894,6 +1315,64 @@ public final class ContainerStore {
     public static AnvilData removeAnvil(Pos p) { return ANVILS.remove(p); }
     public static BrewingData removeBrewing(Pos p) { return BREWINGS.remove(p); }
     public static BeaconData beacon(Pos p) { return BEACONS.computeIfAbsent(p, k -> new BeaconData()); }
+
+    /** 原版 `#beacon_base_blocks`：铁/金/钻石/绿宝石/下界合金块。 */
+    private static final java.util.Set<String> BEACON_BASE = java.util.Set.of(
+        "iron_block", "gold_block", "diamond_block", "emerald_block", "netherite_block");
+
+    /**
+     * 信标金字塔层数（原版 `BeaconBlockEntity.updateBase`）。
+     *
+     * <p>层 l（1..4）要求 `y-l` 那一层是 **(2l+1)×(2l+1) 的实心方块**（不是空心环），
+     * 且**从下往上连续**：某层不合格就停。
+     *
+     * <p>★★★【#11】旧实现只在**打开 UI** 或**确认效果**时算一次并存进 BE 的 `Levels`，
+     * 而 `beaconEffectTick` 直接读那个值 ⇒ 金字塔后来才补齐/被拆、或 BE 里没有 `Levels`
+     * （从未确认过效果）时，层数恒为 0 ⇒ **效果永远不生效**。现改为每轮从世界重算。
+     */
+    public static int beaconLevels(DimensionType dim, int x, int y, int z) {
+        int levels = 0;
+        for (int l = 1; l <= 4; l++) {
+            int by = y - l;
+            if (by < dim.minY) break;
+            boolean ok = true;
+            for (int dx = -l; dx <= l && ok; dx++) {
+                for (int dz = -l; dz <= l; dz++) {
+                    int st = WorldManager.getBlockStateCached(dim, x + dx, by, z + dz);
+                    String n = BlockStateHelper.getName(st);
+                    if (n == null || !BEACON_BASE.contains(n)) { ok = false; break; }
+                }
+            }
+            if (!ok) break;
+            levels = l;
+        }
+        return levels;
+    }
+
+    /**
+     * 信标该给什么效果（原版 `BeaconBlockEntity.applyEffects` 的决策部分）。
+     *
+     * @return {@code {primaryId, primaryAmp, secondaryId, secondaryAmp}}，id = -1 表示不施加
+     *
+     * <p>规则：主效果永远施加（amp 0）；**副效果只有 4 层才有**；
+     * 4 层且主副**同一种** ⇒ 主效果升到 II 级（amp 1），此时不再单独施加副效果。
+     * 时长 = {@code (9 + levels*2) * 20} tick（220/260/300/340）。
+     */
+    public static int[] beaconEffectsFor(int primary, int secondary, int levels) {
+        if (levels < 1 || primary < 0) return new int[]{-1, 0, -1, 0};
+        int amp = 0;
+        int sec = -1, secAmp = 0;
+        if (levels >= 4 && secondary >= 0) {
+            if (secondary == primary) amp = 1;
+            else { sec = secondary; secAmp = 0; }
+        }
+        return new int[]{primary, amp, sec, secAmp};
+    }
+
+    /** 信标效果持续 tick 数（原版 `(9 + levels * 2) * 20`）。 */
+    public static int beaconDuration(int levels) {
+        return (9 + levels * 2) * 20;
+    }
     public static BeaconData peekBeacon(Pos p) { return BEACONS.get(p); }
     public static BeaconData removeBeacon(Pos p) { return BEACONS.remove(p); }
     public static java.util.Set<Map.Entry<Pos, BeaconData>> beaconEntries() { return BEACONS.entrySet(); }
@@ -922,7 +1401,46 @@ public final class ContainerStore {
             tickCampfire(e.getKey(), e.getValue());
         }
         // P9-B5: 周期性把脏容器落盘到区块 block entity（随后由 WorldManager 周期保存写入磁盘）
-        if (Main.worldAge % 100 == 0) flushDirtyContainers();
+        if (Main.worldAge % 100 == 0) {
+            flushDirtyContainers();
+            sweepGhostContainers();
+        }
+    }
+
+    /**
+     * 【生电 F1】清扫"幽灵容器": 登记表里还留着、但世界中的方块已经被破坏/替换的条目。
+     * 曾只有打开 UI 才登记 —— 一旦方块被挖掉, 该条目会永久空转(白烧 CPU)且可能被
+     * 落盘逻辑写回, 让已拆掉的熔炉"复活"。每 100 刻扫一次, 开销可忽略。
+     */
+    private static void sweepGhostContainers() {
+        sweepMap(FURNACES, p -> {
+            String n = nameAt(p);
+            return n != null && (n.equals("furnace") || n.equals("blast_furnace") || n.equals("smoker"));
+        });
+        sweepMap(HOPPERS, p -> "hopper".equals(nameAt(p)));
+        sweepMap(BREWINGS, p -> "brewing_stand".equals(nameAt(p)));
+        sweepMap(CAMPFIRES, p -> {
+            String n = nameAt(p);
+            return n != null && (n.equals("campfire") || n.equals("soul_campfire"));
+        });
+    }
+
+    private static String nameAt(Pos p) {
+        int st = WorldManager.getBlockStateCached(p.dim(), p.x(), p.y(), p.z());
+        return st == 0 ? null : BlockStateHelper.getName(st);
+    }
+
+    private static <V> void sweepMap(java.util.Map<Pos, V> map, java.util.function.Predicate<Pos> keep) {
+        if (map.isEmpty()) return;
+        java.util.List<Pos> doomed = null;
+        for (Pos p : map.keySet()) {
+            if (keep.test(p)) continue;
+            // 方块所在区块未加载时不动它(可能只是暂时卸载), 避免误删真实容器
+            if (WorldManager.getChunkCached(p.dim(), p.x() >> 4, p.z() >> 4) == null) continue;
+            if (doomed == null) doomed = new java.util.ArrayList<>();
+            doomed.add(p);
+        }
+        if (doomed != null) for (Pos p : doomed) map.remove(p);
     }
 
     // ── 漏斗自动传输 ──────────────────────────────────────
@@ -1005,6 +1523,65 @@ public final class ContainerStore {
         }
     }
 
+    /**
+     * 目标位置是否为容器且能接收该物品(有空槽或同类可合并堆)。
+     * 原版投掷器先判定目标可接收才注入, 否则物品弹到地上。
+     */
+    public static boolean canAcceptAt(Pos target, int itemId) {
+        ContainerRef dst = refAt(target);
+        if (dst == null) return false;
+        for (int j = 0; j < dst.slotCount; j++) {
+            if (!dst.insertable(j, itemId)) continue;
+            if (dst.idAt(j) == 0 && dst.countAt(j) == 0) return true;
+        }
+        for (int j = 0; j < dst.slotCount; j++) {
+            if (!dst.insertable(j, itemId)) continue;
+            if (dst.idAt(j) == itemId && dst.countAt(j) > 0 && dst.countAt(j) < 64) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 向目标容器注入 1 个物品, srcMeta/srcSlot 用于携带附魔/药水/改名等组件。
+     * 成功返回 true。这是投掷器分拣系统(dropper sorter)的基础, 此前完全缺失
+     * -> 投掷器永远只往地上丢实体, 无法把物品送进箱子/熔炉, 自动分类农场做不出来。
+     */
+    public static boolean insertOneAt(Pos target, int itemId, SlotMeta srcMeta, int srcSlot) {
+        ContainerRef dst = refAt(target);
+        if (dst == null) return false;
+        boolean srcHasMeta = srcMeta != null && srcSlot >= 0 && srcSlot < srcMeta.n
+            && srcMeta.has(srcSlot);
+        // 优先合并同类堆 —— 但带组件的物品不与纯净堆合并(与 moveOne 一致)
+        if (!srcHasMeta) {
+            for (int j = 0; j < dst.slotCount; j++) {
+                if (!dst.insertable(j, itemId)) continue;
+                if (dst.idAt(j) == itemId && dst.countAt(j) > 0 && dst.countAt(j) < 64) {
+                    dst.setCount(j, dst.countAt(j) + 1);
+                    bumpVersion(dst);
+                    return true;
+                }
+            }
+        }
+        for (int j = 0; j < dst.slotCount; j++) {
+            if (!dst.insertable(j, itemId)) continue;
+            if (dst.idAt(j) != 0 || dst.countAt(j) != 0) continue;
+            dst.setId(j, itemId);
+            dst.setCount(j, 1);
+            if (srcHasMeta && dst.meta != null) {
+                dst.meta.slotDamage[j] = srcMeta.slotDamage[srcSlot];
+                dst.meta.slotEnchants[j] = new java.util.HashMap<>(srcMeta.slotEnchants[srcSlot]);
+                dst.meta.slotPotion[j] = srcMeta.slotPotion[srcSlot];
+                dst.meta.slotCustomName[j] = srcMeta.slotCustomName[srcSlot];
+                dst.meta.slotLore[j] = srcMeta.slotLore[srcSlot];
+                dst.meta.slotUnbreakable[j] = srcMeta.slotUnbreakable[srcSlot];
+                dst.meta.slotGlint[j] = srcMeta.slotGlint[srcSlot];
+            }
+            bumpVersion(dst);
+            return true;
+        }
+        return false;
+    }
+
     private static boolean moveOne(ContainerRef src, ContainerRef dst) {
         for (int i = 0; i < src.slotCount; i++) {
             if (!src.extractable(i)) continue;
@@ -1046,9 +1623,17 @@ public final class ContainerStore {
             if (!(e instanceof ItemEntity item)) continue;
             if (item.dim != pos.dim() || item.pickupDelay > 0) continue;
             double dx = item.x - (pos.x() + 0.5);
-            double dy = item.y - (pos.y() + 1.0);
+            double dy = item.y - (pos.y() + 1.0);   // 0 = 正好站在漏斗上表面
             double dz = item.z - (pos.z() + 0.5);
-            if (Math.abs(dx) < 0.6 && dy >= -0.1 && dy <= 1.4 && Math.abs(dz) < 0.6) {
+            // 【生电 F2】原版吸取区 = 正上方一格(整列) ∪ 漏斗自身内腔。
+            // 曾只有"上方 0.9~2.4 格"这一个薄片 —— 从漏斗颈正中掉进去、落在漏斗
+            // 内部(或紧贴漏斗上表面)的物品吸不到, 生电的"掉落物直接落到漏斗上收集"
+            // 会整条线漏物品(表现为地面堆一堆东西吸不进去)。
+            //   · 上方: |dx|,|dz| < 0.75, dy ∈ [-0.05, 1.5]
+            //   · 内腔: |dx|,|dz| < 0.5 , dy ∈ [-1.0, 0.0)
+            boolean above = Math.abs(dx) < 0.75 && Math.abs(dz) < 0.75 && dy >= -0.05 && dy <= 1.5;
+            boolean inFunnel = Math.abs(dx) < 0.5 && Math.abs(dz) < 0.5 && dy >= -1.0 && dy < 0.0;
+            if (above || inFunnel) {
                 // 掉落物进入漏斗: 找空槽或同种堆叠槽
                 int slot = -1;
                 for (int i = 0; i < 5; i++) {
@@ -1082,8 +1667,9 @@ public final class ContainerStore {
         }
 
         // 1. 从正上方容器抽取
+        // 注意必须带上 h.meta —— 曾用不含 meta 的构造器, 附魔/药水物品经过漏斗传输后组件被剥离
         ContainerRef above = refAt(new Pos(pos.dim(), pos.x(), pos.y() + 1, pos.z()));
-        if (above != null && moveOne(above, new ContainerRef(h.slots, 5, 1, pos))) {
+        if (above != null && moveOne(above, new ContainerRef(h.slots, h.meta, 5, 1, pos))) {
             bumpVersion(above);
             h.version++;
             h.transferCd = 8;
@@ -1099,7 +1685,7 @@ public final class ContainerStore {
         int[] d = facingDelta(facing);
         if (d != null) {
             ContainerRef dst = refAt(new Pos(pos.dim(), pos.x() + d[0], pos.y() + d[1], pos.z() + d[2]));
-            if (dst != null && moveOne(new ContainerRef(h.slots, 5, 1, pos), dst)) {
+            if (dst != null && moveOne(new ContainerRef(h.slots, h.meta, 5, 1, pos), dst)) {
                 bumpVersion(dst);
                 h.version++;
                 h.transferCd = 8;
@@ -1182,11 +1768,44 @@ public final class ContainerStore {
             }
         }
 
+        // ★★★【#11 忠实移植】原版 AbstractFurnaceBlockEntity.serverTick（混淆名 eko.a）：
+        // <pre>
+        // if (isLit() && canBurn(...)) {
+        //     ++cookingTimer;
+        //     if (cookingTimer == cookingTotalTime) {
+        //         cookingTimer = 0;
+        //         cookingTotalTime = getTotalCookTime(level, this);  // ★ 仅在完成时重算
+        //         if (burn(...)) { ... }
+        //         changed = true;
+        //     }
+        // } else {
+        //     cookingTimer = 0;                                       // ★ 不满足 → 直接归零
+        // }
+        // ...
+        // } else if (!isLit() && cookingTimer > 0) {                   // ★ -2 仅在"未点火"时
+        //     cookingTimer = Mth.clamp(cookingTimer - 2, 0, cookingTotalTime);
+        // }
+        // </pre>
+        // 旧实现两处偏差：
+        //  (a) 把 `-2` 回退挂在 `else if (cookTime > 0)`，即 **只要不是 "lit && canAccept" 就走减速**；
+        //      原版只有 **未点火** 才 -2。输出格被堵满（lit 但 !canBurn）时原版是 **直接归零**，
+        //      旧实现却每刻 -2 → 箭头先前进、再慢慢倒着退，观感即"进度箭头无规律前进"。
+        //  (b) 把 `cookTotal` 每刻按炉型硬编码重算；原版只在**配方完成那一刻**按**配方**取
+        //      `recipe.getCookingTime()`（`getTotalCookTime` 的 orElse(200) 是"无配方"兜底）。
+        //      对原版配方两者数值相同，但语义不同：完成瞬间必须**立即**刷新 cookTotal，
+        //      否则高炉/烟熏炉切换配方或首刻会出现一次错误的 0/200 分母闪烁。
         if (f.lit && canAccept) {
-            f.cookTotal = SmeltingSystem.getCookTime(f.type);
+            // ★ 原版：`cookingTotalTime` 由 `setItem(SLOT_INPUT, ...)` 触发 `getTotalCookTime`
+            //   重算（eko.java line 289）。这里按"输入物品 id 变化"等价触发，
+            //   并保证分母永不为 0（否则客户端箭头 width = cookTime/cookTotal 会除零/满格）。
+            if (f.cookTotalFor != inputId || f.cookTotal <= 0) {
+                f.cookTotal = SmeltingSystem.getCookTime(f.type);
+                f.cookTotalFor = inputId;
+            }
             f.cookTime++;
             if (f.cookTime >= f.cookTotal) {
                 f.cookTime = 0;
+                f.cookTotal = SmeltingSystem.getCookTime(f.type);   // ★ 完成时重算（对齐原版 line 170）
                 if (outputCount <= 0) {
                     f.slots[4] = resultItemId;
                     f.slots[5] = 1;
@@ -1201,8 +1820,12 @@ public final class ContainerStore {
                 f.xpStore += result.xp;
                 changed = true;
             }
-        } else if (f.cookTime > 0) {
-            f.cookTime = Math.max(0, f.cookTime - 2);
+        } else if (!f.lit) {
+            // ★ 原版：未点火才回退（-2），且被夹在 [0, cookTotal]。
+            if (f.cookTime > 0) f.cookTime = Math.max(0, Math.min(f.cookTotal, f.cookTime - 2));
+        } else {
+            // ★ 原版：点火中但不可烧（输出满/无配方）→ **直接归零**，不是减速。
+            f.cookTime = 0;
         }
 
         if (changed) f.version++;
@@ -1228,84 +1851,100 @@ public final class ContainerStore {
         }
     }
 
+    /**
+     * 酿造台每 tick（原版 `BrewingStandBlockEntity.serverTick`，混淆名 `elf.a(dwo,is,eoh,elf)`）。
+     *
+     * <p>★ 字节码确认的三条语义（旧实现三条都不对，导致"没动效/烈焰粉不变能量/东西不消失"）：
+     * <pre>
+     * // ① 燃料：v &lt;= 0 且有烈焰粉 → v = 20（**不看有没有东西可酿**），扣 1 个烈焰粉
+     * if (v &lt;= 0 &amp;&amp; slot4.is(BLAZE_POWDER)) { v = 20; slot4.shrink(1); }
+     * // ② 启动：v **在这里** 扣 1 次（不是每 tick 衰减），s = 400，记住本次材料
+     * else if (canBrew &amp;&amp; v &gt; 0) { v--; s = 400; this.ingredient = slots.get(3).copy(); }
+     * // ③ 中途材料变了 → 取消：if (!canBrew || !ingredient.matches(this.ingredient)) s = 0;
+     * </pre>
+     * 即 `v` 是**次数**（0..20，每次 400 tick），不是"剩余 tick"。
+     */
     private static void tickBrewing(Pos pos, BrewingData b) {
-        // #12 修复: 原版 BrewingStandMenu 槽位 = 0-2 瓶子 / 3 燃料(烈焰粉) / 4 材料。
-        // 曾把槽3(燃料)当材料、槽4(材料)当燃料 -> 烈焰粉放燃料位被当材料、材料放材料位
-        // 被当燃料 -> 永远无法酿造。现按原版: 槽3=slots[6/7]材料, 槽4=slots[8/9]燃料。
-        // Bug8 二修: 原版 1.21.11 BrewingStandMenu 布局是 0-2 瓶子 / 3=材料(IngredientSlot) /
-        // 4=燃料(FuelSlot) —— 曾按 3=燃料/4=材料 理解, 烈焰粉进了材料格、材料进了燃料格,
-        // 酿造永远无法启动(实测"烈焰粉不消耗/无动效/东西不消失")。
-        // ── 材料 (槽 3 → slots[6/7]) ──
+        // 槽位：0-2 瓶子 / **3 = 材料** / **4 = 燃料**（`elf` 里 INGREDIENT_SLOT=3、FUEL_SLOT=4）
         int ingId = b.slots[6], ingCount = b.slots[7];
         String ingName = BlockManager.itemIdToName(ingId);
 
-        // ── 燃料 (槽 4 → slots[8/9]) ──
         int fuelId = b.slots[8], fuelCount = b.slots[9];
         String fuelName = BlockManager.itemIdToName(fuelId);
+
+        // ① 燃料耗尽 → 立刻补 20 次（原版不看是否可酿，放进去就会被消耗）
         if (b.fuelTime <= 0) {
             if (fuelCount > 0 && BrewingSystem.isFuel(fuelName)) {
                 b.slots[9] = fuelCount - 1;
                 if (b.slots[9] <= 0) { b.slots[8] = 0; b.slots[9] = 0; }
-                b.fuelTime = 8000; b.fuelTotal = 8000;
+                b.fuelTime = 8000;          // 20 次 × 400 tick
+                b.fuelTotal = 8000;
                 b.version++;
             }
-        } else {
-            b.fuelTime--;
         }
 
-        if (b.brewTime <= 0) {
-            if (ingCount > 0 && b.fuelTime > 0) {
-                boolean canBrew = false;
-                for (int s = 0; s <= 2; s++) {
-                    int bid = b.slots[s * 2], bct = b.slots[s * 2 + 1];
-                    if (bct > 0 && BrewingSystem.isBottle(bid)) {
-                        String bn = BlockManager.itemIdToName(bid);
-                        if (BrewingSystem.canBrew(bn, ingName, b.potionType[s])) { canBrew = true; break; }
-                    }
-                }
-                // 原版 brewTime 从 400 倒数到 0, 客户端箭头按该值渲染(曾正数递增 -> 箭头反向)
-                if (canBrew) { b.brewTime = 400; b.brewTotal = 400; b.version++; }
-            }
-        } else {
-            b.brewTime--;
-            if (b.brewTime <= 0) {
-                b.brewTime = 0;
-                // 原版: 每次酿造消耗 1 个材料(在 3 个瓶子都处理完时)。
-                if (ingCount > 0) {
-                    b.slots[7] = ingCount - 1;
-                    if (b.slots[7] <= 0) { b.slots[6] = 0; b.slots[7] = 0; }
-                }
-                for (int s = 0; s <= 2; s++) {
-                    int bid = b.slots[s * 2], bct = b.slots[s * 2 + 1];
-                    if (bct > 0 && BrewingSystem.isBottle(bid)) {
-                        String bn = BlockManager.itemIdToName(bid);
-                        if (BrewingSystem.canBrew(bn, ingName, b.potionType[s])) {
-                            String res = BrewingSystem.getBrewResult(bn, ingName);
-                            // #12 修复: items.json 无 water_bottle/awkward_potion, 瓶子统一为 potion/
-                            // splash_potion/lingering_potion。结果名不是 potion 系列时映射回 potion,
-                            // 药水类型由 potionType 字符串承载(曾 getItemIdByName(awkward_potion)=0 -> 不转化)。
-                            if (res != null && !res.equals("glass_bottle")) {
-                                int rid = BlockManager.getItemIdByName(res);
-                                if (rid <= 0) {
-                                    String baseItem = res.contains("splash") ? "splash_potion"
-                                        : res.contains("lingering") ? "lingering_potion" : "potion";
-                                    rid = BlockManager.getItemIdByName(baseItem);
-                                }
-                                if (rid > 0) b.slots[s * 2] = rid;
-                            }
-                            String eff = BrewingSystem.resolveBrewEffect(bn, ingName, b.potionType[s]);
-                            // 无效果的基础药水(水/粗制)用类型标记, 否则客户端显示"不可合成的药水"。
-                            if (res != null) {
-                                if ("awkward_potion".equals(res)) eff = "awkward";
-                                else if ("water_bottle".equals(res)) eff = "water";
-                                else if (eff == null && "mundane".equals(res)) eff = "mundane";
-                            }
-                            b.potionType[s] = eff;
-                        }
-                    }
-                }
-                b.version++;
+        // 可酿判定（启动与中途取消共用）
+        boolean canBrewNow = false;
+        for (int s = 0; s <= 2; s++) {
+            int bid = b.slots[s * 2], bct = b.slots[s * 2 + 1];
+            if (bct > 0 && BrewingSystem.isBottle(bid)) {
+                String bn = BlockManager.itemIdToName(bid);
+                if (BrewingSystem.canBrew(bn, ingName, b.potionType[s])) { canBrewNow = true; break; }
             }
         }
+
+        if (b.brewTime > 0) {
+            b.brewTime--;
+            if (b.brewTime == 0) {
+                doBrew(b, ingName, ingCount);
+            } else if (!canBrewNow || ingId != b.brewIngredientId) {
+                // ③ 原版中途取消：材料被拿走/换掉 ⇒ 进度归零（燃料不退，与原版一致）
+                b.brewTime = 0;
+                b.version++;
+            }
+        } else if (canBrewNow && b.fuelTime >= 400) {
+            // ② 启动时才扣 1 次燃料（= 400 tick）
+            b.fuelTime -= 400;
+            b.brewTime = 400;
+            b.brewTotal = 400;
+            b.brewIngredientId = ingId;
+            b.version++;
+        }
+    }
+
+    /** 酿造完成：消耗 1 个材料，把每个能接受的瓶子换成结果（原版 `doBrew`）。 */
+    private static void doBrew(BrewingData b, String ingName, int ingCount) {
+        b.brewTime = 0;
+        b.brewIngredientId = 0;
+        if (ingCount > 0) {
+            b.slots[7] = ingCount - 1;
+            if (b.slots[7] <= 0) { b.slots[6] = 0; b.slots[7] = 0; }
+        }
+        for (int s = 0; s <= 2; s++) {
+            int bid = b.slots[s * 2], bct = b.slots[s * 2 + 1];
+            if (bct <= 0 || !BrewingSystem.isBottle(bid)) continue;
+            String bn = BlockManager.itemIdToName(bid);
+            if (!BrewingSystem.canBrew(bn, ingName, b.potionType[s])) continue;
+            String res = BrewingSystem.getBrewResult(bn, ingName, b.potionType[s]);
+            // items.json 没有 water_bottle/awkward_potion，瓶子统一为 potion 系列，
+            // 药水类型由 potionType 字符串承载（旧实现按结果名取 id 会得 0 ⇒ 不转化）。
+            if (res != null && !res.equals("glass_bottle")) {
+                int rid = BlockManager.getItemIdByName(res);
+                if (rid <= 0) {
+                    String baseItem = res.contains("splash") ? "splash_potion"
+                        : res.contains("lingering") ? "lingering_potion" : "potion";
+                    rid = BlockManager.getItemIdByName(baseItem);
+                }
+                if (rid > 0) b.slots[s * 2] = rid;
+            }
+            String eff = BrewingSystem.resolveBrewEffect(bn, ingName, b.potionType[s]);
+            if (res != null) {
+                if ("awkward_potion".equals(res)) eff = "awkward";
+                else if ("water_bottle".equals(res)) eff = "water";
+                else if (eff == null && "mundane".equals(res)) eff = "mundane";
+            }
+            b.potionType[s] = eff;
+        }
+        b.version++;
     }
 }

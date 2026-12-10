@@ -92,7 +92,8 @@ public final class StructureMarkerProcessor {
         ItemFrameEntity frame = new ItemFrameEntity(EntityManager.allocateId(), x + 0.5, y, z + 0.5, facing);
         frame.dim = dim;
         int elytraId = BlockManager.getItemIdByName("elytra");
-        if (elytraId > 0) {
+        // 红测开关：-Dcharun.noShipRewards=true 让船尾展示框空着（验证 endship 用例有判别力）。
+        if (elytraId > 0 && !Boolean.getBoolean("charun.noShipRewards")) {
             frame.setItem(elytraId, 1);
         }
         EntityManager.addEntity(frame);
@@ -105,9 +106,17 @@ public final class StructureMarkerProcessor {
     private static int rotateSouthFacing(Rotation rotation) {
         int idx = 1; // SOUTH → idx = 3-2 = 1
         switch (rotation) {
+            // 原版 Rotation.rotate(SOUTH): CW90→WEST, CW180→NORTH, CCW90→EAST。
+            // 注意 idx 顺序是 north=0/south=1/west=2/east=3, **不是**顺时针环
+            // (顺时针环是 north→east→south→west), 所以步进不是统一 +1:
+            //   SOUTH(1)→WEST(2)   = +1
+            //   SOUTH(1)→NORTH(0)  = +3
+            //   SOUTH(1)→EAST(3)   = +2
+            // 曾把 CW180 写成 +2、CCW90 写成 +3 -> 两者结果互换
+            // (船体旋转 180° 时鞘翅展示框朝反方向)。
             case CLOCKWISE_90 -> idx = (idx + 1) & 3;          // SOUTH→WEST
-            case CLOCKWISE_180 -> idx = (idx + 2) & 3;         // SOUTH→NORTH
-            case COUNTERCLOCKWISE_90 -> idx = (idx + 3) & 3;   // SOUTH→EAST
+            case CLOCKWISE_180 -> idx = (idx + 3) & 3;         // SOUTH→NORTH
+            case COUNTERCLOCKWISE_90 -> idx = (idx + 2) & 3;   // SOUTH→EAST
             default -> {}
         }
         return idx + 2;

@@ -13,6 +13,37 @@ public class Chunk {
     private final int sectionCount;
     private final Section[] sections = new Section[24];
     private final java.util.Map<Long, org.cloudburstmc.nbt.NbtMap> blockEntities = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** G1/G5: 覆盖本区块的结构包围盒记录（含 pieceBoxes），供 spawn_overrides 与重启持久化。 */
+    public record StructureSpan(String structId, int minX, int minY, int minZ,
+                                int maxX, int maxY, int maxZ, java.util.List<int[]> pieceBoxes) {
+        public boolean containsFull(int x, int y, int z) {
+            return x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ;
+        }
+        public boolean containsPiece(int x, int y, int z) {
+            if (pieceBoxes == null || pieceBoxes.isEmpty()) return containsFull(x, y, z);
+            for (int[] p : pieceBoxes) {
+                if (x >= p[0] && x <= p[3] && y >= p[1] && y <= p[4] && z >= p[2] && z <= p[5]) return true;
+            }
+            return false;
+        }
+    }
+    private final java.util.List<StructureSpan> structureSpans = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    public void addStructureSpan(StructureSpan span) {
+        if (span == null) return;
+        for (StructureSpan s : structureSpans) {
+            if (s.structId().equals(span.structId()) && s.minX() == span.minX()
+                    && s.minY() == span.minY() && s.minZ() == span.minZ()) {
+                return;
+            }
+        }
+        structureSpans.add(span);
+    }
+
+    public java.util.List<StructureSpan> getStructureSpans() {
+        return structureSpans;
+    }
     /** B3: 区块入内存时间戳 —— unloadDistantChunks 的保护期依据(90 秒内新载区块不卸载)。 */
     public volatile long loadedAtMs = System.currentTimeMillis();
 
@@ -44,6 +75,12 @@ public class Chunk {
         blockEntities.put(blockEntityKey(rx & 15, y, rz & 15), nbt);
     }
 
+    public void removeBlockEntity(int rx, int y, int rz) {
+        if (blockEntities.remove(blockEntityKey(rx & 15, y, rz & 15)) != null) {
+            com.CharunCore.server.world.WorldManager.markChunkDirty(this);
+        }
+    }
+
     public org.cloudburstmc.nbt.NbtMap getBlockEntity(int rx, int y, int rz) {
         return blockEntities.get(blockEntityKey(rx & 15, y, rz & 15));
     }
@@ -60,15 +97,37 @@ public class Chunk {
         return ((long)(y + 64) << 16) | ((rz & 15) << 4) | (rx & 15);
     }
 
+    /**
+     * {@code computeTopSolidY} 的缓存（每个区块只算一次）。
+     *
+     * <p>★ 生成期 `DensityRouterChunkGenerator` 会为**本区块 + 3×3 邻居**各调一次
+     * `computeTopSolidY`（结构注册需要），而邻居自己生成时又会算一遍 ——
+     * 实测每区块平均算 **9 次**，JFR 里占 8% 采样。缓存后降到 1 次。
+     * 地形生成完就不再变（特征/雕刻器只改方块不改列顶语义），缓存有效。
+     */
+    private int[] cachedTopSolidY;
+
+    public int[] getCachedTopSolidY() { return cachedTopSolidY; }
+    public void setCachedTopSolidY(int[] v) { cachedTopSolidY = v; }
+
     private final int[] heightmapWorldSurface = new int[256];
     private final int[] heightmapMotionBlocking = new int[256];
     private boolean heightmapDirty = true;
+    /**
+     * ★ 需要重算 heightmap 的**列**（索引 = lz*16+lx）。
+     *   旧实现 `setBlock` 只置一个全局 dirty，重算是 256 列 × 384 格；
+     *   而生成期每区块写 9.8 万个方块、中间穿插 `getHeightmap*`，全量重算代价很大。
+     *   改成按列标记后，只有被写过的列才重算。
+     */
+    private final java.util.BitSet dirtyColumns = new java.util.BitSet(256);
+    private boolean heightmapAllDirty = true;
     private final int[] biomePerColumn = new int[256];
     private static final int BIOME_PLAINS = 40;
 
     public void setBlock(int rx, int y, int rz, int stateId) {
         int idx = (y - minY) >> 4;
         if (idx >= 0 && idx < 24) sections[idx].setInternalBlock(rx & 15, y & 15, rz & 15, stateId);
+        dirtyColumns.set((rz & 15) << 4 | (rx & 15));
         heightmapDirty = true;
     }
 
@@ -96,11 +155,19 @@ public class Chunk {
         return heightmapMotionBlocking;
     }
 
+    /** 【A/B 开关】复现优化前的字符串判定（用于单变量对拍）。 */
+    private static final boolean LEGACY_HEIGHTMAP_STR =
+        Boolean.getBoolean("charun.legacyHeightmapStr");
+
     private void computeHeightmaps() {
         if (!heightmapDirty) return;
         heightmapDirty = false;
+        if (heightmapAllDirty) {
+            dirtyColumns.set(0, 256);
+            heightmapAllDirty = false;
+        }
 
-        for (int xz = 0; xz < 256; xz++) {
+        for (int xz = dirtyColumns.nextSetBit(0); xz >= 0; xz = dirtyColumns.nextSetBit(xz + 1)) {
             int rx = xz & 15;
             int rz = xz >> 4;
             int ws = -999;
@@ -111,8 +178,12 @@ public class Chunk {
                 if (state != 0) {
                     if (mb == -999) mb = y + 1;
                     if (ws == -999) {
-                        String name = BlockStateHelper.getName(state);
-                        if (!name.equals("water") && !name.equals("lava") && !name.equals("bubble_column")) {
+                        // ★ 性能：按 stateId 查预计算表，不再每列做 3 次字符串比较
+                        if (LEGACY_HEIGHTMAP_STR) {
+                            String name = BlockStateHelper.getName(state);
+                            if (!name.equals("water") && !name.equals("lava")
+                                    && !name.equals("bubble_column")) ws = y + 1;
+                        } else if (!BlockStateHelper.isFluidLike(state)) {
                             ws = y + 1;
                         }
                     }
@@ -122,6 +193,7 @@ public class Chunk {
             heightmapWorldSurface[xz] = ws == -999 ? minY : ws;
             heightmapMotionBlocking[xz] = mb == -999 ? minY : mb;
         }
+        dirtyColumns.clear();
     }
 
     public int getX() { return x; }

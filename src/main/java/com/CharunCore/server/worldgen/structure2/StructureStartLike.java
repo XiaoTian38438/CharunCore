@@ -14,5 +14,12 @@ public interface StructureStartLike {
 
     BoundingBox getBoundingBox();
 
+    default int getPieceCount() { return 1; }
+
+    default java.util.List<BoundingBox> getPieceBoxes() {
+        BoundingBox bb = getBoundingBox();
+        return bb != null ? java.util.List.of(bb) : java.util.List.of();
+    }
+
     void placeInChunk(WorldGenLevel level, StructureTemplateManager manager, int chunkX, int chunkZ);
 }

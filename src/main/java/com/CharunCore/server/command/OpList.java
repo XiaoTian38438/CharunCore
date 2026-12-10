@@ -162,6 +162,31 @@ public final class OpList {
         return OPS.containsKey(name.toLowerCase());
     }
 
+    // ── 测试支持 ──────────────────────────────────────────────────────────
+    /**
+     * 【仅测试】清空内存中的 OP 表并阻止从磁盘重新加载 —— 等价于"未配置任何 OP 的
+     * 全新服务器"(此时所有玩家按开发模式视作 Lv5)。
+     *
+     * <p>背景: 无头测试的工作目录带有一份真实 {@code ops.json}(如 {@code test_player_01} Lv4),
+     * 而假玩家是随机 UUID 的 {@code FarmBotN}, 不在名单里 → {@code level()} 返回 0,
+     * 所有 Lv1+ 的命令都会被权限门拦截, 与实现本身无关地让用例失败。
+     * 不写盘({@code save()} 会污染工作目录里的 ops.json)。
+     */
+    public static void clearForTest() {
+        synchronized (OpList.class) {
+            OPS.clear();
+            OPS_BY_UUID.clear();
+            loaded = true;   // 阻止 ensureLoaded() 再从磁盘读回来
+        }
+    }
+
+    /** 【仅测试】丢弃缓存, 下次访问时从磁盘重新加载(用例结束后恢复现场)。 */
+    public static void reloadForTest() {
+        synchronized (OpList.class) {
+            loaded = false;
+        }
+    }
+
     /** 玩家权限等级: 优先 UUID 匹配(防改名漂移), 回退用户名; 无任何 OP 记录时为 5(开发模式)。 */
     public static int level(UUID uuid, String name) {
         ensureLoaded();

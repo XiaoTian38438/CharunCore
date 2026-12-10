@@ -12,42 +12,36 @@ public final class MenuUtil {
 
     private MenuUtil() {}
 
-    /** 常见可损伤物品的耐久上限（无 registry 时的最小实现）。 */
-    private static final Map<String, Integer> MAX_DMG = new HashMap<>();
-    static {
-        String[] tools = {"wooden","stone","iron","golden","diamond","netherite"};
-        for (String t : tools) {
-            MAX_DMG.put(t + "_sword", 1); // 仅占位；真实上限见下方特例
-        }
-        MAX_DMG.put("wooden_sword", 59); MAX_DMG.put("stone_sword", 131);
-        MAX_DMG.put("iron_sword", 250); MAX_DMG.put("golden_sword", 32);
-        MAX_DMG.put("diamond_sword", 1561); MAX_DMG.put("netherite_sword", 2031);
-        String[] t2 = {"pickaxe","axe","shovel","hoe"};
-        int[] wp = {59,131,250,32,1561,2031}, wpp = {32,40,48,59,78,200}; // 工具/锄
-        for (int i = 0; i < tools.length; i++) {
-            MAX_DMG.put(tools[i] + "_pickaxe", wp[i]);
-            MAX_DMG.put(tools[i] + "_axe", wp[i] + 1);
-            MAX_DMG.put(tools[i] + "_shovel", wp[i] - 27);
-            MAX_DMG.put(tools[i] + "_hoe", wpp[i]);
-        }
-        String[] armor = {"helmet","chestplate","leggings","boots"};
-        int[][] ap = {{55,165,77,33,407,550},{80,240,112,48,529,721},{75,225,105,45,495,675},{65,195,91,39,429,585}};
-        for (int a = 0; a < armor.length; a++)
-            for (int i = 0; i < tools.length; i++)
-                MAX_DMG.put(tools[i] + "_" + armor[a], ap[a][i]);
-        MAX_DMG.put("shield", 336); MAX_DMG.put("bow", 384);
-        MAX_DMG.put("crossbow", 465); MAX_DMG.put("trident", 250);
-        MAX_DMG.put("fishing_rod", 64); MAX_DMG.put("flint_and_steel", 64);
-        MAX_DMG.put("carrot_on_a_stick", 25); MAX_DMG.put("warped_fungus_on_a_stick", 100);
-        MAX_DMG.put("shears", 238); MAX_DMG.put("elytra", 432); MAX_DMG.put("mace", 250);
-    }
+    // 【#63】这里原本有一张手写的 `MAX_DMG` 表，已删除。它不只是"缺项"，而是**整表错位**：
+    //   · `_axe = 镐耐久+1`（铁斧 251）、`_shovel = 镐耐久-27`（铁铲 223）—— 原版斧/铲与镐**同耐久**；
+    //   · `_hoe` 用的是另一套数字（铁锄 48，原版 250）；
+    //   · 盔甲二维表的列顺序与 `tools` 数组错位（铁头盔算成 77、下界合金头盔算成 550）。
+    //   现统一走 `BlockManager.getMaxDurability`（逐物品表，见 bug_memory 第 51 节）。
 
+    /**
+     * ★★★【#63】改为委托 {@link BlockManager#getMaxDurability(String)}：本类原有的手写表
+     * 只覆盖几十个名字、且 `mace` 写成 250（原版 **500**）、完全没有铜制工具，
+     * 与 `NetworkHandler` 的前缀表**两套互相矛盾**（铁砧修复时按 250 判、手里按 165 判）。
+     */
     public static int getMaxDurability(String itemName) {
-        if (itemName == null) return 0;
-        return MAX_DMG.getOrDefault(itemName, 0);
+        return com.CharunCore.server.utils.BlockManager.getMaxDurability(itemName);
     }
 
     /** 切石机：返回该输入的所有可行产物 id（group 列表）。 */
+    /**
+     * 【#64】切石机配方（**含产出数量**）：JSON 数据驱动，缺失时回退下面的手写 switch。
+     * 返回 {@code List<int[]{项目 itemId, 数量}>}，顺序 = 原版配方 id 字典序。
+     */
+    public static java.util.List<int[]> stonecutterRecipes(String in) {
+        java.util.List<int[]> r = StonecuttingRecipes.forInput(in);
+        if (!r.isEmpty()) return r;
+        // 回退：旧手写 switch（数量恒 1）
+        int[] ids = stonecutterResults(in);
+        java.util.List<int[]> out = new java.util.ArrayList<>(ids.length);
+        for (int id : ids) out.add(new int[]{id, 1});
+        return out;
+    }
+
     public static int[] stonecutterResults(String in) {
         if (in == null) return new int[0];
         String[] cands;

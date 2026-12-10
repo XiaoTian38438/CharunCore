@@ -130,6 +130,15 @@ public class RegistryHelper {
     /**
      * 将内存中的 Chunk 转换为 Anvil NBT 格式（用于保存到磁盘）。
      */
+    /**
+     * 【#174 红测】`-Dcharun.fakeSnapshot=true` 复现旧行为：直接把 `getBlocks()` 的返回值当快照
+     * （它其实是**内部活数组**）⇒ 保存线程与 tick 线程并发时，palette 里必然缺新 stateId。
+     */
+    private static final boolean FAKE_SNAPSHOT = Boolean.getBoolean("charun.fakeSnapshot");
+
+    /** 【#174 红测】`-Dcharun.saveRaceDelayMs=N`：在"建完 palette"与"算索引"之间睡 N 毫秒。 */
+    private static final long SAVE_RACE_DELAY_MS = Long.getLong("charun.saveRaceDelayMs", 0L);
+
     public static NbtMap createAnvilNbtFromChunk(Chunk chunk) {
         java.util.List<NbtMap> sections = new java.util.ArrayList<>();
 
@@ -137,11 +146,23 @@ public class RegistryHelper {
             Chunk.Section sec = chunk.getSections()[i];
             int y = i + (chunk.getMinY() >> 4); // overworld: -4..19, nether/end: 0..7
 
+            // ★★★【#163】先取**一次快照**再用：保存跑在异步线程（`pool-2-thread-1`），
+            //   而世界 tick 线程同时在写方块。旧实现"收集调色盘时遍历活数组、之后又重新取一次"，
+            //   两次之间被写入的新 stateId 就不在 palette 里 ⇒
+            //   `[Anvil 保存警告] stateId=xxxxx 不在 palette 中，将使用 0 作为索引`
+            //   ⇒ **该方块落盘变成空气**（实机"建筑消失/区块错乱"）。
+            //   ★★★【#174】**`getBlocks()` 返回的是内部活数组**，直接赋值根本不是快照：
+            //   保存线程建 palette 时数组里还是旧值，算索引时 tick 线程已经写进了新 stateId
+            //   ⇒ 那个 stateId 必然"不在 palette 中"（上一版 #163 就是这么漏的）。
+            //   这里必须 `.clone()` 出一份**真副本**，让 palette 与索引都基于同一份不可变数据。
+            int[] blocksSnapshot = FAKE_SNAPSHOT ? sec.getBlocks() : sec.getBlocks().clone();
             // 收集调色盘
             java.util.LinkedHashMap<Integer, String> idToName = new java.util.LinkedHashMap<>();
-            for (int stateId : sec.getBlocks()) {
+            for (int stateId : blocksSnapshot) {
                 if (!idToName.containsKey(stateId)) {
                     String name = BlockStateHelper.getName(stateId);
+                    // 未注册的 stateId 不能写成 "minecraft:null"（读回来会整层崩），按空气处理
+                    if (name == null) name = "air";
                     idToName.put(stateId, "minecraft:" + name);
                 }
             }
@@ -166,6 +187,12 @@ public class RegistryHelper {
                 paletteList.add(entryBuilder.build());
             }
 
+            // 【#174 诊断/红测】把"建完 palette 到算索引"之间的窗口放大到毫秒级，
+            //   否则这段只有几微秒，并发用例无法稳定复现（`-Dcharun.saveRaceDelayMs=3`）。
+            if (SAVE_RACE_DELAY_MS > 0) {
+                try { Thread.sleep(SAVE_RACE_DELAY_MS); } catch (InterruptedException ignored) { }
+            }
+
             NbtMapBuilder statesBuilder = NbtMap.builder()
                     .putList("palette", org.cloudburstmc.nbt.NbtType.COMPOUND, paletteList);
 
@@ -175,7 +202,7 @@ public class RegistryHelper {
                 for (int j = 0; j < paletteIds.size(); j++) stateToIdx.put(paletteIds.get(j), j);
 
                 int bpe = computeBpe(paletteIds.size());
-                int[] blockStates = sec.getBlocks();
+                int[] blockStates = blocksSnapshot;
                 int[] paletteIndices = new int[4096];
                 for (int j = 0; j < 4096; j++) {
                     Integer idx = stateToIdx.get(blockStates[j]);
@@ -190,20 +217,26 @@ public class RegistryHelper {
                 statesBuilder.putLongArray("data", data);
             }
 
-            boolean hasBlocks = false;
-            for (int b : sec.getBlocks()) {
-                if (b != 0) { hasBlocks = true; break; }
-            }
-            if (!hasBlocks) continue;
-
-            byte[] emptyLight = new byte[2048];
-            sections.add(NbtMap.builder()
+            // ★★★【#21 修复】**不能再跳过空 section**。
+            //   旧实现 `if (!hasBlocks) continue;` 只写有方块的 section（实测 8 / 24），
+            //   于是另外 16 层的 **`biomes` 全部丢失** —— 读回后 `chunk.getBiome(x,y,z)`
+            //   在这些高度上是错的（影响客户端群系混色/雾色、以及按 y 查群系的一切逻辑）。
+            //   原版 `ChunkSerializer` 是**24 层全写**（空层只有单值 palette、无 data）。
+            NbtMapBuilder secBuilder = NbtMap.builder()
                     .putByte("Y", (byte) y)
                     .putCompound("block_states", statesBuilder.build())
-                    .putCompound("biomes", buildBiomeNbt(sec))
-                    .putByteArray("BlockLight", emptyLight)
-                    .putByteArray("SkyLight", emptyLight)
-                    .build());
+                    .putCompound("biomes", buildBiomeNbt(sec));
+            // ★★★【#21 修复】光照：**有真实数据才写，没有就整个键省略**。
+            //   旧实现无条件写 `new byte[2048]`（全零）——原版看到 BlockLight/SkyLight
+            //   存在就认为"光照已计算完毕"，不会重算 ⇒ 读回后整片黑暗。
+            //   本项目读回时不读这两个数组（`lightComputed=false` ⇒ 重算），
+            //   但**写全零是给别的读者（原版客户端/工具/未来加载器）埋雷**，
+            //   而且每区块白写 32 KB。
+            byte[] sky = chunk.skyLightSections()[i];
+            if (sky != null) secBuilder.putByteArray("SkyLight", sky);
+            byte[] blk = chunk.blockLightSections()[i];
+            if (blk != null) secBuilder.putByteArray("BlockLight", blk);
+            sections.add(secBuilder.build());
         }
 
         chunk.getHeightmapWorldSurface();

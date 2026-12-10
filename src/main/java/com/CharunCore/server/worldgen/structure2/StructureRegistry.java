@@ -13,6 +13,30 @@ import java.util.Map;
 
 public class StructureRegistry {
 
+    public static final class SpawnEntry {
+        public final String type;
+        public final int weight;
+        public final int minCount;
+        public final int maxCount;
+
+        public SpawnEntry(String type, int weight, int minCount, int maxCount) {
+            this.type = type;
+            this.weight = Math.max(1, weight);
+            this.minCount = Math.max(1, minCount);
+            this.maxCount = Math.max(this.minCount, maxCount);
+        }
+    }
+
+    public static final class SpawnOverride {
+        public final boolean pieceBoundingBox;
+        public final java.util.List<SpawnEntry> spawns;
+
+        public SpawnOverride(boolean pieceBoundingBox, java.util.List<SpawnEntry> spawns) {
+            this.pieceBoundingBox = pieceBoundingBox;
+            this.spawns = spawns == null ? java.util.List.of() : java.util.List.copyOf(spawns);
+        }
+    }
+
     public static class ConfiguredStructure {
         public final String id;
         public final String type;
@@ -25,10 +49,17 @@ public class StructureRegistry {
         public final int startHeightMin;
         public final int startHeightMax;
         public final boolean projectStartToHeightmap;
+        public final String projectStartToHeightmapType;
+        public final String liquidSettings;
+        public final int paddingBottom;
+        public final int paddingTop;
         /** 拼图结构最大展开半径(原版 max_distance_from_center); 默认 80, 试炼密室需 116。 */
         public final int maxDistance;
         /** Bug15: pool_aliases(每个 start 决议一次), 试炼密室刷怪内容池等依赖。 */
         public final java.util.List<PoolAliases.Alias> poolAliases;
+        /** G1: 原版 spawn_overrides (monster/creature/...)。 */
+        public final Map<String, SpawnOverride> spawnOverrides;
+        public final boolean useExpansionHack;
 
         public ConfiguredStructure(String id, String type, String startPool, int size,
                                     String step, String biomesTag, String terrainAdaptation,
@@ -44,6 +75,37 @@ public class StructureRegistry {
                                     String startHeightType, int startHeightMin, int startHeightMax,
                                     boolean projectStartToHeightmap, int maxDistance,
                                     java.util.List<PoolAliases.Alias> poolAliases) {
+            this(id, type, startPool, size, step, biomesTag, terrainAdaptation,
+                    startHeightType, startHeightMin, startHeightMax,
+                    projectStartToHeightmap, null, "apply_waterlogging", 0, 0,
+                    maxDistance, poolAliases, Map.of(), false);
+        }
+
+        public ConfiguredStructure(String id, String type, String startPool, int size,
+                                    String step, String biomesTag, String terrainAdaptation,
+                                    String startHeightType, int startHeightMin, int startHeightMax,
+                                    boolean projectStartToHeightmap,
+                                    String projectStartToHeightmapType,
+                                    String liquidSettings, int paddingBottom, int paddingTop,
+                                    int maxDistance,
+                                    java.util.List<PoolAliases.Alias> poolAliases,
+                                    Map<String, SpawnOverride> spawnOverrides) {
+            this(id, type, startPool, size, step, biomesTag, terrainAdaptation,
+                    startHeightType, startHeightMin, startHeightMax,
+                    projectStartToHeightmap, projectStartToHeightmapType, liquidSettings,
+                    paddingBottom, paddingTop, maxDistance, poolAliases, spawnOverrides, false);
+        }
+
+        public ConfiguredStructure(String id, String type, String startPool, int size,
+                                    String step, String biomesTag, String terrainAdaptation,
+                                    String startHeightType, int startHeightMin, int startHeightMax,
+                                    boolean projectStartToHeightmap,
+                                    String projectStartToHeightmapType,
+                                    String liquidSettings, int paddingBottom, int paddingTop,
+                                    int maxDistance,
+                                    java.util.List<PoolAliases.Alias> poolAliases,
+                                    Map<String, SpawnOverride> spawnOverrides,
+                                    boolean useExpansionHack) {
             this.id = id;
             this.type = type;
             this.startPool = startPool;
@@ -55,8 +117,14 @@ public class StructureRegistry {
             this.startHeightMin = startHeightMin;
             this.startHeightMax = startHeightMax;
             this.projectStartToHeightmap = projectStartToHeightmap;
+            this.projectStartToHeightmapType = projectStartToHeightmapType;
+            this.liquidSettings = liquidSettings;
+            this.paddingBottom = paddingBottom;
+            this.paddingTop = paddingTop;
             this.maxDistance = maxDistance;
             this.poolAliases = poolAliases;
+            this.spawnOverrides = spawnOverrides == null ? Map.of() : java.util.Collections.unmodifiableMap(spawnOverrides);
+            this.useExpansionHack = useExpansionHack;
         }
 
         public boolean isJigsaw() {
@@ -113,7 +181,8 @@ public class StructureRegistry {
             if (biomes.startsWith("#minecraft:has_structure/")) {
                 biomes = biomes.substring("#minecraft:has_structure/".length());
             }
-            String terrainAdaptation = json.has("terrain_adaptation") ? json.get("terrain_adaptation").getAsString() : "none";
+            String terrainAdaptation = json.has("terrain_adaptation")
+                ? json.get("terrain_adaptation").getAsString().replace("minecraft:", "") : "none";
 
             String startHeightType = "absolute";
             int startHeightMin = 0;
@@ -127,9 +196,6 @@ public class StructureRegistry {
                 if (sht.equals("uniform")) {
                     startHeightMin = parseHeightAnchor(sh.getAsJsonObject("min_inclusive"), minY);
                     startHeightMax = parseHeightAnchor(sh.getAsJsonObject("max_inclusive"), minY);
-                } else if (sht.equals("absolute")) {
-                    startHeightMin = parseHeightAnchor(sh, minY);
-                    startHeightMax = startHeightMin;
                 } else {
                     startHeightMin = parseHeightAnchor(sh, minY);
                     startHeightMax = startHeightMin;
@@ -137,17 +203,58 @@ public class StructureRegistry {
             }
 
             boolean projectStartToHeightmap = json.has("project_start_to_heightmap");
+            String projectHeightmapType = projectStartToHeightmap
+                ? json.get("project_start_to_heightmap").getAsString() : null;
+            String liquidSettings = json.has("liquid_settings")
+                ? json.get("liquid_settings").getAsString().replace("minecraft:", "") : "apply_waterlogging";
+            int paddingBottom = 0, paddingTop = 0;
+            if (json.has("dimension_padding")) {
+                JsonElement dp = json.get("dimension_padding");
+                if (dp.isJsonPrimitive()) {
+                    paddingBottom = paddingTop = dp.getAsInt();
+                } else if (dp.isJsonObject()) {
+                    JsonObject dpo = dp.getAsJsonObject();
+                    paddingBottom = dpo.has("bottom") ? dpo.get("bottom").getAsInt() : 0;
+                    paddingTop = dpo.has("top") ? dpo.get("top").getAsInt() : 0;
+                }
+            }
 
-            // 原版 max_distance_from_center: 试炼密室=116, 其余默认 80 (village/bastion/end_city 等各有值,
-            // 但本服既有结构在 80 下已能完整展开, 故仅 trial_chambers 显式放宽到 116 以修复"规模太小"。
+            // 原版 max_distance_from_center: 试炼密室=116, 其余默认 80
             int maxDistance = json.has("max_distance_from_center")
                 ? json.get("max_distance_from_center").getAsInt() : 80;
 
+            Map<String, SpawnOverride> spawnOverrides = new HashMap<>();
+            if (json.has("spawn_overrides") && json.get("spawn_overrides").isJsonObject()) {
+                JsonObject soObj = json.getAsJsonObject("spawn_overrides");
+                for (Map.Entry<String, JsonElement> en : soObj.entrySet()) {
+                    if (!en.getValue().isJsonObject()) continue;
+                    JsonObject catObj = en.getValue().getAsJsonObject();
+                    String bbType = catObj.has("bounding_box") ? catObj.get("bounding_box").getAsString() : "full";
+                    boolean pieceBox = "piece".equalsIgnoreCase(bbType);
+                    java.util.List<SpawnEntry> list = new java.util.ArrayList<>();
+                    if (catObj.has("spawns") && catObj.get("spawns").isJsonArray()) {
+                        for (JsonElement spEl : catObj.getAsJsonArray("spawns")) {
+                            if (!spEl.isJsonObject()) continue;
+                            JsonObject spObj = spEl.getAsJsonObject();
+                            String et = spObj.has("type") ? spObj.get("type").getAsString().replace("minecraft:", "") : "";
+                            int w = spObj.has("weight") ? spObj.get("weight").getAsInt() : 1;
+                            int mn = spObj.has("minCount") ? spObj.get("minCount").getAsInt() : 1;
+                            int mx = spObj.has("maxCount") ? spObj.get("maxCount").getAsInt() : mn;
+                            if (!et.isEmpty()) list.add(new SpawnEntry(et, w, mn, mx));
+                        }
+                    }
+                    spawnOverrides.put(en.getKey().toLowerCase(), new SpawnOverride(pieceBox, list));
+                }
+            }
+
+            boolean useExpansionHack = json.has("use_expansion_hack") && json.get("use_expansion_hack").getAsBoolean();
             return new ConfiguredStructure(id, type, startPool, size, step, biomes,
                 terrainAdaptation, startHeightType, startHeightMin, startHeightMax,
-                projectStartToHeightmap, maxDistance,
+                projectStartToHeightmap, projectHeightmapType, liquidSettings,
+                paddingBottom, paddingTop, maxDistance,
                 PoolAliases.parse(json.has("pool_aliases") && json.get("pool_aliases").isJsonArray()
-                    ? json.getAsJsonArray("pool_aliases") : null));
+                    ? json.getAsJsonArray("pool_aliases") : null),
+                spawnOverrides, useExpansionHack);
         } catch (Exception e) {
             System.err.println("[structure2] Failed to load structure " + id + ": " + e.getMessage());
             return null;

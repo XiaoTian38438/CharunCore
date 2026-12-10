@@ -60,6 +60,9 @@ public final class NetherFortressPieces {
 
     public abstract static class Piece {
         BoundingBox box;
+
+        /** 【#181】包围盒（对拍/诊断用）。 */
+        public BoundingBox boxView() { return box; }
         char dir;
         int genDepth;
         int selfSeed;
@@ -85,10 +88,20 @@ public final class NetherFortressPieces {
 
         int worldY(int y) { return box.minY + y; }
 
+        private static final boolean LEGACY_PIECE_WORLD_Z =
+            Boolean.getBoolean("charun.legacyPieceWorldZ");
+
         int worldZ(int x, int z) {
+            if (LEGACY_PIECE_WORLD_Z) {
+                return switch (dir) {
+                    case 'N' -> box.maxZ - z;
+                    case 'S' -> box.minZ + z;
+                    default -> box.minZ + z;
+                };
+            }
             return switch (dir) {
                 case 'N' -> box.maxZ - z;
-                case 'S' -> box.minZ + z;
+                case 'W', 'E' -> box.minZ + x;
                 default -> box.minZ + z;
             };
         }
@@ -101,7 +114,7 @@ public final class NetherFortressPieces {
         void place(WorldGenLevel level, int state, int x, int y, int z) {
             int wx = worldX(x, z), wy = worldY(y), wz = worldZ(x, z);
             if (!clipInside(wx, wy, wz)) return;
-            level.setBlock(wx, wy, wz, state);
+            level.setBlock(wx, wy, wz, BlockTransform.transformForPieceDir(state, dir));
         }
 
         void generateBox(WorldGenLevel level, int x1, int y1, int z1, int x2, int y2, int z2,
@@ -215,19 +228,42 @@ public final class NetherFortressPieces {
         return dirFromIndex(rnd.nextInt(4));
     }
 
-    /** 原版 Direction.from2DDataValue：0=SOUTH 1=WEST 2=NORTH 3=EAST。 */
+    /**
+     * 原版 {@code Direction.Plane.HORIZONTAL.random(rnd)} 的索引映射。
+     *
+     * <p>★★【#31 修复】旧实现写的是 {@code Direction.from2DDataValue}（0=SOUTH 1=WEST
+     * 2=NORTH 3=EAST）—— <b>两者顺序不同</b>！原版 {@code StructurePiece.getRandomHorizontalDirection}
+     * 走 {@code Direction.Plane.HORIZONTAL.random()}，而 {@code HORIZONTAL} 的 faces 数组是
+     * {@code {NORTH, EAST, SOUTH, WEST}}（{@code Direction.Plane.HORIZONTAL(0,"horizontal",
+     * {NORTH,EAST,SOUTH,WEST})}），所以 {@code nextInt(4)=1} 得到 <b>EAST</b> 而非 WEST。
+     * <p>实测（seed=1234567, anchor(100,-50)）：随机流指纹完全相同
+     * （nextLong#1/#2 与原版逐位一致、{@code nextInt(4)=1}），但原版起始朝向 = east、
+     * 项目 = W ⇒ 整座要塞被旋转，分件图随之全变（件数 46 vs 44）。
+     */
     private static char dirFromIndex(int idx) {
-        return switch (idx) { case 0 -> 'S'; case 1 -> 'W'; case 2 -> 'N'; default -> 'E'; };
+        return switch (idx) { case 0 -> 'N'; case 1 -> 'E'; case 2 -> 'S'; default -> 'W'; };
     }
 
-    /** 原版 StructurePiece.makeBoundingBox(x,y,z,dir,w,h,d)。 */
+    /**
+     * 原版 {@code StructurePiece.makeBoundingBox(x, y, z, dir, w, h, d)}
+     * （{@code ffs.a(III iz III)}，<b>字节码已核对</b>）。
+     *
+     * <p>★★【#31 修复】1.21 的语义是「**只按轴向交换 w/d，不平移**」：
+     * <pre>
+     *   dir.getAxis() == Z (N/S) -> (x, y, z, x+w-1, y+h-1, z+d-1)
+     *   否则 (E/W)               -> (x, y, z, x+d-1, y+h-1, z+w-1)
+     * </pre>
+     * 旧实现照抄了**老版本**（1.12 时代）的"按方向平移"公式
+     * （N: `x-w+1..x`、W: `z-d+1..z` …），并且把 N/W 两分支写反。
+     * 后果（实测 seed=1234567）：起始件 w=h=19，老公式在 N/W 下把包围盒整体
+     * 平移 −18 格 ⇒ anchor(154,-24) X 2338..2487 vs 原版 2356..2505、
+     * anchor(181,-11) Z -307..-146 vs 原版 -289..-128。
+     */
     private static BoundingBox makeBoundingBox(int x, int y, int z, char dir, int w, int h, int d) {
-        return switch (dir) {
-            case 'N' -> new BoundingBox(x - w + 1, y, z, x, y + h - 1, z + d - 1);
-            case 'W' -> new BoundingBox(x, y, z - d + 1, x + w - 1, y + h - 1, z);
-            case 'E' -> new BoundingBox(x, y, z, x + d - 1, y + h - 1, z + w - 1);
-            default -> new BoundingBox(x, y, z, x + w - 1, y + h - 1, z + d - 1);
-        };
+        if (dir == 'N' || dir == 'S') {
+            return new BoundingBox(x, y, z, x + w - 1, y + h - 1, z + d - 1);
+        }
+        return new BoundingBox(x, y, z, x + d - 1, y + h - 1, z + w - 1);
     }
 
     private static int updatePieceWeight(List<PieceWeight> list) {
@@ -533,7 +569,6 @@ public final class NetherFortressPieces {
     }
 
     static class MonsterThrone extends Piece {
-        private boolean hasPlacedSpawner;
 
         MonsterThrone(char dir, BoundingBox box, int depth) { super(dir, box, depth); }
 
@@ -574,8 +609,14 @@ public final class NetherFortressPieces {
             place(l, FENCE_WE, 3, 8, 8);
             place(l, FENCE_W, 4, 8, 8);
             int sx = worldX(3, 5), sy = worldY(5), sz = worldZ(3, 5);
-            if (!hasPlacedSpawner && clipInside(sx, sy, sz)) {
-                hasPlacedSpawner = true;
+            // 【#31 修复】原先这里用 `private boolean hasPlacedSpawner` 做"只放一次"守卫。
+            // 本引擎的放置模型是 ProceduralStructureStart.placeInChunk **每个相交区块各调用
+            // 一次 build()**（原版是整座结构只 postProcess 一次），而 WorldGenLevel.setBlock
+            // 只接受以当前区块为中心的 3x3 写入窗口(WRITE_RADIUS=1) —— 一旦首次 build 落在
+            // 一个写不到该坐标的区块，标志就被永久置位，后续区块全部跳过，刷怪笼**永远不出现**
+            // （表现即"要塞有房间却没有刷怪笼"）。该坐标由件几何唯一确定，重复写入是幂等的，
+            // 故去掉守卫、改为每次 clipInside 通过就写。
+            if (!LEGACY_NO_SPAWNER && clipInside(sx, sy, sz)) {
                 l.setBlock(sx, sy, sz, BlockStateHelper.getDefault("spawner"));
                 l.setBlockEntity(sx, sy, sz, spawnerNbt(sx, sy, sz));
             }
@@ -776,7 +817,7 @@ public final class NetherFortressPieces {
             int cx = worldX(1, 3), cy = worldY(2), cz = worldZ(1, 3);
             if (needsChest && clipInside(cx, cy, cz)) {
                 needsChest = false;
-                placeChest(l, cx, cy, cz);
+                placeChest(l, cx, cy, cz, dir);
             }
             generateBox(l, 0, 6, 0, 4, 6, 4, BRICKS, BRICKS, false);
             for (int i = 0; i <= 4; i++)
@@ -815,7 +856,7 @@ public final class NetherFortressPieces {
             int cx = worldX(3, 3), cy = worldY(2), cz = worldZ(3, 3);
             if (needsChest && clipInside(cx, cy, cz)) {
                 needsChest = false;
-                placeChest(l, cx, cy, cz);
+                placeChest(l, cx, cy, cz, dir);
             }
             generateBox(l, 0, 6, 0, 4, 6, 4, BRICKS, BRICKS, false);
             for (int i = 0; i <= 4; i++)
@@ -971,6 +1012,9 @@ public final class NetherFortressPieces {
         }
     }
 
+    /** 【红测】复现 #31 修复前"刷怪笼一个都不放"的行为（守卫导致永久跳过）。 */
+    public static boolean LEGACY_NO_SPAWNER = Boolean.getBoolean("charun.legacyNoSpawner");
+
     /** 原版 MonsterThrone 烈焰人刷怪笼 BE（SpawnData 用 1.19.3+ entity:{id} 包装）。 */
     private static org.cloudburstmc.nbt.NbtMap spawnerNbt(int x, int y, int z) {
         return org.cloudburstmc.nbt.NbtMap.builder()
@@ -988,8 +1032,8 @@ public final class NetherFortressPieces {
             .build();
     }
 
-    private static void placeChest(WorldGenLevel level, int x, int y, int z) {
-        int chest = BlockStateHelper.getDefault("chest");
+    private static void placeChest(WorldGenLevel level, int x, int y, int z, char dir) {
+        int chest = BlockTransform.transformForPieceDir(BlockStateHelper.getDefault("chest"), dir);
         if (chest <= 0) return;
         level.setBlock(x, y, z, chest);
         level.setBlockEntity(x, y, z, org.cloudburstmc.nbt.NbtMap.builder()
@@ -1000,10 +1044,17 @@ public final class NetherFortressPieces {
 
     // ── 结构入口（原版 NetherFortressStructure.generatePieces） ──────
 
-    /** 返回完整件列表（含 StartPiece），已做 moveInsideHeights(48..70)。 */
-    public static List<Piece> generate(long structureSeed, int chunkCenterX, int chunkCenterZ) {
-        LegacyRandomSource rnd = new LegacyRandomSource(structureSeed);
-        rnd.setSeed(structureSeed);
+    /**
+     * 返回完整件列表（含 StartPiece），已做 moveInsideHeights(48..70)。
+     *
+     * <p>★【#31 修复】随机源由调用方传入，必须与原版一致：
+     * 原版 {@code NetherFortressStructure.findGenerationPoint}（{@code fhv.a}）用
+     * {@code GenerationContext.random()} = {@code new evp(new eur(0L)).c(levelSeed, cx, cz)}
+     * （即 {@code WorldgenRandom.setLargeFeatureSeed}），**不是**结构选择随机流的
+     * {@code picker.nextLong()}。旧实现只拿一个 long 当种子 ⇒ 布局与世界种子/区块坐标
+     * 的对应关系与原版完全不同（实测同一锚点：原版 44 件 / 项目 94 件）。
+     */
+    public static List<Piece> generate(RandomSource rnd, int chunkCenterX, int chunkCenterZ) {
         StartPiece start = new StartPiece(rnd, chunkCenterX, chunkCenterZ);
         List<Piece> pieces = new ArrayList<>();
         pieces.add(start);
@@ -1018,6 +1069,15 @@ public final class NetherFortressPieces {
         return pieces;
     }
 
+    /**
+     * 诊断/探针用重载：直接以 long 作 LegacyRandomSource 种子。
+     * ★ <b>不是原版语义</b>（原版是 {@code setLargeFeatureSeed(levelSeed,cx,cz)}），
+     * 生产路径请用 {@link #generate(RandomSource, int, int)}。
+     */
+    public static List<Piece> generate(long structureSeed, int chunkCenterX, int chunkCenterZ) {
+        return generate(new LegacyRandomSource(structureSeed), chunkCenterX, chunkCenterZ);
+    }
+
     /** 原版 StructurePiecesBuilder.moveInsideHeights：整体竖移使 minY 落在 [min..max] 带。 */
     private static void moveInsideHeights(List<Piece> pieces, RandomSource rnd, int minY, int maxY) {
         BoundingBox total = totalBox(pieces);
@@ -1027,6 +1087,15 @@ public final class NetherFortressPieces {
         int dy = target - total.minY;
         for (Piece p : pieces) p.move(0, dy, 0);
     }
+
+    /** 件的朝向（诊断/测试用）。 */
+    public static char directionOf(Piece p) { return p.dir; }
+
+    /** 件的包围盒（诊断/测试用）。 */
+    public static BoundingBox boxOf(Piece p) { return p.box; }
+
+    /** 件的类型名（诊断/测试用）。 */
+    public static String typeOf(Piece p) { return p.getClass().getSimpleName(); }
 
     public static BoundingBox totalBox(List<Piece> pieces) {
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;

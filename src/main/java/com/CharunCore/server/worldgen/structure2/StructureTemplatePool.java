@@ -34,6 +34,21 @@ public class StructureTemplatePool {
 
     public int size() { return templates.size(); }
 
+    private int cachedMaxHeight = -1;
+
+    /** 原版 StructureTemplatePool.getMaxSize(manager)：池内非空元素的最大 Y 跨度。 */
+    public int getMaxSize(StructureTemplateManager manager) {
+        if (cachedMaxHeight >= 0) return cachedMaxHeight;
+        int max = 0;
+        for (StructurePoolElement el : templates) {
+            if (el == StructurePoolElement.EMPTY_SINGLETON) continue;
+            BoundingBox bb = el.getBoundingBox(manager, 0, 0, 0, Rotation.NONE);
+            if (bb != null && bb.getSpanY() > max) max = bb.getSpanY();
+        }
+        cachedMaxHeight = max;
+        return max;
+    }
+
     public List<StructurePoolElement> getTemplates() { return templates; }
 
     public String getFallbackPoolId() { return fallbackPoolId; }
@@ -89,21 +104,7 @@ public class StructureTemplatePool {
                 JsonObject entry = entryElem.getAsJsonObject();
                 int weight = entry.get("weight").getAsInt();
                 JsonObject elem = entry.getAsJsonObject("element");
-                String type = elem.get("element_type").getAsString();
-                type = stripMinecraft(type);
-
-                StructurePoolElement element;
-                if (type.equals("empty_pool_element")) {
-                    element = StructurePoolElement.EMPTY_SINGLETON;
-                } else if (type.equals("single_pool_element") || type.equals("legacy_single_pool_element")) {
-                    String location = elem.get("location").getAsString();
-                    location = stripMinecraft(location);
-                    String projectionStr = elem.has("projection") ? elem.get("projection").getAsString() : "rigid";
-                    Projection projection = Projection.fromString(projectionStr);
-                    element = new SinglePoolElement(location, projection);
-                } else {
-                    element = StructurePoolElement.EMPTY_SINGLETON;
-                }
+                StructurePoolElement element = parseElement(elem);
 
                 for (int w = 0; w < weight; w++) {
                     templates.add(element);
@@ -114,5 +115,48 @@ public class StructureTemplatePool {
             System.err.println("[structure2] Failed to load pool " + poolId + ": " + e.getMessage());
             return EMPTY;
         }
+    }
+
+    private static final boolean LEGACY_POOL_ELEMENTS =
+            Boolean.getBoolean("charun.legacyPoolElements");
+
+    private static StructurePoolElement parseElement(JsonObject elem) {
+        if (elem == null || !elem.has("element_type")) return StructurePoolElement.EMPTY_SINGLETON;
+        String type = stripMinecraft(elem.get("element_type").getAsString());
+        String projectionStr = elem.has("projection") ? elem.get("projection").getAsString() : "rigid";
+        Projection projection = Projection.fromString(projectionStr);
+        return switch (type) {
+            case "empty_pool_element" -> StructurePoolElement.EMPTY_SINGLETON;
+            case "single_pool_element", "legacy_single_pool_element" -> {
+                String location = stripMinecraft(elem.get("location").getAsString());
+                boolean isLegacy = type.equals("legacy_single_pool_element");
+                JsonElement procEl = elem.get("processors");
+                if (procEl != null && !procEl.isJsonNull()) {
+                    if (procEl.isJsonPrimitive()) {
+                        yield new SinglePoolElement(location, projection, procEl.getAsString(), isLegacy);
+                    }
+                    if (!LEGACY_POOL_ELEMENTS) {
+                        yield new SinglePoolElement(location, projection, ProcessorList.fromJson(procEl), isLegacy);
+                    }
+                }
+                yield new SinglePoolElement(location, projection, (String) null, isLegacy);
+            }
+            case "feature_pool_element" -> {
+                if (LEGACY_POOL_ELEMENTS || !elem.has("feature")) yield StructurePoolElement.EMPTY_SINGLETON;
+                String featureId = stripMinecraft(elem.get("feature").getAsString());
+                yield new FeaturePoolElement(featureId, projection);
+            }
+            case "list_pool_element" -> {
+                if (LEGACY_POOL_ELEMENTS || !elem.has("elements") || !elem.get("elements").isJsonArray()) {
+                    yield StructurePoolElement.EMPTY_SINGLETON;
+                }
+                List<StructurePoolElement> children = new ArrayList<>();
+                for (JsonElement ce : elem.getAsJsonArray("elements")) {
+                    if (ce.isJsonObject()) children.add(parseElement(ce.getAsJsonObject()));
+                }
+                yield children.isEmpty() ? StructurePoolElement.EMPTY_SINGLETON : new ListPoolElement(children, projection);
+            }
+            default -> StructurePoolElement.EMPTY_SINGLETON;
+        };
     }
 }

@@ -11,6 +11,8 @@ public final class AquaticGenerator {
     private final int stone, deepslate, dirt, grassBlock;
     private final int sand, sandstone, gravel, clay;
     private final int seagrass, tallSeagrass;
+    /** ★ 2026-10-24：`tall_seagrass` 是双高植物，必须写 `half=lower` + `half=upper` 两格。 */
+    private final int tallLower, tallUpper;
     private final int kelp, kelpPlant;
     private final int tubeCoral, brainCoral, bubbleCoral, fireCoral, hornCoral;
     private final int tubeCoralFan, brainCoralFan, bubbleCoralFan, fireCoralFan, hornCoralFan;
@@ -49,6 +51,8 @@ public final class AquaticGenerator {
         this.clay = BlockStateHelper.getDefault("clay");
         this.seagrass = BlockStateHelper.getDefault("seagrass");
         this.tallSeagrass = BlockStateHelper.getDefault("tall_seagrass");
+        this.tallLower = BlockStateHelper.withProp(this.tallSeagrass, "half", "lower");
+        this.tallUpper = BlockStateHelper.withProp(this.tallSeagrass, "half", "upper");
         this.kelp = BlockStateHelper.getDefault("kelp");
         this.kelpPlant = BlockStateHelper.getDefault("kelp_plant");
         this.tubeCoral = BlockStateHelper.getDefault("tube_coral");
@@ -65,7 +69,7 @@ public final class AquaticGenerator {
     }
 
     public void generate(WorldGenLevel level, Chunk chunk, int chunkX, int chunkZ,
-                         RandomSource rng, int[] colBiome, int[] topSolidY) {
+                         RandomSource rng, int[] colBiome, int[] topSolidY, boolean withPlants) {
         this.topSolidY = topSolidY;
         int baseX = chunkX * 16;
         int baseZ = chunkZ * 16;
@@ -94,28 +98,62 @@ public final class AquaticGenerator {
             placeDisks(level, baseX, baseZ, rng);
         }
 
-        // Vanilla placements (AquaticPlacements):
-        //   WARM/LUKEWARM/DEEP_LUKEWARM -> seagrass_warm(80, tall) + kelp_warm(80) + coral
-        //   OCEAN(35)/DEEP_OCEAN(13)    -> seagrass_normal(48) / seagrass_deep(48)
-        //   COLD/FROZEN oceans          -> seagrass_cold(32) + kelp_cold(120)
-        if (hasWarmOcean) {
-            placeSeagrass(chunk, baseX, baseZ, rng, 80, true);
-            placeKelp(chunk, baseX, baseZ, rng, 80);
-            placeCoral(chunk, baseX, baseZ, rng);
+        // ★★【2026-10-24】JSON 植被管线（step 9 VEGETAL_DECORATION）已经覆盖
+        //   海带 / 海草 / 珊瑚，这里必须**跳过**，否则同一区块会放两遍：
+        //   实测 jsonVeg=true 时 kelp_plant 从 5684 涨到 6186（真值 545），
+        //   把水替换掉 ⇒ 含水层水 IoU 85.1% → 83.9%。
+        if (!withPlants) {
+            return;
         }
-        if (hasOcean) {
-            placeSeagrass(chunk, baseX, baseZ, rng, 48, false);
+
+        // Vanilla placements (AquaticPlacements)。★ 2026-10-24 更正：原来第 6 个参数是
+        // **布尔 tall**（暖洋恒 true=100%、其余恒 false=0%），而原版是 configured_feature
+        // `seagrass_*` 里的 **probability**（逐字取自 1.21.11 jar 的 data/…/configured_feature/）：
+        //   seagrass_short                -> probability 0.3（seagrass_normal / _cold / _warm）
+        //   seagrass_tall                 -> probability 0.8（seagrass_deep / _deep_cold / _deep_warm）
+        //   seagrass_slightly_less_short  -> probability 0.4（seagrass_river）
+        //   seagrass_mid                  -> probability 0.6（seagrass_swamp）
+        // 旧写法的后果：暖洋高海草 100%（应为 30%），其余群系 **高海草恒为 0**
+        //（实测 6×6 区块：真值 tall_seagrass 212 格，手写版 **0**）。
+        // ★★★【2026-10-25 忠实移植】原版每个海洋群系在 step 9 里**只登记一个** seagrass
+        //   placed 特征（逐字取自 1.21.11 jar 的 worldgen/biome/*.json）：
+        //     ocean              -> seagrass_normal      count 48, prob 0.3 (seagrass_short)
+        //     deep_ocean         -> seagrass_deep        count 48, prob 0.8 (seagrass_tall)
+        //     cold_ocean         -> seagrass_cold        count 32, prob 0.3
+        //     deep_cold_ocean    -> seagrass_deep_cold   count 40, prob 0.8
+        //     lukewarm/warm_ocean-> seagrass_warm        count 80, prob 0.3
+        //     deep_lukewarm_ocean-> seagrass_deep_warm   count 80, prob 0.8
+        //     frozen_ocean / deep_frozen_ocean -> **不登记任何 seagrass**（原版海里没有海草！）
+        //     river -> seagrass_river count 48 prob 0.4 ; swamp -> seagrass_swamp count 64 prob 0.6
+        //
+        //   旧实现用**区块级 + 不互斥**的 if：
+        //     hasWarmOcean / hasOcean(含暖洋+冷洋) / hasColdOcean / hasRiver / hasSwamp
+        //   ⇒ 冷洋区块同时命中 hasColdOcean 与 hasOcean ⇒ 跑 32+48=80 次（原版 32，**2.5 倍**）；
+        //     暖洋跑 80+48=128（原版 80）；**冻洋也跑**（原版完全没有）。
+        //   实测（6×6 区块、chunk 0..5）：seagrass 真值 253、旧实现 867（343%）。
+        //
+        //   ★ 现在一次调用、**逐列**按该列群系查 (count, probability)，
+        //     与原版 `biome` 修饰器（逐位置）语义一致。
+        placeSeagrassByBiome(chunk, baseX, baseZ, rng, colBiome);
+
+        // ── 海带（kelp）：同样逐列群系门 ──
+        //   原版 biome JSON：warm/lukewarm/deep_lukewarm_ocean -> kelp_warm(ratio 80)；
+        //   cold/deep_cold_ocean -> kelp_cold(ratio 120)；**frozen_ocean 不登记 kelp**。
+        //   ocean/deep_ocean 也没有 kelp（原版只有暖/冷两族有）。
+        if (hasWarmOcean) {
+            placeKelp(chunk, baseX, baseZ, rng, 80, colBiome, this::isWarmOcean);
         }
         if (hasColdOcean) {
-            placeSeagrass(chunk, baseX, baseZ, rng, 32, false);
-            placeKelp(chunk, baseX, baseZ, rng, 120);
+            placeKelp(chunk, baseX, baseZ, rng, 120, colBiome, this::isColdOceanKelp);
         }
-        if (hasRiver) {
-            placeSeagrass(chunk, baseX, baseZ, rng, 48, false);
+        if (hasWarmOcean) {
+            placeCoral(chunk, baseX, baseZ, rng);
         }
-        if (hasSwamp) {
-            placeSeagrass(chunk, baseX, baseZ, rng, 64, false);
-        }
+    }
+
+    /** 原版 kelp 只在暖洋族 + 冷洋族出现；**冻洋不登记 kelp**（与 seagrass 同理）。 */
+    private boolean isColdOceanKelp(int biome) {
+        return biome == B_COLD_OCEAN || biome == B_DEEP_COLD_OCEAN;
     }
 
     private boolean isColdOcean(int biome) {
@@ -235,32 +273,131 @@ public final class AquaticGenerator {
         }
     }
 
-    private void placeSeagrass(Chunk chunk, int baseX, int baseZ, RandomSource rng,
-                                int count, boolean tall) {
-        for (int i = 0; i < count; i++) {
-            int bx = baseX + rng.nextInt(16);
-            int bz = baseZ + rng.nextInt(16);
-            int lx = bx & 15;
-            int lz = bz & 15;
-            int floorY = findWaterFloor(chunk, bx, bz);
-            if (floorY < -64) continue;
-            int y = floorY + 1;
-            if (chunk.getBlock(lx, y, lz) != water) continue;
-            if (!isOpenWaterColumnChunk(chunk, lx, floorY, lz)) continue;
-            if (chunk.getBlock(lx, y + 1, lz) == water && tall) {
-                chunk.setBlock(lx, y, lz, tallSeagrass);
-            } else {
-                chunk.setBlock(lx, y, lz, seagrass);
+    /**
+     * 原版 {@code SeagrassFeature.place}（混淆 {@code ezd}，CFR 反编译逐行对照）：
+     * <pre>
+     *   if (level.getBlockState(p).is(WATER)) {
+     *       boolean tall = rng.nextDouble() &lt; cfg.probability;   // ★ 在 water 判定之后才抽
+     *       BlockState st = tall ? TALL_SEAGRASS : SEAGRASS;
+     *       if (st.canSurvive(level, p)) {
+     *           if (tall) { if (above is water) { setBlock(p, lower); setBlock(above, upper); } }
+     *           else setBlock(p, st);
+     *       }
+     *   }
+     * </pre>
+     * ★ 高海草是**双高植物**：必须写 `half=lower` + `half=upper` 两格；只写下半段的话
+     *   客户端会把它判成孤立方块并立即破坏 —— 等于白放。
+     */
+    /**
+     * ★【2026-10-25 忠实移植】按**该列自己的群系**查 (count, probability) 后放海草。
+     *
+     * <p>原版每个海洋群系在 step 9 里只登记**一个** seagrass placed 特征
+     * （逐字取自 1.21.11 jar 的 {@code worldgen/biome/*.json}）：
+     * <table border="1">
+     *   <tr><th>群系</th><th>placed</th><th>count</th><th>configured</th><th>probability</th></tr>
+     *   <tr><td>ocean</td><td>seagrass_normal</td><td>48</td><td>seagrass_short</td><td>0.3</td></tr>
+     *   <tr><td>deep_ocean</td><td>seagrass_deep</td><td>48</td><td>seagrass_tall</td><td>0.8</td></tr>
+     *   <tr><td>cold_ocean</td><td>seagrass_cold</td><td>32</td><td>seagrass_short</td><td>0.3</td></tr>
+     *   <tr><td>deep_cold_ocean</td><td>seagrass_deep_cold</td><td>40</td><td>seagrass_tall</td><td>0.8</td></tr>
+     *   <tr><td>lukewarm_ocean / warm_ocean</td><td>seagrass_warm</td><td>80</td><td>seagrass_short</td><td>0.3</td></tr>
+     *   <tr><td>deep_lukewarm_ocean</td><td>seagrass_deep_warm</td><td>80</td><td>seagrass_tall</td><td>0.8</td></tr>
+     *   <tr><td>frozen_ocean / deep_frozen_ocean</td><td colspan="4"><b>不登记（原版海里没有海草）</b></td></tr>
+     *   <tr><td>river / frozen_river</td><td>seagrass_river</td><td>48</td><td>_slightly_less_short</td><td>0.4</td></tr>
+     *   <tr><td>swamp / mangrove_swamp</td><td>seagrass_swamp</td><td>64</td><td>seagrass_mid</td><td>0.6</td></tr>
+     * </table>
+     *
+     * <p>旧实现用区块级 + **不互斥**的 if（{@code hasOcean} 含暖洋与冷洋）⇒
+     * 冷洋跑 32+48=80 次（原版 32）、暖洋 128 次（原版 80）、冻洋也跑（原版没有）。
+     * 实测 seagrass 真值 253 / 旧实现 867（**343%**）。
+     */
+    private void placeSeagrassByBiome(Chunk chunk, int baseX, int baseZ,
+                                       RandomSource rng, int[] colBiome) {
+        // ★ 原版语义：区块按其群系拿到 placed 列表，**每个 placed 跑自己的 count 次尝试**，
+        //   每次随机一个位置，再由 `biome` 修饰器**逐位置**过滤（该列群系登记了它才留）。
+        //   ⚠ count 是「这个 placed 的总尝试数」，**不是每列**（第一版按每列累加得
+        //   12288 次 ⇒ seagrass 7613%，已纠正）。
+        //   这里对区块内**出现过的每种群系**各跑一次其登记的 placed：
+        //   混合区块会比原版多跑几个 placed，但每个都被逐列门限制，密度不会超。
+        java.util.LinkedHashSet<Integer> present = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < 256; i++) present.add(colBiome[i]);
+        for (int bi : present) {
+            int count = seagrassCountForBiome(bi);
+            if (count == 0) continue;
+            double prob = seagrassProbForBiome(bi);
+            for (int i = 0; i < count; i++) {
+                int bx = baseX + rng.nextInt(16);
+                int bz = baseZ + rng.nextInt(16);
+                int lx = bx & 15;
+                int lz = bz & 15;
+                // 逐列群系门（对齐原版 `biome` 修饰器）
+                if (colBiome[lz * 16 + lx] != bi) continue;
+                placeSeagrassAt(chunk, bx, bz, lx, lz, rng, prob);
             }
         }
     }
 
-    private void placeKelp(Chunk chunk, int baseX, int baseZ, RandomSource rng, int count) {
+    /** 该群系登记的海草 placed 特征的 count；0 = 不登记（不放海草）。 */
+    private static int seagrassCountForBiome(int biome) {
+        if (biome == B_OCEAN) return 48;                       // seagrass_normal
+        if (biome == B_DEEP_OCEAN) return 48;                  // seagrass_deep
+        if (biome == B_COLD_OCEAN) return 32;                  // seagrass_cold
+        if (biome == B_DEEP_COLD_OCEAN) return 40;             // seagrass_deep_cold
+        if (biome == B_LUKEWARM_OCEAN || biome == B_WARM_OCEAN) return 80;   // seagrass_warm
+        if (biome == B_DEEP_LUKEWARM_OCEAN) return 80;         // seagrass_deep_warm
+        if (biome == B_RIVER || biome == B_FROZEN_RIVER) return 48;         // seagrass_river
+        if (biome == B_SWAMP || biome == B_MANGROVE_SWAMP) return 64;       // seagrass_swamp
+        return 0;                                             // frozen_* 等：不登记
+    }
+
+    /** 该群系登记的海草 configured 的 probability。 */
+    private static double seagrassProbForBiome(int biome) {
+        if (biome == B_DEEP_OCEAN || biome == B_DEEP_COLD_OCEAN
+            || biome == B_DEEP_LUKEWARM_OCEAN) return 0.8;     // seagrass_tall
+        if (biome == B_RIVER || biome == B_FROZEN_RIVER) return 0.4;         // slightly_less_short
+        if (biome == B_SWAMP || biome == B_MANGROVE_SWAMP) return 0.6;      // seagrass_mid
+        return 0.3;                                            // seagrass_short
+    }
+
+    /** 在指定列放一株海草（水底第一格）；返回是否真的放下。 */
+    private boolean placeSeagrassAt(Chunk chunk, int bx, int bz, int lx, int lz,
+                                    RandomSource rng, double tallProb) {
+        int floorY = findWaterFloor(chunk, bx, bz);
+        if (floorY < -64) return false;
+        int y = floorY + 1;
+        if (chunk.getBlock(lx, y, lz) != water) return false;
+        if (!isOpenWaterColumnChunk(chunk, lx, floorY, lz)) return false;
+        boolean tall = rng.nextDouble() < tallProb;
+        if (tall) {
+            if (chunk.getBlock(lx, y + 1, lz) != water) return false;
+            chunk.setBlock(lx, y, lz, tallLower != 0 ? tallLower : tallSeagrass);
+            chunk.setBlock(lx, y + 1, lz, tallUpper != 0 ? tallUpper : tallSeagrass);
+        } else {
+            chunk.setBlock(lx, y, lz, seagrass);
+        }
+        return true;
+    }
+
+    /**
+     * 原版 `kelp_warm` / `kelp_cold` 的 count 是 **`noise_based_count`**（不是固定值）：
+     * <pre>
+     *   n = ceil((BIOME_INFO_NOISE.getValue(chunkX/80.0, chunkZ/80.0) + offset) * noise_to_count_ratio)
+     * </pre>
+     * `kelp_warm` ratio=80、`kelp_cold` ratio=120，`noise_factor` 都是 80、offset 0。
+     * 旧实现直接把 ratio 当固定 count（80/120）⇒ 每区块恒定放 80~120 株，
+     * 实测 `kelp_plant` 超量 **11 倍**（5843 vs 真值 545），并把大量水替换成海带。
+     */
+    private void placeKelp(Chunk chunk, int baseX, int baseZ, RandomSource rng, int ratio,
+                           int[] colBiome, java.util.function.IntPredicate biomeOk) {
+        double noise = com.CharunCore.server.worldgen.feature.vanilla.PlacementModifiers
+            .biomeInfoNoise(baseX / 80.0, baseZ / 80.0);
+        int count = Math.max(0, (int) Math.ceil(noise * ratio));
         for (int i = 0; i < count; i++) {
             int bx = baseX + rng.nextInt(16);
             int bz = baseZ + rng.nextInt(16);
             int lx = bx & 15;
             int lz = bz & 15;
+            // ★ 逐列群系门（对齐原版 `biome` 修饰器）
+            if (!biomeOk.test(colBiome[lz * 16 + lx])) continue;
             int floorY = findWaterFloor(chunk, bx, bz);
             if (floorY < -64) continue;
             int startY = floorY + 1;

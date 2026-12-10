@@ -209,9 +209,9 @@ public class OverworldSurfaceRules {
         );
 
         return sequence(
-            ifTrue(verticalGradient("bedrock_floor", -64, -59), state(BEDROCK)),
+            ifTrue(verticalGradient("minecraft:bedrock_floor", -64, -59), state(BEDROCK)),
             ifTrue(abovePreliminarySurface(), ruleSource9),
-            ifTrue(verticalGradient("deepslate", 0, 8), state(DEEPSLATE))
+            ifTrue(verticalGradient("minecraft:deepslate", 0, 8), state(DEEPSLATE))
         );
     }
 

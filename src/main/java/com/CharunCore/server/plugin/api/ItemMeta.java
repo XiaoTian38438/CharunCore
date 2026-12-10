@@ -14,6 +14,12 @@ public final class ItemMeta {
 
     private String displayName;
     private List<String> lore;
+    /** 书页内容（`writable_book_pages` / `written_book_content.pages`）。 */
+    private List<String> pages;
+    /** 成书标题（`written_book_content.title`）；null = 未签名（仍是书与笔）。 */
+    private String bookTitle;
+    /** 成书作者（`written_book_content.author`）。 */
+    private String bookAuthor;
     private final Map<String, Integer> enchants = new LinkedHashMap<>();
     private int damage;
     private boolean unbreakable;
@@ -44,6 +50,30 @@ public final class ItemMeta {
     public boolean hasLore() { return lore != null && !lore.isEmpty(); }
 
     // ── 附魔 ────────────────────────────────────────────────────
+
+    // ── 书页（writable_book_pages / written_book_content）────────────────
+
+    /** 设置书页（整组替换），每项一页；上限 100 页（原版 `dpk` 限制）。 */
+    public ItemMeta setPages(List<String> p) {
+        this.pages = p == null ? null : new ArrayList<>(p);
+        return this;
+    }
+
+    public ItemMeta addPage(String page) {
+        if (pages == null) pages = new ArrayList<>();
+        if (pages.size() < 100) pages.add(page);
+        return this;
+    }
+
+    public List<String> getPages() { return pages == null ? null : new ArrayList<>(pages); }
+    public boolean hasPages() { return pages != null && !pages.isEmpty(); }
+
+    /** 成书标题；null = 未签名（仍是书与笔）。 */
+    public ItemMeta setBookTitle(String t) { this.bookTitle = t; return this; }
+    public String getBookTitle() { return bookTitle; }
+
+    public ItemMeta setBookAuthor(String a) { this.bookAuthor = a; return this; }
+    public String getBookAuthor() { return bookAuthor; }
 
     /** 附魔名称与原版一致: sharpness/protection/efficiency/unbreaking/fortune 等。 */
     public ItemMeta addEnchant(String enchantName, int level) {

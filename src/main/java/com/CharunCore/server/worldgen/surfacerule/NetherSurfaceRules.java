@@ -26,8 +26,8 @@ import static com.CharunCore.server.worldgen.surfacerule.SurfaceRules.yStartChec
  * 原版 noise_settings/nether.json surface_rule 逐条移植。
  * 序列（首个匹配者生效）：
  *  1. bedrock_floor 梯度 (0..5) -> 基岩
- *  2. NOT bedrock_roof 梯度 (123..128) -> 基岩
- *  3. y >= 123 -> 下界岩（天花板本体保持下界岩）
+ *  2. NOT bedrock_roof 梯度 (122..127) -> 基岩
+ *  3. y >= 122 -> 下界岩（天花板本体保持下界岩）
  *  4. basalt_deltas: 天花板下玄武岩; 地板下 patch噪声30..35->砾石 / selector->玄武岩 else 黑石
  *  5. soul_sand_valley: 天花板下 selector->灵魂沙 else 灵魂土; 地板下 同 4 但 selector->灵魂沙 else 灵魂土
  *  6. ON_FLOOR: y<32 & hole -> 熔岩; 森林群系 nylium（netherrack噪声<0.54 且 y>=31;
@@ -37,7 +37,18 @@ import static com.CharunCore.server.worldgen.surfacerule.SurfaceRules.yStartChec
  */
 public final class NetherSurfaceRules {
 
-    public static final int TOP_Y = 128; // nether minY(height) = 0(128) -> below_top:5 = 123
+    /**
+     * 下界"顶部那一格"的 y。
+     * 【#35 修复】原值错写为 128（把 height 当成了顶部方块 y）。nether.json 的 noise 是
+     * {@code min_y:0, height:128} → 顶部方块 y = {@code min_y + height - 1 = 127}。
+     * 反编译原版 {@code VerticalAnchor$BelowTop.resolveY} 得
+     * {@code getHeight() - 1 + getMinY() - offset = 127 - offset}，即
+     * {@code below_top:0 = 127}、{@code below_top:5 = 122}。
+     * 原版 bedrock_roof 梯度为 {@code true_at_and_below: below_top 5} /
+     * {@code false_at_and_above: below_top 0}（外层再取 NOT），代入即 trueAt=122、falseAt=127，
+     * 故 y=127 处 100% 基岩、向下 126/125/124/123 递减 80/60/40/20%，y<=122 归零。
+     */
+    public static final int TOP_Y = 127;
 
     private NetherSurfaceRules() {}
 

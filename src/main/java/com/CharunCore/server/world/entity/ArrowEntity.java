@@ -17,6 +17,13 @@ public class ArrowEntity extends Entity {
     private static final double DRAG_WATER = 0.6;
 
     public NetworkHandler shooter;
+    /** 生物射手(骷髅/流髑/掠夺者/溺尸)。曾因为 shooter 只能装 NetworkHandler, MobEntity.shootAt
+     *  把"被射的玩家"当 shooter 传进来 —— 箭因此把命中目标当成射手, 前 5 tick 对其完全免疫
+     *  (0.9 格/刻 ≈ 14 格内必不中), 伤害/经验归属也记到受害者头上。 */
+    public MobEntity mobShooter;
+    /** 发射原点(射手免疫判定用, 与 shooter/mobShooter 是谁无关)。 */
+    private final double srcX;
+    private final double srcZ;
     public double baseDamage = 2.0;
     public boolean isCritical = false;
     public boolean pickupable = true;
@@ -30,6 +37,10 @@ public class ArrowEntity extends Entity {
     public int knockbackStrength = 0;
     /** Bug42: 火矢(flame)点燃目标。 */
     public int fireTicks = 0;
+    /** 流髑(缓慢 IV 8 秒)这类自带效果的箭: 命中时附加。 */
+    public String riderEffect = null;
+    public int riderAmplifier = 0;
+    public int riderTicks = 0;
 
     private int life = 0;
     private int stuckTicks = 0;
@@ -46,6 +57,8 @@ public class ArrowEntity extends Entity {
         this.vy = vy;
         this.vz = vz;
         this.shooter = shooter;
+        this.srcX = x;
+        this.srcZ = z;
         if (shooter != null) this.dim = shooter.currentDim;
         updateRotation();
     }
@@ -125,9 +138,11 @@ public class ArrowEntity extends Entity {
             if (living.dim != this.dim) continue;
             if (living.deathTime > 0 || living.health <= 0) continue;
             if (piercedIds.contains(living.id)) continue;
-            if (life < 5 && shooter != null
-                && Math.abs(living.x - shooter.x) < 1.5
-                && Math.abs(living.z - shooter.z) < 1.5) continue;
+            // 射手免疫: 按"发射原点附近"判定, 而不是按 shooter 实体 —— 原实现把玩家目标当射手,
+            // 等于给被射的人 14 格免箭区。
+            if (life < 5
+                && Math.abs(living.x - srcX) < 1.5
+                && Math.abs(living.z - srcZ) < 1.5) continue;
 
             double hw = living.width / 2.0 + 0.3;
             if (nx < living.x - hw || nx > living.x + hw) continue;
@@ -166,13 +181,17 @@ public class ArrowEntity extends Entity {
             // 命中玩家: 走护甲/盾牌/吸收心统一结算
             player.damagePlayer(dmg, "arrow", x, z);
             if (fireTicks > 0 && !player.isDead) player.ignite(fireTicks);
+            if (riderEffect != null && !player.isDead) {
+                player.addEffect(riderEffect, riderAmplifier, riderTicks);
+            }
             double horiz = Math.sqrt(vx * vx + vz * vz);
             if (horiz > 0.001 && !player.isDead) {
                 player.knockback(vx / horiz * kb, vz / horiz * kb, 0.1);
             }
-            if (shooter != null) {
-                shooter.sendSoundAt("minecraft:entity.arrow.hit_player", x, y, z, 1.0f, 1.2f);
-            }
+            // 原版: 箭命中音效由"位置"决定, 范围内所有人都听得到。曾只在 shooter!=null 时
+            // 单播给射手 -> 骷髅射中的玩家完全听不到命中音。
+            NetworkHandler.broadcastSoundAt(dim, x, y, z,
+                "minecraft:entity.arrow.hit_player", 1.0f, 1.2f);
             if (piercing > 0) { piercing--; piercedIds.add(player.eid); return; }
             remove();
             return;
@@ -180,12 +199,16 @@ public class ArrowEntity extends Entity {
 
         LivingEntity target2 = (LivingEntity) target;
         // P4-2: 记录射手的击杀归属, 由 MobEntity.onDeath 统一生成经验球(避免双重发放)
-        if (shooter != null && target2 instanceof MobEntity) {
-            ((MobEntity) target2).lastAttacker = shooter;
+        if (shooter != null && target2 instanceof MobEntity m) {
+            m.lastAttacker = shooter;
         }
 
-        target2.damage(dmg, "arrow");
+        target2.damage(dmg, "arrow", mobShooter);
         if (fireTicks > 0) target2.fireTicks = Math.max(target2.fireTicks, fireTicks);
+        if (riderEffect != null && target2 instanceof MobEntity m2
+            && m2.health > 0 && m2.deathTime == 0) {
+            m2.addEffect(riderEffect, riderAmplifier, riderTicks);
+        }
 
         double horiz = Math.sqrt(vx * vx + vz * vz);
         if (horiz > 0.001 && !(target2 instanceof EnderDragonEntity)) {
@@ -193,9 +216,8 @@ public class ArrowEntity extends Entity {
             target2.vz += vz / horiz * kb;
         }
 
-        if (shooter != null) {
-            shooter.sendSoundAt("minecraft:entity.arrow.hit_player", x, y, z, 1.0f, 1.2f);
-        }
+        NetworkHandler.broadcastSoundAt(dim, x, y, z,
+            "minecraft:entity.arrow.hit", 1.0f, 1.2f);
         if (piercing > 0) { piercing--; piercedIds.add(target2.id); return; }
         remove();
     }

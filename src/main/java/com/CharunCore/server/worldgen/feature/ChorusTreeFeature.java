@@ -38,6 +38,23 @@ public final class ChorusTreeFeature {
     }
 
     /** 原版 ChorusFlowerBlock.generatePlant(level, pos, random, 8)。 */
+    /**
+     * 让一株 chorus_flower 长成树(供随机刻与骨粉复用)。原版 ChorusFlowerBlock 在被催熟时
+     * 从花所在位置向上生成 chorus_plant 链并分叉, 顶端挂成熟(age=5)的花。
+     * 此前完全没有这条路径 -> 末地石上种花永远不生长, chorus 无法可再生(食物/传送支柱断供)。
+     * 返回 false 表示上方空间不足, 未做任何改动。
+     */
+    public static boolean growAt(com.CharunCore.server.worldgen.WorldGenLevel level,
+                                 int x, int y, int z, RandomSource rnd) {
+        int plant = BlockStateHelper.getDefault("chorus_plant");
+        int flower = BlockStateHelper.getDefault("chorus_flower");
+        if (plant <= 0 || flower <= 0) return false;
+        // 需要至少 2 格生长空间, 否则 generatePlant 会把树顶截断
+        if (level.getBlock(x, y + 1, z) != 0) return false;
+        generatePlant(level, x, y, z, plant, flower, rnd);
+        return true;
+    }
+
     private static void generatePlant(WorldGenLevel level, int x, int y, int z,
                                       int plant, int flower, RandomSource rnd) {
         setPlantWithConnections(level, x, y, z, plant, flower);

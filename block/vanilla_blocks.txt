@@ -1,0 +1,4321 @@
+SLF4J: No SLF4J providers were found.
+SLF4J: Defaulting to no-operation (NOP) logger implementation
+SLF4J: See https://www.slf4j.org/codes.html#noProviders for further details.
+B air 0 0 0
+V air 
+B stone 1 1 1
+V stone 
+B granite 2 2 2
+V granite 
+B polished_granite 3 3 3
+V polished_granite 
+B diorite 4 4 4
+V diorite 
+B polished_diorite 5 5 5
+V polished_diorite 
+B andesite 6 6 6
+V andesite 
+B polished_andesite 7 7 7
+V polished_andesite 
+B grass_block 8 9 9
+D grass_block snowy true|false
+V grass_block snowy=false
+B dirt 10 10 10
+V dirt 
+B coarse_dirt 11 11 11
+V coarse_dirt 
+B podzol 12 13 13
+D podzol snowy true|false
+V podzol snowy=false
+B cobblestone 14 14 14
+V cobblestone 
+B oak_planks 15 15 15
+V oak_planks 
+B spruce_planks 16 16 16
+V spruce_planks 
+B birch_planks 17 17 17
+V birch_planks 
+B jungle_planks 18 18 18
+V jungle_planks 
+B acacia_planks 19 19 19
+V acacia_planks 
+B cherry_planks 20 20 20
+V cherry_planks 
+B dark_oak_planks 21 21 21
+V dark_oak_planks 
+B pale_oak_wood 22 24 23
+D pale_oak_wood axis x|y|z
+V pale_oak_wood axis=y
+B pale_oak_planks 25 25 25
+V pale_oak_planks 
+B mangrove_planks 26 26 26
+V mangrove_planks 
+B bamboo_planks 27 27 27
+V bamboo_planks 
+B bamboo_mosaic 28 28 28
+V bamboo_mosaic 
+B oak_sapling 29 30 29
+D oak_sapling stage 0|1
+V oak_sapling stage=0
+B spruce_sapling 31 32 31
+D spruce_sapling stage 0|1
+V spruce_sapling stage=0
+B birch_sapling 33 34 33
+D birch_sapling stage 0|1
+V birch_sapling stage=0
+B jungle_sapling 35 36 35
+D jungle_sapling stage 0|1
+V jungle_sapling stage=0
+B acacia_sapling 37 38 37
+D acacia_sapling stage 0|1
+V acacia_sapling stage=0
+B cherry_sapling 39 40 39
+D cherry_sapling stage 0|1
+V cherry_sapling stage=0
+B dark_oak_sapling 41 42 41
+D dark_oak_sapling stage 0|1
+V dark_oak_sapling stage=0
+B pale_oak_sapling 43 44 43
+D pale_oak_sapling stage 0|1
+V pale_oak_sapling stage=0
+B mangrove_propagule 45 84 50
+D mangrove_propagule age 0|1|2|3|4
+D mangrove_propagule hanging true|false
+D mangrove_propagule stage 0|1
+D mangrove_propagule waterlogged true|false
+V mangrove_propagule age=0,hanging=false,stage=0,waterlogged=false
+B bedrock 85 85 85
+V bedrock 
+B water 86 101 86
+D water level 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V water level=0
+B lava 102 117 102
+D lava level 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V lava level=0
+B sand 118 118 118
+V sand 
+B suspicious_sand 119 122 119
+D suspicious_sand dusted 0|1|2|3
+V suspicious_sand dusted=0
+B red_sand 123 123 123
+V red_sand 
+B gravel 124 124 124
+V gravel 
+B suspicious_gravel 125 128 125
+D suspicious_gravel dusted 0|1|2|3
+V suspicious_gravel dusted=0
+B gold_ore 129 129 129
+V gold_ore 
+B deepslate_gold_ore 130 130 130
+V deepslate_gold_ore 
+B iron_ore 131 131 131
+V iron_ore 
+B deepslate_iron_ore 132 132 132
+V deepslate_iron_ore 
+B coal_ore 133 133 133
+V coal_ore 
+B deepslate_coal_ore 134 134 134
+V deepslate_coal_ore 
+B nether_gold_ore 135 135 135
+V nether_gold_ore 
+B oak_log 136 138 137
+D oak_log axis x|y|z
+V oak_log axis=y
+B spruce_log 139 141 140
+D spruce_log axis x|y|z
+V spruce_log axis=y
+B birch_log 142 144 143
+D birch_log axis x|y|z
+V birch_log axis=y
+B jungle_log 145 147 146
+D jungle_log axis x|y|z
+V jungle_log axis=y
+B acacia_log 148 150 149
+D acacia_log axis x|y|z
+V acacia_log axis=y
+B cherry_log 151 153 152
+D cherry_log axis x|y|z
+V cherry_log axis=y
+B dark_oak_log 154 156 155
+D dark_oak_log axis x|y|z
+V dark_oak_log axis=y
+B pale_oak_log 157 159 158
+D pale_oak_log axis x|y|z
+V pale_oak_log axis=y
+B mangrove_log 160 162 161
+D mangrove_log axis x|y|z
+V mangrove_log axis=y
+B mangrove_roots 163 164 164
+D mangrove_roots waterlogged true|false
+V mangrove_roots waterlogged=false
+B muddy_mangrove_roots 165 167 166
+D muddy_mangrove_roots axis x|y|z
+V muddy_mangrove_roots axis=y
+B bamboo_block 168 170 169
+D bamboo_block axis x|y|z
+V bamboo_block axis=y
+B stripped_spruce_log 171 173 172
+D stripped_spruce_log axis x|y|z
+V stripped_spruce_log axis=y
+B stripped_birch_log 174 176 175
+D stripped_birch_log axis x|y|z
+V stripped_birch_log axis=y
+B stripped_jungle_log 177 179 178
+D stripped_jungle_log axis x|y|z
+V stripped_jungle_log axis=y
+B stripped_acacia_log 180 182 181
+D stripped_acacia_log axis x|y|z
+V stripped_acacia_log axis=y
+B stripped_cherry_log 183 185 184
+D stripped_cherry_log axis x|y|z
+V stripped_cherry_log axis=y
+B stripped_dark_oak_log 186 188 187
+D stripped_dark_oak_log axis x|y|z
+V stripped_dark_oak_log axis=y
+B stripped_pale_oak_log 189 191 190
+D stripped_pale_oak_log axis x|y|z
+V stripped_pale_oak_log axis=y
+B stripped_oak_log 192 194 193
+D stripped_oak_log axis x|y|z
+V stripped_oak_log axis=y
+B stripped_mangrove_log 195 197 196
+D stripped_mangrove_log axis x|y|z
+V stripped_mangrove_log axis=y
+B stripped_bamboo_block 198 200 199
+D stripped_bamboo_block axis x|y|z
+V stripped_bamboo_block axis=y
+B oak_wood 201 203 202
+D oak_wood axis x|y|z
+V oak_wood axis=y
+B spruce_wood 204 206 205
+D spruce_wood axis x|y|z
+V spruce_wood axis=y
+B birch_wood 207 209 208
+D birch_wood axis x|y|z
+V birch_wood axis=y
+B jungle_wood 210 212 211
+D jungle_wood axis x|y|z
+V jungle_wood axis=y
+B acacia_wood 213 215 214
+D acacia_wood axis x|y|z
+V acacia_wood axis=y
+B cherry_wood 216 218 217
+D cherry_wood axis x|y|z
+V cherry_wood axis=y
+B dark_oak_wood 219 221 220
+D dark_oak_wood axis x|y|z
+V dark_oak_wood axis=y
+B mangrove_wood 222 224 223
+D mangrove_wood axis x|y|z
+V mangrove_wood axis=y
+B stripped_oak_wood 225 227 226
+D stripped_oak_wood axis x|y|z
+V stripped_oak_wood axis=y
+B stripped_spruce_wood 228 230 229
+D stripped_spruce_wood axis x|y|z
+V stripped_spruce_wood axis=y
+B stripped_birch_wood 231 233 232
+D stripped_birch_wood axis x|y|z
+V stripped_birch_wood axis=y
+B stripped_jungle_wood 234 236 235
+D stripped_jungle_wood axis x|y|z
+V stripped_jungle_wood axis=y
+B stripped_acacia_wood 237 239 238
+D stripped_acacia_wood axis x|y|z
+V stripped_acacia_wood axis=y
+B stripped_cherry_wood 240 242 241
+D stripped_cherry_wood axis x|y|z
+V stripped_cherry_wood axis=y
+B stripped_dark_oak_wood 243 245 244
+D stripped_dark_oak_wood axis x|y|z
+V stripped_dark_oak_wood axis=y
+B stripped_pale_oak_wood 246 248 247
+D stripped_pale_oak_wood axis x|y|z
+V stripped_pale_oak_wood axis=y
+B stripped_mangrove_wood 249 251 250
+D stripped_mangrove_wood axis x|y|z
+V stripped_mangrove_wood axis=y
+B oak_leaves 252 279 279
+D oak_leaves distance 1|2|3|4|5|6|7
+D oak_leaves persistent true|false
+D oak_leaves waterlogged true|false
+V oak_leaves distance=7,persistent=false,waterlogged=false
+B spruce_leaves 280 307 307
+D spruce_leaves distance 1|2|3|4|5|6|7
+D spruce_leaves persistent true|false
+D spruce_leaves waterlogged true|false
+V spruce_leaves distance=7,persistent=false,waterlogged=false
+B birch_leaves 308 335 335
+D birch_leaves distance 1|2|3|4|5|6|7
+D birch_leaves persistent true|false
+D birch_leaves waterlogged true|false
+V birch_leaves distance=7,persistent=false,waterlogged=false
+B jungle_leaves 336 363 363
+D jungle_leaves distance 1|2|3|4|5|6|7
+D jungle_leaves persistent true|false
+D jungle_leaves waterlogged true|false
+V jungle_leaves distance=7,persistent=false,waterlogged=false
+B acacia_leaves 364 391 391
+D acacia_leaves distance 1|2|3|4|5|6|7
+D acacia_leaves persistent true|false
+D acacia_leaves waterlogged true|false
+V acacia_leaves distance=7,persistent=false,waterlogged=false
+B cherry_leaves 392 419 419
+D cherry_leaves distance 1|2|3|4|5|6|7
+D cherry_leaves persistent true|false
+D cherry_leaves waterlogged true|false
+V cherry_leaves distance=7,persistent=false,waterlogged=false
+B dark_oak_leaves 420 447 447
+D dark_oak_leaves distance 1|2|3|4|5|6|7
+D dark_oak_leaves persistent true|false
+D dark_oak_leaves waterlogged true|false
+V dark_oak_leaves distance=7,persistent=false,waterlogged=false
+B pale_oak_leaves 448 475 475
+D pale_oak_leaves distance 1|2|3|4|5|6|7
+D pale_oak_leaves persistent true|false
+D pale_oak_leaves waterlogged true|false
+V pale_oak_leaves distance=7,persistent=false,waterlogged=false
+B mangrove_leaves 476 503 503
+D mangrove_leaves distance 1|2|3|4|5|6|7
+D mangrove_leaves persistent true|false
+D mangrove_leaves waterlogged true|false
+V mangrove_leaves distance=7,persistent=false,waterlogged=false
+B azalea_leaves 504 531 531
+D azalea_leaves distance 1|2|3|4|5|6|7
+D azalea_leaves persistent true|false
+D azalea_leaves waterlogged true|false
+V azalea_leaves distance=7,persistent=false,waterlogged=false
+B flowering_azalea_leaves 532 559 559
+D flowering_azalea_leaves distance 1|2|3|4|5|6|7
+D flowering_azalea_leaves persistent true|false
+D flowering_azalea_leaves waterlogged true|false
+V flowering_azalea_leaves distance=7,persistent=false,waterlogged=false
+B sponge 560 560 560
+V sponge 
+B wet_sponge 561 561 561
+V wet_sponge 
+B glass 562 562 562
+V glass 
+B lapis_ore 563 563 563
+V lapis_ore 
+B deepslate_lapis_ore 564 564 564
+V deepslate_lapis_ore 
+B lapis_block 565 565 565
+V lapis_block 
+B dispenser 566 577 567
+D dispenser facing north|east|south|west|up|down
+D dispenser triggered true|false
+V dispenser facing=north,triggered=false
+B sandstone 578 578 578
+V sandstone 
+B chiseled_sandstone 579 579 579
+V chiseled_sandstone 
+B cut_sandstone 580 580 580
+V cut_sandstone 
+B note_block 581 1730 582
+D note_block instrument harp|basedrum|snare|hat|bass|flute|bell|guitar|chime|xylophone|iron_xylophone|cow_bell|didgeridoo|bit|banjo|pling|zombie|skeleton|creeper|dragon|wither_skeleton|piglin|custom_head
+D note_block note 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24
+D note_block powered true|false
+V note_block instrument=harp,note=0,powered=false
+B white_bed 1731 1746 1734
+D white_bed facing north|south|west|east
+D white_bed occupied true|false
+D white_bed part head|foot
+V white_bed facing=north,occupied=false,part=foot
+B orange_bed 1747 1762 1750
+D orange_bed facing north|south|west|east
+D orange_bed occupied true|false
+D orange_bed part head|foot
+V orange_bed facing=north,occupied=false,part=foot
+B magenta_bed 1763 1778 1766
+D magenta_bed facing north|south|west|east
+D magenta_bed occupied true|false
+D magenta_bed part head|foot
+V magenta_bed facing=north,occupied=false,part=foot
+B light_blue_bed 1779 1794 1782
+D light_blue_bed facing north|south|west|east
+D light_blue_bed occupied true|false
+D light_blue_bed part head|foot
+V light_blue_bed facing=north,occupied=false,part=foot
+B yellow_bed 1795 1810 1798
+D yellow_bed facing north|south|west|east
+D yellow_bed occupied true|false
+D yellow_bed part head|foot
+V yellow_bed facing=north,occupied=false,part=foot
+B lime_bed 1811 1826 1814
+D lime_bed facing north|south|west|east
+D lime_bed occupied true|false
+D lime_bed part head|foot
+V lime_bed facing=north,occupied=false,part=foot
+B pink_bed 1827 1842 1830
+D pink_bed facing north|south|west|east
+D pink_bed occupied true|false
+D pink_bed part head|foot
+V pink_bed facing=north,occupied=false,part=foot
+B gray_bed 1843 1858 1846
+D gray_bed facing north|south|west|east
+D gray_bed occupied true|false
+D gray_bed part head|foot
+V gray_bed facing=north,occupied=false,part=foot
+B light_gray_bed 1859 1874 1862
+D light_gray_bed facing north|south|west|east
+D light_gray_bed occupied true|false
+D light_gray_bed part head|foot
+V light_gray_bed facing=north,occupied=false,part=foot
+B cyan_bed 1875 1890 1878
+D cyan_bed facing north|south|west|east
+D cyan_bed occupied true|false
+D cyan_bed part head|foot
+V cyan_bed facing=north,occupied=false,part=foot
+B purple_bed 1891 1906 1894
+D purple_bed facing north|south|west|east
+D purple_bed occupied true|false
+D purple_bed part head|foot
+V purple_bed facing=north,occupied=false,part=foot
+B blue_bed 1907 1922 1910
+D blue_bed facing north|south|west|east
+D blue_bed occupied true|false
+D blue_bed part head|foot
+V blue_bed facing=north,occupied=false,part=foot
+B brown_bed 1923 1938 1926
+D brown_bed facing north|south|west|east
+D brown_bed occupied true|false
+D brown_bed part head|foot
+V brown_bed facing=north,occupied=false,part=foot
+B green_bed 1939 1954 1942
+D green_bed facing north|south|west|east
+D green_bed occupied true|false
+D green_bed part head|foot
+V green_bed facing=north,occupied=false,part=foot
+B red_bed 1955 1970 1958
+D red_bed facing north|south|west|east
+D red_bed occupied true|false
+D red_bed part head|foot
+V red_bed facing=north,occupied=false,part=foot
+B black_bed 1971 1986 1974
+D black_bed facing north|south|west|east
+D black_bed occupied true|false
+D black_bed part head|foot
+V black_bed facing=north,occupied=false,part=foot
+B powered_rail 1987 2010 2000
+D powered_rail powered true|false
+D powered_rail shape north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south
+D powered_rail waterlogged true|false
+V powered_rail powered=false,shape=north_south,waterlogged=false
+B detector_rail 2011 2034 2024
+D detector_rail powered true|false
+D detector_rail shape north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south
+D detector_rail waterlogged true|false
+V detector_rail powered=false,shape=north_south,waterlogged=false
+B sticky_piston 2035 2046 2041
+D sticky_piston extended true|false
+D sticky_piston facing north|east|south|west|up|down
+V sticky_piston extended=false,facing=north
+B cobweb 2047 2047 2047
+V cobweb 
+B short_grass 2048 2048 2048
+V short_grass 
+B fern 2049 2049 2049
+V fern 
+B dead_bush 2050 2050 2050
+V dead_bush 
+B bush 2051 2051 2051
+V bush 
+B short_dry_grass 2052 2052 2052
+V short_dry_grass 
+B tall_dry_grass 2053 2053 2053
+V tall_dry_grass 
+B seagrass 2054 2054 2054
+V seagrass 
+B tall_seagrass 2055 2056 2056
+D tall_seagrass half upper|lower
+V tall_seagrass half=lower
+B piston 2057 2068 2063
+D piston extended true|false
+D piston facing north|east|south|west|up|down
+V piston extended=false,facing=north
+B piston_head 2069 2092 2071
+D piston_head facing north|east|south|west|up|down
+D piston_head short true|false
+D piston_head type normal|sticky
+V piston_head facing=north,short=false,type=normal
+B white_wool 2093 2093 2093
+V white_wool 
+B orange_wool 2094 2094 2094
+V orange_wool 
+B magenta_wool 2095 2095 2095
+V magenta_wool 
+B light_blue_wool 2096 2096 2096
+V light_blue_wool 
+B yellow_wool 2097 2097 2097
+V yellow_wool 
+B lime_wool 2098 2098 2098
+V lime_wool 
+B pink_wool 2099 2099 2099
+V pink_wool 
+B gray_wool 2100 2100 2100
+V gray_wool 
+B light_gray_wool 2101 2101 2101
+V light_gray_wool 
+B cyan_wool 2102 2102 2102
+V cyan_wool 
+B purple_wool 2103 2103 2103
+V purple_wool 
+B blue_wool 2104 2104 2104
+V blue_wool 
+B brown_wool 2105 2105 2105
+V brown_wool 
+B green_wool 2106 2106 2106
+V green_wool 
+B red_wool 2107 2107 2107
+V red_wool 
+B black_wool 2108 2108 2108
+V black_wool 
+B moving_piston 2109 2120 2109
+D moving_piston facing north|east|south|west|up|down
+D moving_piston type normal|sticky
+V moving_piston facing=north,type=normal
+B dandelion 2121 2121 2121
+V dandelion 
+B torchflower 2122 2122 2122
+V torchflower 
+B poppy 2123 2123 2123
+V poppy 
+B blue_orchid 2124 2124 2124
+V blue_orchid 
+B allium 2125 2125 2125
+V allium 
+B azure_bluet 2126 2126 2126
+V azure_bluet 
+B red_tulip 2127 2127 2127
+V red_tulip 
+B orange_tulip 2128 2128 2128
+V orange_tulip 
+B white_tulip 2129 2129 2129
+V white_tulip 
+B pink_tulip 2130 2130 2130
+V pink_tulip 
+B oxeye_daisy 2131 2131 2131
+V oxeye_daisy 
+B cornflower 2132 2132 2132
+V cornflower 
+B wither_rose 2133 2133 2133
+V wither_rose 
+B lily_of_the_valley 2134 2134 2134
+V lily_of_the_valley 
+B brown_mushroom 2135 2135 2135
+V brown_mushroom 
+B red_mushroom 2136 2136 2136
+V red_mushroom 
+B gold_block 2137 2137 2137
+V gold_block 
+B iron_block 2138 2138 2138
+V iron_block 
+B bricks 2139 2139 2139
+V bricks 
+B tnt 2140 2141 2141
+D tnt unstable true|false
+V tnt unstable=false
+B bookshelf 2142 2142 2142
+V bookshelf 
+B chiseled_bookshelf 2143 2398 2206
+D chiseled_bookshelf facing north|south|west|east
+D chiseled_bookshelf slot_0_occupied true|false
+D chiseled_bookshelf slot_1_occupied true|false
+D chiseled_bookshelf slot_2_occupied true|false
+D chiseled_bookshelf slot_3_occupied true|false
+D chiseled_bookshelf slot_4_occupied true|false
+D chiseled_bookshelf slot_5_occupied true|false
+V chiseled_bookshelf facing=north,slot_0_occupied=false,slot_1_occupied=false,slot_2_occupied=false,slot_3_occupied=false,slot_4_occupied=false,slot_5_occupied=false
+B acacia_shelf 2399 2462 2408
+D acacia_shelf facing north|south|west|east
+D acacia_shelf powered true|false
+D acacia_shelf side_chain unconnected|right|center|left
+D acacia_shelf waterlogged true|false
+V acacia_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B bamboo_shelf 2463 2526 2472
+D bamboo_shelf facing north|south|west|east
+D bamboo_shelf powered true|false
+D bamboo_shelf side_chain unconnected|right|center|left
+D bamboo_shelf waterlogged true|false
+V bamboo_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B birch_shelf 2527 2590 2536
+D birch_shelf facing north|south|west|east
+D birch_shelf powered true|false
+D birch_shelf side_chain unconnected|right|center|left
+D birch_shelf waterlogged true|false
+V birch_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B cherry_shelf 2591 2654 2600
+D cherry_shelf facing north|south|west|east
+D cherry_shelf powered true|false
+D cherry_shelf side_chain unconnected|right|center|left
+D cherry_shelf waterlogged true|false
+V cherry_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B crimson_shelf 2655 2718 2664
+D crimson_shelf facing north|south|west|east
+D crimson_shelf powered true|false
+D crimson_shelf side_chain unconnected|right|center|left
+D crimson_shelf waterlogged true|false
+V crimson_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B dark_oak_shelf 2719 2782 2728
+D dark_oak_shelf facing north|south|west|east
+D dark_oak_shelf powered true|false
+D dark_oak_shelf side_chain unconnected|right|center|left
+D dark_oak_shelf waterlogged true|false
+V dark_oak_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B jungle_shelf 2783 2846 2792
+D jungle_shelf facing north|south|west|east
+D jungle_shelf powered true|false
+D jungle_shelf side_chain unconnected|right|center|left
+D jungle_shelf waterlogged true|false
+V jungle_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B mangrove_shelf 2847 2910 2856
+D mangrove_shelf facing north|south|west|east
+D mangrove_shelf powered true|false
+D mangrove_shelf side_chain unconnected|right|center|left
+D mangrove_shelf waterlogged true|false
+V mangrove_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B oak_shelf 2911 2974 2920
+D oak_shelf facing north|south|west|east
+D oak_shelf powered true|false
+D oak_shelf side_chain unconnected|right|center|left
+D oak_shelf waterlogged true|false
+V oak_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B pale_oak_shelf 2975 3038 2984
+D pale_oak_shelf facing north|south|west|east
+D pale_oak_shelf powered true|false
+D pale_oak_shelf side_chain unconnected|right|center|left
+D pale_oak_shelf waterlogged true|false
+V pale_oak_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B spruce_shelf 3039 3102 3048
+D spruce_shelf facing north|south|west|east
+D spruce_shelf powered true|false
+D spruce_shelf side_chain unconnected|right|center|left
+D spruce_shelf waterlogged true|false
+V spruce_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B warped_shelf 3103 3166 3112
+D warped_shelf facing north|south|west|east
+D warped_shelf powered true|false
+D warped_shelf side_chain unconnected|right|center|left
+D warped_shelf waterlogged true|false
+V warped_shelf facing=north,powered=false,side_chain=unconnected,waterlogged=false
+B mossy_cobblestone 3167 3167 3167
+V mossy_cobblestone 
+B obsidian 3168 3168 3168
+V obsidian 
+B torch 3169 3169 3169
+V torch 
+B wall_torch 3170 3173 3170
+D wall_torch facing north|south|west|east
+V wall_torch facing=north
+B fire 3174 3685 3205
+D fire age 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D fire east true|false
+D fire north true|false
+D fire south true|false
+D fire up true|false
+D fire west true|false
+V fire age=0,east=false,north=false,south=false,up=false,west=false
+B soul_fire 3686 3686 3686
+V soul_fire 
+B spawner 3687 3687 3687
+V spawner 
+B creaking_heart 3688 3705 3695
+D creaking_heart axis x|y|z
+D creaking_heart creaking_heart_state uprooted|dormant|awake
+D creaking_heart natural true|false
+V creaking_heart axis=y,creaking_heart_state=uprooted,natural=false
+B oak_stairs 3706 3785 3717
+D oak_stairs facing north|south|west|east
+D oak_stairs half top|bottom
+D oak_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D oak_stairs waterlogged true|false
+V oak_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B chest 3786 3809 3787
+D chest facing north|south|west|east
+D chest type single|left|right
+D chest waterlogged true|false
+V chest facing=north,type=single,waterlogged=false
+B redstone_wire 3810 5105 4970
+D redstone_wire east up|side|none
+D redstone_wire north up|side|none
+D redstone_wire power 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D redstone_wire south up|side|none
+D redstone_wire west up|side|none
+V redstone_wire east=none,north=none,power=0,south=none,west=none
+B diamond_ore 5106 5106 5106
+V diamond_ore 
+B deepslate_diamond_ore 5107 5107 5107
+V deepslate_diamond_ore 
+B diamond_block 5108 5108 5108
+V diamond_block 
+B crafting_table 5109 5109 5109
+V crafting_table 
+B wheat 5110 5117 5110
+D wheat age 0|1|2|3|4|5|6|7
+V wheat age=0
+B farmland 5118 5125 5118
+D farmland moisture 0|1|2|3|4|5|6|7
+V farmland moisture=0
+B furnace 5126 5133 5127
+D furnace facing north|south|west|east
+D furnace lit true|false
+V furnace facing=north,lit=false
+B oak_sign 5134 5165 5135
+D oak_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D oak_sign waterlogged true|false
+V oak_sign rotation=0,waterlogged=false
+B spruce_sign 5166 5197 5167
+D spruce_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D spruce_sign waterlogged true|false
+V spruce_sign rotation=0,waterlogged=false
+B birch_sign 5198 5229 5199
+D birch_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D birch_sign waterlogged true|false
+V birch_sign rotation=0,waterlogged=false
+B acacia_sign 5230 5261 5231
+D acacia_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D acacia_sign waterlogged true|false
+V acacia_sign rotation=0,waterlogged=false
+B cherry_sign 5262 5293 5263
+D cherry_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D cherry_sign waterlogged true|false
+V cherry_sign rotation=0,waterlogged=false
+B jungle_sign 5294 5325 5295
+D jungle_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D jungle_sign waterlogged true|false
+V jungle_sign rotation=0,waterlogged=false
+B dark_oak_sign 5326 5357 5327
+D dark_oak_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D dark_oak_sign waterlogged true|false
+V dark_oak_sign rotation=0,waterlogged=false
+B pale_oak_sign 5358 5389 5359
+D pale_oak_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D pale_oak_sign waterlogged true|false
+V pale_oak_sign rotation=0,waterlogged=false
+B mangrove_sign 5390 5421 5391
+D mangrove_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D mangrove_sign waterlogged true|false
+V mangrove_sign rotation=0,waterlogged=false
+B bamboo_sign 5422 5453 5423
+D bamboo_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D bamboo_sign waterlogged true|false
+V bamboo_sign rotation=0,waterlogged=false
+B oak_door 5454 5517 5465
+D oak_door facing north|south|west|east
+D oak_door half upper|lower
+D oak_door hinge left|right
+D oak_door open true|false
+D oak_door powered true|false
+V oak_door facing=north,half=lower,hinge=left,open=false,powered=false
+B ladder 5518 5525 5519
+D ladder facing north|south|west|east
+D ladder waterlogged true|false
+V ladder facing=north,waterlogged=false
+B rail 5526 5545 5527
+D rail shape north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south|south_east|south_west|north_west|north_east
+D rail waterlogged true|false
+V rail shape=north_south,waterlogged=false
+B cobblestone_stairs 5546 5625 5557
+D cobblestone_stairs facing north|south|west|east
+D cobblestone_stairs half top|bottom
+D cobblestone_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D cobblestone_stairs waterlogged true|false
+V cobblestone_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B oak_wall_sign 5626 5633 5627
+D oak_wall_sign facing north|south|west|east
+D oak_wall_sign waterlogged true|false
+V oak_wall_sign facing=north,waterlogged=false
+B spruce_wall_sign 5634 5641 5635
+D spruce_wall_sign facing north|south|west|east
+D spruce_wall_sign waterlogged true|false
+V spruce_wall_sign facing=north,waterlogged=false
+B birch_wall_sign 5642 5649 5643
+D birch_wall_sign facing north|south|west|east
+D birch_wall_sign waterlogged true|false
+V birch_wall_sign facing=north,waterlogged=false
+B acacia_wall_sign 5650 5657 5651
+D acacia_wall_sign facing north|south|west|east
+D acacia_wall_sign waterlogged true|false
+V acacia_wall_sign facing=north,waterlogged=false
+B cherry_wall_sign 5658 5665 5659
+D cherry_wall_sign facing north|south|west|east
+D cherry_wall_sign waterlogged true|false
+V cherry_wall_sign facing=north,waterlogged=false
+B jungle_wall_sign 5666 5673 5667
+D jungle_wall_sign facing north|south|west|east
+D jungle_wall_sign waterlogged true|false
+V jungle_wall_sign facing=north,waterlogged=false
+B dark_oak_wall_sign 5674 5681 5675
+D dark_oak_wall_sign facing north|south|west|east
+D dark_oak_wall_sign waterlogged true|false
+V dark_oak_wall_sign facing=north,waterlogged=false
+B pale_oak_wall_sign 5682 5689 5683
+D pale_oak_wall_sign facing north|south|west|east
+D pale_oak_wall_sign waterlogged true|false
+V pale_oak_wall_sign facing=north,waterlogged=false
+B mangrove_wall_sign 5690 5697 5691
+D mangrove_wall_sign facing north|south|west|east
+D mangrove_wall_sign waterlogged true|false
+V mangrove_wall_sign facing=north,waterlogged=false
+B bamboo_wall_sign 5698 5705 5699
+D bamboo_wall_sign facing north|south|west|east
+D bamboo_wall_sign waterlogged true|false
+V bamboo_wall_sign facing=north,waterlogged=false
+B oak_hanging_sign 5706 5769 5739
+D oak_hanging_sign attached true|false
+D oak_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D oak_hanging_sign waterlogged true|false
+V oak_hanging_sign attached=false,rotation=0,waterlogged=false
+B spruce_hanging_sign 5770 5833 5803
+D spruce_hanging_sign attached true|false
+D spruce_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D spruce_hanging_sign waterlogged true|false
+V spruce_hanging_sign attached=false,rotation=0,waterlogged=false
+B birch_hanging_sign 5834 5897 5867
+D birch_hanging_sign attached true|false
+D birch_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D birch_hanging_sign waterlogged true|false
+V birch_hanging_sign attached=false,rotation=0,waterlogged=false
+B acacia_hanging_sign 5898 5961 5931
+D acacia_hanging_sign attached true|false
+D acacia_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D acacia_hanging_sign waterlogged true|false
+V acacia_hanging_sign attached=false,rotation=0,waterlogged=false
+B cherry_hanging_sign 5962 6025 5995
+D cherry_hanging_sign attached true|false
+D cherry_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D cherry_hanging_sign waterlogged true|false
+V cherry_hanging_sign attached=false,rotation=0,waterlogged=false
+B jungle_hanging_sign 6026 6089 6059
+D jungle_hanging_sign attached true|false
+D jungle_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D jungle_hanging_sign waterlogged true|false
+V jungle_hanging_sign attached=false,rotation=0,waterlogged=false
+B dark_oak_hanging_sign 6090 6153 6123
+D dark_oak_hanging_sign attached true|false
+D dark_oak_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D dark_oak_hanging_sign waterlogged true|false
+V dark_oak_hanging_sign attached=false,rotation=0,waterlogged=false
+B pale_oak_hanging_sign 6154 6217 6187
+D pale_oak_hanging_sign attached true|false
+D pale_oak_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D pale_oak_hanging_sign waterlogged true|false
+V pale_oak_hanging_sign attached=false,rotation=0,waterlogged=false
+B crimson_hanging_sign 6218 6281 6251
+D crimson_hanging_sign attached true|false
+D crimson_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D crimson_hanging_sign waterlogged true|false
+V crimson_hanging_sign attached=false,rotation=0,waterlogged=false
+B warped_hanging_sign 6282 6345 6315
+D warped_hanging_sign attached true|false
+D warped_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D warped_hanging_sign waterlogged true|false
+V warped_hanging_sign attached=false,rotation=0,waterlogged=false
+B mangrove_hanging_sign 6346 6409 6379
+D mangrove_hanging_sign attached true|false
+D mangrove_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D mangrove_hanging_sign waterlogged true|false
+V mangrove_hanging_sign attached=false,rotation=0,waterlogged=false
+B bamboo_hanging_sign 6410 6473 6443
+D bamboo_hanging_sign attached true|false
+D bamboo_hanging_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D bamboo_hanging_sign waterlogged true|false
+V bamboo_hanging_sign attached=false,rotation=0,waterlogged=false
+B oak_wall_hanging_sign 6474 6481 6475
+D oak_wall_hanging_sign facing north|south|west|east
+D oak_wall_hanging_sign waterlogged true|false
+V oak_wall_hanging_sign facing=north,waterlogged=false
+B spruce_wall_hanging_sign 6482 6489 6483
+D spruce_wall_hanging_sign facing north|south|west|east
+D spruce_wall_hanging_sign waterlogged true|false
+V spruce_wall_hanging_sign facing=north,waterlogged=false
+B birch_wall_hanging_sign 6490 6497 6491
+D birch_wall_hanging_sign facing north|south|west|east
+D birch_wall_hanging_sign waterlogged true|false
+V birch_wall_hanging_sign facing=north,waterlogged=false
+B acacia_wall_hanging_sign 6498 6505 6499
+D acacia_wall_hanging_sign facing north|south|west|east
+D acacia_wall_hanging_sign waterlogged true|false
+V acacia_wall_hanging_sign facing=north,waterlogged=false
+B cherry_wall_hanging_sign 6506 6513 6507
+D cherry_wall_hanging_sign facing north|south|west|east
+D cherry_wall_hanging_sign waterlogged true|false
+V cherry_wall_hanging_sign facing=north,waterlogged=false
+B jungle_wall_hanging_sign 6514 6521 6515
+D jungle_wall_hanging_sign facing north|south|west|east
+D jungle_wall_hanging_sign waterlogged true|false
+V jungle_wall_hanging_sign facing=north,waterlogged=false
+B dark_oak_wall_hanging_sign 6522 6529 6523
+D dark_oak_wall_hanging_sign facing north|south|west|east
+D dark_oak_wall_hanging_sign waterlogged true|false
+V dark_oak_wall_hanging_sign facing=north,waterlogged=false
+B pale_oak_wall_hanging_sign 6530 6537 6531
+D pale_oak_wall_hanging_sign facing north|south|west|east
+D pale_oak_wall_hanging_sign waterlogged true|false
+V pale_oak_wall_hanging_sign facing=north,waterlogged=false
+B mangrove_wall_hanging_sign 6538 6545 6539
+D mangrove_wall_hanging_sign facing north|south|west|east
+D mangrove_wall_hanging_sign waterlogged true|false
+V mangrove_wall_hanging_sign facing=north,waterlogged=false
+B crimson_wall_hanging_sign 6546 6553 6547
+D crimson_wall_hanging_sign facing north|south|west|east
+D crimson_wall_hanging_sign waterlogged true|false
+V crimson_wall_hanging_sign facing=north,waterlogged=false
+B warped_wall_hanging_sign 6554 6561 6555
+D warped_wall_hanging_sign facing north|south|west|east
+D warped_wall_hanging_sign waterlogged true|false
+V warped_wall_hanging_sign facing=north,waterlogged=false
+B bamboo_wall_hanging_sign 6562 6569 6563
+D bamboo_wall_hanging_sign facing north|south|west|east
+D bamboo_wall_hanging_sign waterlogged true|false
+V bamboo_wall_hanging_sign facing=north,waterlogged=false
+B lever 6570 6593 6579
+D lever face floor|wall|ceiling
+D lever facing north|south|west|east
+D lever powered true|false
+V lever face=wall,facing=north,powered=false
+B stone_pressure_plate 6594 6595 6595
+D stone_pressure_plate powered true|false
+V stone_pressure_plate powered=false
+B iron_door 6596 6659 6607
+D iron_door facing north|south|west|east
+D iron_door half upper|lower
+D iron_door hinge left|right
+D iron_door open true|false
+D iron_door powered true|false
+V iron_door facing=north,half=lower,hinge=left,open=false,powered=false
+B oak_pressure_plate 6660 6661 6661
+D oak_pressure_plate powered true|false
+V oak_pressure_plate powered=false
+B spruce_pressure_plate 6662 6663 6663
+D spruce_pressure_plate powered true|false
+V spruce_pressure_plate powered=false
+B birch_pressure_plate 6664 6665 6665
+D birch_pressure_plate powered true|false
+V birch_pressure_plate powered=false
+B jungle_pressure_plate 6666 6667 6667
+D jungle_pressure_plate powered true|false
+V jungle_pressure_plate powered=false
+B acacia_pressure_plate 6668 6669 6669
+D acacia_pressure_plate powered true|false
+V acacia_pressure_plate powered=false
+B cherry_pressure_plate 6670 6671 6671
+D cherry_pressure_plate powered true|false
+V cherry_pressure_plate powered=false
+B dark_oak_pressure_plate 6672 6673 6673
+D dark_oak_pressure_plate powered true|false
+V dark_oak_pressure_plate powered=false
+B pale_oak_pressure_plate 6674 6675 6675
+D pale_oak_pressure_plate powered true|false
+V pale_oak_pressure_plate powered=false
+B mangrove_pressure_plate 6676 6677 6677
+D mangrove_pressure_plate powered true|false
+V mangrove_pressure_plate powered=false
+B bamboo_pressure_plate 6678 6679 6679
+D bamboo_pressure_plate powered true|false
+V bamboo_pressure_plate powered=false
+B redstone_ore 6680 6681 6681
+D redstone_ore lit true|false
+V redstone_ore lit=false
+B deepslate_redstone_ore 6682 6683 6683
+D deepslate_redstone_ore lit true|false
+V deepslate_redstone_ore lit=false
+B redstone_torch 6684 6685 6684
+D redstone_torch lit true|false
+V redstone_torch lit=true
+B redstone_wall_torch 6686 6693 6686
+D redstone_wall_torch facing north|south|west|east
+D redstone_wall_torch lit true|false
+V redstone_wall_torch facing=north,lit=true
+B stone_button 6694 6717 6703
+D stone_button face floor|wall|ceiling
+D stone_button facing north|south|west|east
+D stone_button powered true|false
+V stone_button face=wall,facing=north,powered=false
+B snow 6718 6725 6718
+D snow layers 1|2|3|4|5|6|7|8
+V snow layers=1
+B ice 6726 6726 6726
+V ice 
+B snow_block 6727 6727 6727
+V snow_block 
+B cactus 6728 6743 6728
+D cactus age 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V cactus age=0
+B cactus_flower 6744 6744 6744
+V cactus_flower 
+B clay 6745 6745 6745
+V clay 
+B sugar_cane 6746 6761 6746
+D sugar_cane age 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V sugar_cane age=0
+B jukebox 6762 6763 6763
+D jukebox has_record true|false
+V jukebox has_record=false
+B oak_fence 6764 6795 6795
+D oak_fence east true|false
+D oak_fence north true|false
+D oak_fence south true|false
+D oak_fence waterlogged true|false
+D oak_fence west true|false
+V oak_fence east=false,north=false,south=false,waterlogged=false,west=false
+B netherrack 6796 6796 6796
+V netherrack 
+B soul_sand 6797 6797 6797
+V soul_sand 
+B soul_soil 6798 6798 6798
+V soul_soil 
+B basalt 6799 6801 6800
+D basalt axis x|y|z
+V basalt axis=y
+B polished_basalt 6802 6804 6803
+D polished_basalt axis x|y|z
+V polished_basalt axis=y
+B soul_torch 6805 6805 6805
+V soul_torch 
+B soul_wall_torch 6806 6809 6806
+D soul_wall_torch facing north|south|west|east
+V soul_wall_torch facing=north
+B copper_torch 6810 6810 6810
+V copper_torch 
+B copper_wall_torch 6811 6814 6811
+D copper_wall_torch facing north|south|west|east
+V copper_wall_torch facing=north
+B glowstone 6815 6815 6815
+V glowstone 
+B nether_portal 6816 6817 6816
+D nether_portal axis x|z
+V nether_portal axis=x
+B carved_pumpkin 6818 6821 6818
+D carved_pumpkin facing north|south|west|east
+V carved_pumpkin facing=north
+B jack_o_lantern 6822 6825 6822
+D jack_o_lantern facing north|south|west|east
+V jack_o_lantern facing=north
+B cake 6826 6832 6826
+D cake bites 0|1|2|3|4|5|6
+V cake bites=0
+B repeater 6833 6896 6836
+D repeater delay 1|2|3|4
+D repeater facing north|south|west|east
+D repeater locked true|false
+D repeater powered true|false
+V repeater delay=1,facing=north,locked=false,powered=false
+B white_stained_glass 6897 6897 6897
+V white_stained_glass 
+B orange_stained_glass 6898 6898 6898
+V orange_stained_glass 
+B magenta_stained_glass 6899 6899 6899
+V magenta_stained_glass 
+B light_blue_stained_glass 6900 6900 6900
+V light_blue_stained_glass 
+B yellow_stained_glass 6901 6901 6901
+V yellow_stained_glass 
+B lime_stained_glass 6902 6902 6902
+V lime_stained_glass 
+B pink_stained_glass 6903 6903 6903
+V pink_stained_glass 
+B gray_stained_glass 6904 6904 6904
+V gray_stained_glass 
+B light_gray_stained_glass 6905 6905 6905
+V light_gray_stained_glass 
+B cyan_stained_glass 6906 6906 6906
+V cyan_stained_glass 
+B purple_stained_glass 6907 6907 6907
+V purple_stained_glass 
+B blue_stained_glass 6908 6908 6908
+V blue_stained_glass 
+B brown_stained_glass 6909 6909 6909
+V brown_stained_glass 
+B green_stained_glass 6910 6910 6910
+V green_stained_glass 
+B red_stained_glass 6911 6911 6911
+V red_stained_glass 
+B black_stained_glass 6912 6912 6912
+V black_stained_glass 
+B oak_trapdoor 6913 6976 6928
+D oak_trapdoor facing north|south|west|east
+D oak_trapdoor half top|bottom
+D oak_trapdoor open true|false
+D oak_trapdoor powered true|false
+D oak_trapdoor waterlogged true|false
+V oak_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B spruce_trapdoor 6977 7040 6992
+D spruce_trapdoor facing north|south|west|east
+D spruce_trapdoor half top|bottom
+D spruce_trapdoor open true|false
+D spruce_trapdoor powered true|false
+D spruce_trapdoor waterlogged true|false
+V spruce_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B birch_trapdoor 7041 7104 7056
+D birch_trapdoor facing north|south|west|east
+D birch_trapdoor half top|bottom
+D birch_trapdoor open true|false
+D birch_trapdoor powered true|false
+D birch_trapdoor waterlogged true|false
+V birch_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B jungle_trapdoor 7105 7168 7120
+D jungle_trapdoor facing north|south|west|east
+D jungle_trapdoor half top|bottom
+D jungle_trapdoor open true|false
+D jungle_trapdoor powered true|false
+D jungle_trapdoor waterlogged true|false
+V jungle_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B acacia_trapdoor 7169 7232 7184
+D acacia_trapdoor facing north|south|west|east
+D acacia_trapdoor half top|bottom
+D acacia_trapdoor open true|false
+D acacia_trapdoor powered true|false
+D acacia_trapdoor waterlogged true|false
+V acacia_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B cherry_trapdoor 7233 7296 7248
+D cherry_trapdoor facing north|south|west|east
+D cherry_trapdoor half top|bottom
+D cherry_trapdoor open true|false
+D cherry_trapdoor powered true|false
+D cherry_trapdoor waterlogged true|false
+V cherry_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B dark_oak_trapdoor 7297 7360 7312
+D dark_oak_trapdoor facing north|south|west|east
+D dark_oak_trapdoor half top|bottom
+D dark_oak_trapdoor open true|false
+D dark_oak_trapdoor powered true|false
+D dark_oak_trapdoor waterlogged true|false
+V dark_oak_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B pale_oak_trapdoor 7361 7424 7376
+D pale_oak_trapdoor facing north|south|west|east
+D pale_oak_trapdoor half top|bottom
+D pale_oak_trapdoor open true|false
+D pale_oak_trapdoor powered true|false
+D pale_oak_trapdoor waterlogged true|false
+V pale_oak_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B mangrove_trapdoor 7425 7488 7440
+D mangrove_trapdoor facing north|south|west|east
+D mangrove_trapdoor half top|bottom
+D mangrove_trapdoor open true|false
+D mangrove_trapdoor powered true|false
+D mangrove_trapdoor waterlogged true|false
+V mangrove_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B bamboo_trapdoor 7489 7552 7504
+D bamboo_trapdoor facing north|south|west|east
+D bamboo_trapdoor half top|bottom
+D bamboo_trapdoor open true|false
+D bamboo_trapdoor powered true|false
+D bamboo_trapdoor waterlogged true|false
+V bamboo_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B stone_bricks 7553 7553 7553
+V stone_bricks 
+B mossy_stone_bricks 7554 7554 7554
+V mossy_stone_bricks 
+B cracked_stone_bricks 7555 7555 7555
+V cracked_stone_bricks 
+B chiseled_stone_bricks 7556 7556 7556
+V chiseled_stone_bricks 
+B packed_mud 7557 7557 7557
+V packed_mud 
+B mud_bricks 7558 7558 7558
+V mud_bricks 
+B infested_stone 7559 7559 7559
+V infested_stone 
+B infested_cobblestone 7560 7560 7560
+V infested_cobblestone 
+B infested_stone_bricks 7561 7561 7561
+V infested_stone_bricks 
+B infested_mossy_stone_bricks 7562 7562 7562
+V infested_mossy_stone_bricks 
+B infested_cracked_stone_bricks 7563 7563 7563
+V infested_cracked_stone_bricks 
+B infested_chiseled_stone_bricks 7564 7564 7564
+V infested_chiseled_stone_bricks 
+B brown_mushroom_block 7565 7628 7565
+D brown_mushroom_block down true|false
+D brown_mushroom_block east true|false
+D brown_mushroom_block north true|false
+D brown_mushroom_block south true|false
+D brown_mushroom_block up true|false
+D brown_mushroom_block west true|false
+V brown_mushroom_block down=true,east=true,north=true,south=true,up=true,west=true
+B red_mushroom_block 7629 7692 7629
+D red_mushroom_block down true|false
+D red_mushroom_block east true|false
+D red_mushroom_block north true|false
+D red_mushroom_block south true|false
+D red_mushroom_block up true|false
+D red_mushroom_block west true|false
+V red_mushroom_block down=true,east=true,north=true,south=true,up=true,west=true
+B mushroom_stem 7693 7756 7693
+D mushroom_stem down true|false
+D mushroom_stem east true|false
+D mushroom_stem north true|false
+D mushroom_stem south true|false
+D mushroom_stem up true|false
+D mushroom_stem west true|false
+V mushroom_stem down=true,east=true,north=true,south=true,up=true,west=true
+B iron_bars 7757 7788 7788
+D iron_bars east true|false
+D iron_bars north true|false
+D iron_bars south true|false
+D iron_bars waterlogged true|false
+D iron_bars west true|false
+V iron_bars east=false,north=false,south=false,waterlogged=false,west=false
+B copper_bars 7789 7820 7820
+D copper_bars east true|false
+D copper_bars north true|false
+D copper_bars south true|false
+D copper_bars waterlogged true|false
+D copper_bars west true|false
+V copper_bars east=false,north=false,south=false,waterlogged=false,west=false
+B exposed_copper_bars 7821 7852 7852
+D exposed_copper_bars east true|false
+D exposed_copper_bars north true|false
+D exposed_copper_bars south true|false
+D exposed_copper_bars waterlogged true|false
+D exposed_copper_bars west true|false
+V exposed_copper_bars east=false,north=false,south=false,waterlogged=false,west=false
+B weathered_copper_bars 7853 7884 7884
+D weathered_copper_bars east true|false
+D weathered_copper_bars north true|false
+D weathered_copper_bars south true|false
+D weathered_copper_bars waterlogged true|false
+D weathered_copper_bars west true|false
+V weathered_copper_bars east=false,north=false,south=false,waterlogged=false,west=false
+B oxidized_copper_bars 7885 7916 7916
+D oxidized_copper_bars east true|false
+D oxidized_copper_bars north true|false
+D oxidized_copper_bars south true|false
+D oxidized_copper_bars waterlogged true|false
+D oxidized_copper_bars west true|false
+V oxidized_copper_bars east=false,north=false,south=false,waterlogged=false,west=false
+B waxed_copper_bars 7917 7948 7948
+D waxed_copper_bars east true|false
+D waxed_copper_bars north true|false
+D waxed_copper_bars south true|false
+D waxed_copper_bars waterlogged true|false
+D waxed_copper_bars west true|false
+V waxed_copper_bars east=false,north=false,south=false,waterlogged=false,west=false
+B waxed_exposed_copper_bars 7949 7980 7980
+D waxed_exposed_copper_bars east true|false
+D waxed_exposed_copper_bars north true|false
+D waxed_exposed_copper_bars south true|false
+D waxed_exposed_copper_bars waterlogged true|false
+D waxed_exposed_copper_bars west true|false
+V waxed_exposed_copper_bars east=false,north=false,south=false,waterlogged=false,west=false
+B waxed_weathered_copper_bars 7981 8012 8012
+D waxed_weathered_copper_bars east true|false
+D waxed_weathered_copper_bars north true|false
+D waxed_weathered_copper_bars south true|false
+D waxed_weathered_copper_bars waterlogged true|false
+D waxed_weathered_copper_bars west true|false
+V waxed_weathered_copper_bars east=false,north=false,south=false,waterlogged=false,west=false
+B waxed_oxidized_copper_bars 8013 8044 8044
+D waxed_oxidized_copper_bars east true|false
+D waxed_oxidized_copper_bars north true|false
+D waxed_oxidized_copper_bars south true|false
+D waxed_oxidized_copper_bars waterlogged true|false
+D waxed_oxidized_copper_bars west true|false
+V waxed_oxidized_copper_bars east=false,north=false,south=false,waterlogged=false,west=false
+B iron_chain 8045 8050 8048
+D iron_chain axis x|y|z
+D iron_chain waterlogged true|false
+V iron_chain axis=y,waterlogged=false
+B copper_chain 8051 8056 8054
+D copper_chain axis x|y|z
+D copper_chain waterlogged true|false
+V copper_chain axis=y,waterlogged=false
+B exposed_copper_chain 8057 8062 8060
+D exposed_copper_chain axis x|y|z
+D exposed_copper_chain waterlogged true|false
+V exposed_copper_chain axis=y,waterlogged=false
+B weathered_copper_chain 8063 8068 8066
+D weathered_copper_chain axis x|y|z
+D weathered_copper_chain waterlogged true|false
+V weathered_copper_chain axis=y,waterlogged=false
+B oxidized_copper_chain 8069 8074 8072
+D oxidized_copper_chain axis x|y|z
+D oxidized_copper_chain waterlogged true|false
+V oxidized_copper_chain axis=y,waterlogged=false
+B waxed_copper_chain 8075 8080 8078
+D waxed_copper_chain axis x|y|z
+D waxed_copper_chain waterlogged true|false
+V waxed_copper_chain axis=y,waterlogged=false
+B waxed_exposed_copper_chain 8081 8086 8084
+D waxed_exposed_copper_chain axis x|y|z
+D waxed_exposed_copper_chain waterlogged true|false
+V waxed_exposed_copper_chain axis=y,waterlogged=false
+B waxed_weathered_copper_chain 8087 8092 8090
+D waxed_weathered_copper_chain axis x|y|z
+D waxed_weathered_copper_chain waterlogged true|false
+V waxed_weathered_copper_chain axis=y,waterlogged=false
+B waxed_oxidized_copper_chain 8093 8098 8096
+D waxed_oxidized_copper_chain axis x|y|z
+D waxed_oxidized_copper_chain waterlogged true|false
+V waxed_oxidized_copper_chain axis=y,waterlogged=false
+B glass_pane 8099 8130 8130
+D glass_pane east true|false
+D glass_pane north true|false
+D glass_pane south true|false
+D glass_pane waterlogged true|false
+D glass_pane west true|false
+V glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B pumpkin 8131 8131 8131
+V pumpkin 
+B melon 8132 8132 8132
+V melon 
+B attached_pumpkin_stem 8133 8136 8133
+D attached_pumpkin_stem facing north|south|west|east
+V attached_pumpkin_stem facing=north
+B attached_melon_stem 8137 8140 8137
+D attached_melon_stem facing north|south|west|east
+V attached_melon_stem facing=north
+B pumpkin_stem 8141 8148 8141
+D pumpkin_stem age 0|1|2|3|4|5|6|7
+V pumpkin_stem age=0
+B melon_stem 8149 8156 8149
+D melon_stem age 0|1|2|3|4|5|6|7
+V melon_stem age=0
+B vine 8157 8188 8188
+D vine east true|false
+D vine north true|false
+D vine south true|false
+D vine up true|false
+D vine west true|false
+V vine east=false,north=false,south=false,up=false,west=false
+B glow_lichen 8189 8316 8316
+D glow_lichen down true|false
+D glow_lichen east true|false
+D glow_lichen north true|false
+D glow_lichen south true|false
+D glow_lichen up true|false
+D glow_lichen waterlogged true|false
+D glow_lichen west true|false
+V glow_lichen down=false,east=false,north=false,south=false,up=false,waterlogged=false,west=false
+B resin_clump 8317 8444 8444
+D resin_clump down true|false
+D resin_clump east true|false
+D resin_clump north true|false
+D resin_clump south true|false
+D resin_clump up true|false
+D resin_clump waterlogged true|false
+D resin_clump west true|false
+V resin_clump down=false,east=false,north=false,south=false,up=false,waterlogged=false,west=false
+B oak_fence_gate 8445 8476 8452
+D oak_fence_gate facing north|south|west|east
+D oak_fence_gate in_wall true|false
+D oak_fence_gate open true|false
+D oak_fence_gate powered true|false
+V oak_fence_gate facing=north,in_wall=false,open=false,powered=false
+B brick_stairs 8477 8556 8488
+D brick_stairs facing north|south|west|east
+D brick_stairs half top|bottom
+D brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D brick_stairs waterlogged true|false
+V brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B stone_brick_stairs 8557 8636 8568
+D stone_brick_stairs facing north|south|west|east
+D stone_brick_stairs half top|bottom
+D stone_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D stone_brick_stairs waterlogged true|false
+V stone_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B mud_brick_stairs 8637 8716 8648
+D mud_brick_stairs facing north|south|west|east
+D mud_brick_stairs half top|bottom
+D mud_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D mud_brick_stairs waterlogged true|false
+V mud_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B mycelium 8717 8718 8718
+D mycelium snowy true|false
+V mycelium snowy=false
+B lily_pad 8719 8719 8719
+V lily_pad 
+B resin_block 8720 8720 8720
+V resin_block 
+B resin_bricks 8721 8721 8721
+V resin_bricks 
+B resin_brick_stairs 8722 8801 8733
+D resin_brick_stairs facing north|south|west|east
+D resin_brick_stairs half top|bottom
+D resin_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D resin_brick_stairs waterlogged true|false
+V resin_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B resin_brick_slab 8802 8807 8805
+D resin_brick_slab type top|bottom|double
+D resin_brick_slab waterlogged true|false
+V resin_brick_slab type=bottom,waterlogged=false
+B resin_brick_wall 8808 9131 8811
+D resin_brick_wall east none|low|tall
+D resin_brick_wall north none|low|tall
+D resin_brick_wall south none|low|tall
+D resin_brick_wall up true|false
+D resin_brick_wall waterlogged true|false
+D resin_brick_wall west none|low|tall
+V resin_brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B chiseled_resin_bricks 9132 9132 9132
+V chiseled_resin_bricks 
+B nether_bricks 9133 9133 9133
+V nether_bricks 
+B nether_brick_fence 9134 9165 9165
+D nether_brick_fence east true|false
+D nether_brick_fence north true|false
+D nether_brick_fence south true|false
+D nether_brick_fence waterlogged true|false
+D nether_brick_fence west true|false
+V nether_brick_fence east=false,north=false,south=false,waterlogged=false,west=false
+B nether_brick_stairs 9166 9245 9177
+D nether_brick_stairs facing north|south|west|east
+D nether_brick_stairs half top|bottom
+D nether_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D nether_brick_stairs waterlogged true|false
+V nether_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B nether_wart 9246 9249 9246
+D nether_wart age 0|1|2|3
+V nether_wart age=0
+B enchanting_table 9250 9250 9250
+V enchanting_table 
+B brewing_stand 9251 9258 9258
+D brewing_stand has_bottle_0 true|false
+D brewing_stand has_bottle_1 true|false
+D brewing_stand has_bottle_2 true|false
+V brewing_stand has_bottle_0=false,has_bottle_1=false,has_bottle_2=false
+B cauldron 9259 9259 9259
+V cauldron 
+B water_cauldron 9260 9262 9260
+D water_cauldron level 1|2|3
+V water_cauldron level=1
+B lava_cauldron 9263 9263 9263
+V lava_cauldron 
+B powder_snow_cauldron 9264 9266 9264
+D powder_snow_cauldron level 1|2|3
+V powder_snow_cauldron level=1
+B end_portal 9267 9267 9267
+V end_portal 
+B end_portal_frame 9268 9275 9272
+D end_portal_frame eye true|false
+D end_portal_frame facing north|south|west|east
+V end_portal_frame eye=false,facing=north
+B end_stone 9276 9276 9276
+V end_stone 
+B dragon_egg 9277 9277 9277
+V dragon_egg 
+B redstone_lamp 9278 9279 9279
+D redstone_lamp lit true|false
+V redstone_lamp lit=false
+B cocoa 9280 9291 9280
+D cocoa age 0|1|2
+D cocoa facing north|south|west|east
+V cocoa age=0,facing=north
+B sandstone_stairs 9292 9371 9303
+D sandstone_stairs facing north|south|west|east
+D sandstone_stairs half top|bottom
+D sandstone_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D sandstone_stairs waterlogged true|false
+V sandstone_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B emerald_ore 9372 9372 9372
+V emerald_ore 
+B deepslate_emerald_ore 9373 9373 9373
+V deepslate_emerald_ore 
+B ender_chest 9374 9381 9375
+D ender_chest facing north|south|west|east
+D ender_chest waterlogged true|false
+V ender_chest facing=north,waterlogged=false
+B tripwire_hook 9382 9397 9391
+D tripwire_hook attached true|false
+D tripwire_hook facing north|south|west|east
+D tripwire_hook powered true|false
+V tripwire_hook attached=false,facing=north,powered=false
+B tripwire 9398 9525 9525
+D tripwire attached true|false
+D tripwire disarmed true|false
+D tripwire east true|false
+D tripwire north true|false
+D tripwire powered true|false
+D tripwire south true|false
+D tripwire west true|false
+V tripwire attached=false,disarmed=false,east=false,north=false,powered=false,south=false,west=false
+B emerald_block 9526 9526 9526
+V emerald_block 
+B spruce_stairs 9527 9606 9538
+D spruce_stairs facing north|south|west|east
+D spruce_stairs half top|bottom
+D spruce_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D spruce_stairs waterlogged true|false
+V spruce_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B birch_stairs 9607 9686 9618
+D birch_stairs facing north|south|west|east
+D birch_stairs half top|bottom
+D birch_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D birch_stairs waterlogged true|false
+V birch_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B jungle_stairs 9687 9766 9698
+D jungle_stairs facing north|south|west|east
+D jungle_stairs half top|bottom
+D jungle_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D jungle_stairs waterlogged true|false
+V jungle_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B command_block 9767 9778 9773
+D command_block conditional true|false
+D command_block facing north|east|south|west|up|down
+V command_block conditional=false,facing=north
+B beacon 9779 9779 9779
+V beacon 
+B cobblestone_wall 9780 10103 9783
+D cobblestone_wall east none|low|tall
+D cobblestone_wall north none|low|tall
+D cobblestone_wall south none|low|tall
+D cobblestone_wall up true|false
+D cobblestone_wall waterlogged true|false
+D cobblestone_wall west none|low|tall
+V cobblestone_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B mossy_cobblestone_wall 10104 10427 10107
+D mossy_cobblestone_wall east none|low|tall
+D mossy_cobblestone_wall north none|low|tall
+D mossy_cobblestone_wall south none|low|tall
+D mossy_cobblestone_wall up true|false
+D mossy_cobblestone_wall waterlogged true|false
+D mossy_cobblestone_wall west none|low|tall
+V mossy_cobblestone_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B flower_pot 10428 10428 10428
+V flower_pot 
+B potted_torchflower 10429 10429 10429
+V potted_torchflower 
+B potted_oak_sapling 10430 10430 10430
+V potted_oak_sapling 
+B potted_spruce_sapling 10431 10431 10431
+V potted_spruce_sapling 
+B potted_birch_sapling 10432 10432 10432
+V potted_birch_sapling 
+B potted_jungle_sapling 10433 10433 10433
+V potted_jungle_sapling 
+B potted_acacia_sapling 10434 10434 10434
+V potted_acacia_sapling 
+B potted_cherry_sapling 10435 10435 10435
+V potted_cherry_sapling 
+B potted_dark_oak_sapling 10436 10436 10436
+V potted_dark_oak_sapling 
+B potted_pale_oak_sapling 10437 10437 10437
+V potted_pale_oak_sapling 
+B potted_mangrove_propagule 10438 10438 10438
+V potted_mangrove_propagule 
+B potted_fern 10439 10439 10439
+V potted_fern 
+B potted_dandelion 10440 10440 10440
+V potted_dandelion 
+B potted_poppy 10441 10441 10441
+V potted_poppy 
+B potted_blue_orchid 10442 10442 10442
+V potted_blue_orchid 
+B potted_allium 10443 10443 10443
+V potted_allium 
+B potted_azure_bluet 10444 10444 10444
+V potted_azure_bluet 
+B potted_red_tulip 10445 10445 10445
+V potted_red_tulip 
+B potted_orange_tulip 10446 10446 10446
+V potted_orange_tulip 
+B potted_white_tulip 10447 10447 10447
+V potted_white_tulip 
+B potted_pink_tulip 10448 10448 10448
+V potted_pink_tulip 
+B potted_oxeye_daisy 10449 10449 10449
+V potted_oxeye_daisy 
+B potted_cornflower 10450 10450 10450
+V potted_cornflower 
+B potted_lily_of_the_valley 10451 10451 10451
+V potted_lily_of_the_valley 
+B potted_wither_rose 10452 10452 10452
+V potted_wither_rose 
+B potted_red_mushroom 10453 10453 10453
+V potted_red_mushroom 
+B potted_brown_mushroom 10454 10454 10454
+V potted_brown_mushroom 
+B potted_dead_bush 10455 10455 10455
+V potted_dead_bush 
+B potted_cactus 10456 10456 10456
+V potted_cactus 
+B carrots 10457 10464 10457
+D carrots age 0|1|2|3|4|5|6|7
+V carrots age=0
+B potatoes 10465 10472 10465
+D potatoes age 0|1|2|3|4|5|6|7
+V potatoes age=0
+B oak_button 10473 10496 10482
+D oak_button face floor|wall|ceiling
+D oak_button facing north|south|west|east
+D oak_button powered true|false
+V oak_button face=wall,facing=north,powered=false
+B spruce_button 10497 10520 10506
+D spruce_button face floor|wall|ceiling
+D spruce_button facing north|south|west|east
+D spruce_button powered true|false
+V spruce_button face=wall,facing=north,powered=false
+B birch_button 10521 10544 10530
+D birch_button face floor|wall|ceiling
+D birch_button facing north|south|west|east
+D birch_button powered true|false
+V birch_button face=wall,facing=north,powered=false
+B jungle_button 10545 10568 10554
+D jungle_button face floor|wall|ceiling
+D jungle_button facing north|south|west|east
+D jungle_button powered true|false
+V jungle_button face=wall,facing=north,powered=false
+B acacia_button 10569 10592 10578
+D acacia_button face floor|wall|ceiling
+D acacia_button facing north|south|west|east
+D acacia_button powered true|false
+V acacia_button face=wall,facing=north,powered=false
+B cherry_button 10593 10616 10602
+D cherry_button face floor|wall|ceiling
+D cherry_button facing north|south|west|east
+D cherry_button powered true|false
+V cherry_button face=wall,facing=north,powered=false
+B dark_oak_button 10617 10640 10626
+D dark_oak_button face floor|wall|ceiling
+D dark_oak_button facing north|south|west|east
+D dark_oak_button powered true|false
+V dark_oak_button face=wall,facing=north,powered=false
+B pale_oak_button 10641 10664 10650
+D pale_oak_button face floor|wall|ceiling
+D pale_oak_button facing north|south|west|east
+D pale_oak_button powered true|false
+V pale_oak_button face=wall,facing=north,powered=false
+B mangrove_button 10665 10688 10674
+D mangrove_button face floor|wall|ceiling
+D mangrove_button facing north|south|west|east
+D mangrove_button powered true|false
+V mangrove_button face=wall,facing=north,powered=false
+B bamboo_button 10689 10712 10698
+D bamboo_button face floor|wall|ceiling
+D bamboo_button facing north|south|west|east
+D bamboo_button powered true|false
+V bamboo_button face=wall,facing=north,powered=false
+B skeleton_skull 10713 10744 10729
+D skeleton_skull powered true|false
+D skeleton_skull rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V skeleton_skull powered=false,rotation=0
+B skeleton_wall_skull 10745 10752 10746
+D skeleton_wall_skull facing north|south|west|east
+D skeleton_wall_skull powered true|false
+V skeleton_wall_skull facing=north,powered=false
+B wither_skeleton_skull 10753 10784 10769
+D wither_skeleton_skull powered true|false
+D wither_skeleton_skull rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V wither_skeleton_skull powered=false,rotation=0
+B wither_skeleton_wall_skull 10785 10792 10786
+D wither_skeleton_wall_skull facing north|south|west|east
+D wither_skeleton_wall_skull powered true|false
+V wither_skeleton_wall_skull facing=north,powered=false
+B zombie_head 10793 10824 10809
+D zombie_head powered true|false
+D zombie_head rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V zombie_head powered=false,rotation=0
+B zombie_wall_head 10825 10832 10826
+D zombie_wall_head facing north|south|west|east
+D zombie_wall_head powered true|false
+V zombie_wall_head facing=north,powered=false
+B player_head 10833 10864 10849
+D player_head powered true|false
+D player_head rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V player_head powered=false,rotation=0
+B player_wall_head 10865 10872 10866
+D player_wall_head facing north|south|west|east
+D player_wall_head powered true|false
+V player_wall_head facing=north,powered=false
+B creeper_head 10873 10904 10889
+D creeper_head powered true|false
+D creeper_head rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V creeper_head powered=false,rotation=0
+B creeper_wall_head 10905 10912 10906
+D creeper_wall_head facing north|south|west|east
+D creeper_wall_head powered true|false
+V creeper_wall_head facing=north,powered=false
+B dragon_head 10913 10944 10929
+D dragon_head powered true|false
+D dragon_head rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V dragon_head powered=false,rotation=0
+B dragon_wall_head 10945 10952 10946
+D dragon_wall_head facing north|south|west|east
+D dragon_wall_head powered true|false
+V dragon_wall_head facing=north,powered=false
+B piglin_head 10953 10984 10969
+D piglin_head powered true|false
+D piglin_head rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V piglin_head powered=false,rotation=0
+B piglin_wall_head 10985 10992 10986
+D piglin_wall_head facing north|south|west|east
+D piglin_wall_head powered true|false
+V piglin_wall_head facing=north,powered=false
+B anvil 10993 10996 10993
+D anvil facing north|south|west|east
+V anvil facing=north
+B chipped_anvil 10997 11000 10997
+D chipped_anvil facing north|south|west|east
+V chipped_anvil facing=north
+B damaged_anvil 11001 11004 11001
+D damaged_anvil facing north|south|west|east
+V damaged_anvil facing=north
+B trapped_chest 11005 11028 11006
+D trapped_chest facing north|south|west|east
+D trapped_chest type single|left|right
+D trapped_chest waterlogged true|false
+V trapped_chest facing=north,type=single,waterlogged=false
+B light_weighted_pressure_plate 11029 11044 11029
+D light_weighted_pressure_plate power 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V light_weighted_pressure_plate power=0
+B heavy_weighted_pressure_plate 11045 11060 11045
+D heavy_weighted_pressure_plate power 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V heavy_weighted_pressure_plate power=0
+B comparator 11061 11076 11062
+D comparator facing north|south|west|east
+D comparator mode compare|subtract
+D comparator powered true|false
+V comparator facing=north,mode=compare,powered=false
+B daylight_detector 11077 11108 11093
+D daylight_detector inverted true|false
+D daylight_detector power 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V daylight_detector inverted=false,power=0
+B redstone_block 11109 11109 11109
+V redstone_block 
+B nether_quartz_ore 11110 11110 11110
+V nether_quartz_ore 
+B hopper 11111 11120 11111
+D hopper enabled true|false
+D hopper facing down|north|south|west|east
+V hopper enabled=true,facing=down
+B quartz_block 11121 11121 11121
+V quartz_block 
+B chiseled_quartz_block 11122 11122 11122
+V chiseled_quartz_block 
+B quartz_pillar 11123 11125 11124
+D quartz_pillar axis x|y|z
+V quartz_pillar axis=y
+B quartz_stairs 11126 11205 11137
+D quartz_stairs facing north|south|west|east
+D quartz_stairs half top|bottom
+D quartz_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D quartz_stairs waterlogged true|false
+V quartz_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B activator_rail 11206 11229 11219
+D activator_rail powered true|false
+D activator_rail shape north_south|east_west|ascending_east|ascending_west|ascending_north|ascending_south
+D activator_rail waterlogged true|false
+V activator_rail powered=false,shape=north_south,waterlogged=false
+B dropper 11230 11241 11231
+D dropper facing north|east|south|west|up|down
+D dropper triggered true|false
+V dropper facing=north,triggered=false
+B white_terracotta 11242 11242 11242
+V white_terracotta 
+B orange_terracotta 11243 11243 11243
+V orange_terracotta 
+B magenta_terracotta 11244 11244 11244
+V magenta_terracotta 
+B light_blue_terracotta 11245 11245 11245
+V light_blue_terracotta 
+B yellow_terracotta 11246 11246 11246
+V yellow_terracotta 
+B lime_terracotta 11247 11247 11247
+V lime_terracotta 
+B pink_terracotta 11248 11248 11248
+V pink_terracotta 
+B gray_terracotta 11249 11249 11249
+V gray_terracotta 
+B light_gray_terracotta 11250 11250 11250
+V light_gray_terracotta 
+B cyan_terracotta 11251 11251 11251
+V cyan_terracotta 
+B purple_terracotta 11252 11252 11252
+V purple_terracotta 
+B blue_terracotta 11253 11253 11253
+V blue_terracotta 
+B brown_terracotta 11254 11254 11254
+V brown_terracotta 
+B green_terracotta 11255 11255 11255
+V green_terracotta 
+B red_terracotta 11256 11256 11256
+V red_terracotta 
+B black_terracotta 11257 11257 11257
+V black_terracotta 
+B white_stained_glass_pane 11258 11289 11289
+D white_stained_glass_pane east true|false
+D white_stained_glass_pane north true|false
+D white_stained_glass_pane south true|false
+D white_stained_glass_pane waterlogged true|false
+D white_stained_glass_pane west true|false
+V white_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B orange_stained_glass_pane 11290 11321 11321
+D orange_stained_glass_pane east true|false
+D orange_stained_glass_pane north true|false
+D orange_stained_glass_pane south true|false
+D orange_stained_glass_pane waterlogged true|false
+D orange_stained_glass_pane west true|false
+V orange_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B magenta_stained_glass_pane 11322 11353 11353
+D magenta_stained_glass_pane east true|false
+D magenta_stained_glass_pane north true|false
+D magenta_stained_glass_pane south true|false
+D magenta_stained_glass_pane waterlogged true|false
+D magenta_stained_glass_pane west true|false
+V magenta_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B light_blue_stained_glass_pane 11354 11385 11385
+D light_blue_stained_glass_pane east true|false
+D light_blue_stained_glass_pane north true|false
+D light_blue_stained_glass_pane south true|false
+D light_blue_stained_glass_pane waterlogged true|false
+D light_blue_stained_glass_pane west true|false
+V light_blue_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B yellow_stained_glass_pane 11386 11417 11417
+D yellow_stained_glass_pane east true|false
+D yellow_stained_glass_pane north true|false
+D yellow_stained_glass_pane south true|false
+D yellow_stained_glass_pane waterlogged true|false
+D yellow_stained_glass_pane west true|false
+V yellow_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B lime_stained_glass_pane 11418 11449 11449
+D lime_stained_glass_pane east true|false
+D lime_stained_glass_pane north true|false
+D lime_stained_glass_pane south true|false
+D lime_stained_glass_pane waterlogged true|false
+D lime_stained_glass_pane west true|false
+V lime_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B pink_stained_glass_pane 11450 11481 11481
+D pink_stained_glass_pane east true|false
+D pink_stained_glass_pane north true|false
+D pink_stained_glass_pane south true|false
+D pink_stained_glass_pane waterlogged true|false
+D pink_stained_glass_pane west true|false
+V pink_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B gray_stained_glass_pane 11482 11513 11513
+D gray_stained_glass_pane east true|false
+D gray_stained_glass_pane north true|false
+D gray_stained_glass_pane south true|false
+D gray_stained_glass_pane waterlogged true|false
+D gray_stained_glass_pane west true|false
+V gray_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B light_gray_stained_glass_pane 11514 11545 11545
+D light_gray_stained_glass_pane east true|false
+D light_gray_stained_glass_pane north true|false
+D light_gray_stained_glass_pane south true|false
+D light_gray_stained_glass_pane waterlogged true|false
+D light_gray_stained_glass_pane west true|false
+V light_gray_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B cyan_stained_glass_pane 11546 11577 11577
+D cyan_stained_glass_pane east true|false
+D cyan_stained_glass_pane north true|false
+D cyan_stained_glass_pane south true|false
+D cyan_stained_glass_pane waterlogged true|false
+D cyan_stained_glass_pane west true|false
+V cyan_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B purple_stained_glass_pane 11578 11609 11609
+D purple_stained_glass_pane east true|false
+D purple_stained_glass_pane north true|false
+D purple_stained_glass_pane south true|false
+D purple_stained_glass_pane waterlogged true|false
+D purple_stained_glass_pane west true|false
+V purple_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B blue_stained_glass_pane 11610 11641 11641
+D blue_stained_glass_pane east true|false
+D blue_stained_glass_pane north true|false
+D blue_stained_glass_pane south true|false
+D blue_stained_glass_pane waterlogged true|false
+D blue_stained_glass_pane west true|false
+V blue_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B brown_stained_glass_pane 11642 11673 11673
+D brown_stained_glass_pane east true|false
+D brown_stained_glass_pane north true|false
+D brown_stained_glass_pane south true|false
+D brown_stained_glass_pane waterlogged true|false
+D brown_stained_glass_pane west true|false
+V brown_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B green_stained_glass_pane 11674 11705 11705
+D green_stained_glass_pane east true|false
+D green_stained_glass_pane north true|false
+D green_stained_glass_pane south true|false
+D green_stained_glass_pane waterlogged true|false
+D green_stained_glass_pane west true|false
+V green_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B red_stained_glass_pane 11706 11737 11737
+D red_stained_glass_pane east true|false
+D red_stained_glass_pane north true|false
+D red_stained_glass_pane south true|false
+D red_stained_glass_pane waterlogged true|false
+D red_stained_glass_pane west true|false
+V red_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B black_stained_glass_pane 11738 11769 11769
+D black_stained_glass_pane east true|false
+D black_stained_glass_pane north true|false
+D black_stained_glass_pane south true|false
+D black_stained_glass_pane waterlogged true|false
+D black_stained_glass_pane west true|false
+V black_stained_glass_pane east=false,north=false,south=false,waterlogged=false,west=false
+B acacia_stairs 11770 11849 11781
+D acacia_stairs facing north|south|west|east
+D acacia_stairs half top|bottom
+D acacia_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D acacia_stairs waterlogged true|false
+V acacia_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B cherry_stairs 11850 11929 11861
+D cherry_stairs facing north|south|west|east
+D cherry_stairs half top|bottom
+D cherry_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D cherry_stairs waterlogged true|false
+V cherry_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B dark_oak_stairs 11930 12009 11941
+D dark_oak_stairs facing north|south|west|east
+D dark_oak_stairs half top|bottom
+D dark_oak_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D dark_oak_stairs waterlogged true|false
+V dark_oak_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B pale_oak_stairs 12010 12089 12021
+D pale_oak_stairs facing north|south|west|east
+D pale_oak_stairs half top|bottom
+D pale_oak_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D pale_oak_stairs waterlogged true|false
+V pale_oak_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B mangrove_stairs 12090 12169 12101
+D mangrove_stairs facing north|south|west|east
+D mangrove_stairs half top|bottom
+D mangrove_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D mangrove_stairs waterlogged true|false
+V mangrove_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B bamboo_stairs 12170 12249 12181
+D bamboo_stairs facing north|south|west|east
+D bamboo_stairs half top|bottom
+D bamboo_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D bamboo_stairs waterlogged true|false
+V bamboo_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B bamboo_mosaic_stairs 12250 12329 12261
+D bamboo_mosaic_stairs facing north|south|west|east
+D bamboo_mosaic_stairs half top|bottom
+D bamboo_mosaic_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D bamboo_mosaic_stairs waterlogged true|false
+V bamboo_mosaic_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B slime_block 12330 12330 12330
+V slime_block 
+B barrier 12331 12332 12332
+D barrier waterlogged true|false
+V barrier waterlogged=false
+B light 12333 12364 12364
+D light level 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D light waterlogged true|false
+V light level=15,waterlogged=false
+B iron_trapdoor 12365 12428 12380
+D iron_trapdoor facing north|south|west|east
+D iron_trapdoor half top|bottom
+D iron_trapdoor open true|false
+D iron_trapdoor powered true|false
+D iron_trapdoor waterlogged true|false
+V iron_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B prismarine 12429 12429 12429
+V prismarine 
+B prismarine_bricks 12430 12430 12430
+V prismarine_bricks 
+B dark_prismarine 12431 12431 12431
+V dark_prismarine 
+B prismarine_stairs 12432 12511 12443
+D prismarine_stairs facing north|south|west|east
+D prismarine_stairs half top|bottom
+D prismarine_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D prismarine_stairs waterlogged true|false
+V prismarine_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B prismarine_brick_stairs 12512 12591 12523
+D prismarine_brick_stairs facing north|south|west|east
+D prismarine_brick_stairs half top|bottom
+D prismarine_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D prismarine_brick_stairs waterlogged true|false
+V prismarine_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B dark_prismarine_stairs 12592 12671 12603
+D dark_prismarine_stairs facing north|south|west|east
+D dark_prismarine_stairs half top|bottom
+D dark_prismarine_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D dark_prismarine_stairs waterlogged true|false
+V dark_prismarine_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B prismarine_slab 12672 12677 12675
+D prismarine_slab type top|bottom|double
+D prismarine_slab waterlogged true|false
+V prismarine_slab type=bottom,waterlogged=false
+B prismarine_brick_slab 12678 12683 12681
+D prismarine_brick_slab type top|bottom|double
+D prismarine_brick_slab waterlogged true|false
+V prismarine_brick_slab type=bottom,waterlogged=false
+B dark_prismarine_slab 12684 12689 12687
+D dark_prismarine_slab type top|bottom|double
+D dark_prismarine_slab waterlogged true|false
+V dark_prismarine_slab type=bottom,waterlogged=false
+B sea_lantern 12690 12690 12690
+V sea_lantern 
+B hay_block 12691 12693 12692
+D hay_block axis x|y|z
+V hay_block axis=y
+B white_carpet 12694 12694 12694
+V white_carpet 
+B orange_carpet 12695 12695 12695
+V orange_carpet 
+B magenta_carpet 12696 12696 12696
+V magenta_carpet 
+B light_blue_carpet 12697 12697 12697
+V light_blue_carpet 
+B yellow_carpet 12698 12698 12698
+V yellow_carpet 
+B lime_carpet 12699 12699 12699
+V lime_carpet 
+B pink_carpet 12700 12700 12700
+V pink_carpet 
+B gray_carpet 12701 12701 12701
+V gray_carpet 
+B light_gray_carpet 12702 12702 12702
+V light_gray_carpet 
+B cyan_carpet 12703 12703 12703
+V cyan_carpet 
+B purple_carpet 12704 12704 12704
+V purple_carpet 
+B blue_carpet 12705 12705 12705
+V blue_carpet 
+B brown_carpet 12706 12706 12706
+V brown_carpet 
+B green_carpet 12707 12707 12707
+V green_carpet 
+B red_carpet 12708 12708 12708
+V red_carpet 
+B black_carpet 12709 12709 12709
+V black_carpet 
+B terracotta 12710 12710 12710
+V terracotta 
+B coal_block 12711 12711 12711
+V coal_block 
+B packed_ice 12712 12712 12712
+V packed_ice 
+B sunflower 12713 12714 12714
+D sunflower half upper|lower
+V sunflower half=lower
+B lilac 12715 12716 12716
+D lilac half upper|lower
+V lilac half=lower
+B rose_bush 12717 12718 12718
+D rose_bush half upper|lower
+V rose_bush half=lower
+B peony 12719 12720 12720
+D peony half upper|lower
+V peony half=lower
+B tall_grass 12721 12722 12722
+D tall_grass half upper|lower
+V tall_grass half=lower
+B large_fern 12723 12724 12724
+D large_fern half upper|lower
+V large_fern half=lower
+B white_banner 12725 12740 12725
+D white_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V white_banner rotation=0
+B orange_banner 12741 12756 12741
+D orange_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V orange_banner rotation=0
+B magenta_banner 12757 12772 12757
+D magenta_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V magenta_banner rotation=0
+B light_blue_banner 12773 12788 12773
+D light_blue_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V light_blue_banner rotation=0
+B yellow_banner 12789 12804 12789
+D yellow_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V yellow_banner rotation=0
+B lime_banner 12805 12820 12805
+D lime_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V lime_banner rotation=0
+B pink_banner 12821 12836 12821
+D pink_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V pink_banner rotation=0
+B gray_banner 12837 12852 12837
+D gray_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V gray_banner rotation=0
+B light_gray_banner 12853 12868 12853
+D light_gray_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V light_gray_banner rotation=0
+B cyan_banner 12869 12884 12869
+D cyan_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V cyan_banner rotation=0
+B purple_banner 12885 12900 12885
+D purple_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V purple_banner rotation=0
+B blue_banner 12901 12916 12901
+D blue_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V blue_banner rotation=0
+B brown_banner 12917 12932 12917
+D brown_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V brown_banner rotation=0
+B green_banner 12933 12948 12933
+D green_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V green_banner rotation=0
+B red_banner 12949 12964 12949
+D red_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V red_banner rotation=0
+B black_banner 12965 12980 12965
+D black_banner rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V black_banner rotation=0
+B white_wall_banner 12981 12984 12981
+D white_wall_banner facing north|south|west|east
+V white_wall_banner facing=north
+B orange_wall_banner 12985 12988 12985
+D orange_wall_banner facing north|south|west|east
+V orange_wall_banner facing=north
+B magenta_wall_banner 12989 12992 12989
+D magenta_wall_banner facing north|south|west|east
+V magenta_wall_banner facing=north
+B light_blue_wall_banner 12993 12996 12993
+D light_blue_wall_banner facing north|south|west|east
+V light_blue_wall_banner facing=north
+B yellow_wall_banner 12997 13000 12997
+D yellow_wall_banner facing north|south|west|east
+V yellow_wall_banner facing=north
+B lime_wall_banner 13001 13004 13001
+D lime_wall_banner facing north|south|west|east
+V lime_wall_banner facing=north
+B pink_wall_banner 13005 13008 13005
+D pink_wall_banner facing north|south|west|east
+V pink_wall_banner facing=north
+B gray_wall_banner 13009 13012 13009
+D gray_wall_banner facing north|south|west|east
+V gray_wall_banner facing=north
+B light_gray_wall_banner 13013 13016 13013
+D light_gray_wall_banner facing north|south|west|east
+V light_gray_wall_banner facing=north
+B cyan_wall_banner 13017 13020 13017
+D cyan_wall_banner facing north|south|west|east
+V cyan_wall_banner facing=north
+B purple_wall_banner 13021 13024 13021
+D purple_wall_banner facing north|south|west|east
+V purple_wall_banner facing=north
+B blue_wall_banner 13025 13028 13025
+D blue_wall_banner facing north|south|west|east
+V blue_wall_banner facing=north
+B brown_wall_banner 13029 13032 13029
+D brown_wall_banner facing north|south|west|east
+V brown_wall_banner facing=north
+B green_wall_banner 13033 13036 13033
+D green_wall_banner facing north|south|west|east
+V green_wall_banner facing=north
+B red_wall_banner 13037 13040 13037
+D red_wall_banner facing north|south|west|east
+V red_wall_banner facing=north
+B black_wall_banner 13041 13044 13041
+D black_wall_banner facing north|south|west|east
+V black_wall_banner facing=north
+B red_sandstone 13045 13045 13045
+V red_sandstone 
+B chiseled_red_sandstone 13046 13046 13046
+V chiseled_red_sandstone 
+B cut_red_sandstone 13047 13047 13047
+V cut_red_sandstone 
+B red_sandstone_stairs 13048 13127 13059
+D red_sandstone_stairs facing north|south|west|east
+D red_sandstone_stairs half top|bottom
+D red_sandstone_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D red_sandstone_stairs waterlogged true|false
+V red_sandstone_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B oak_slab 13128 13133 13131
+D oak_slab type top|bottom|double
+D oak_slab waterlogged true|false
+V oak_slab type=bottom,waterlogged=false
+B spruce_slab 13134 13139 13137
+D spruce_slab type top|bottom|double
+D spruce_slab waterlogged true|false
+V spruce_slab type=bottom,waterlogged=false
+B birch_slab 13140 13145 13143
+D birch_slab type top|bottom|double
+D birch_slab waterlogged true|false
+V birch_slab type=bottom,waterlogged=false
+B jungle_slab 13146 13151 13149
+D jungle_slab type top|bottom|double
+D jungle_slab waterlogged true|false
+V jungle_slab type=bottom,waterlogged=false
+B acacia_slab 13152 13157 13155
+D acacia_slab type top|bottom|double
+D acacia_slab waterlogged true|false
+V acacia_slab type=bottom,waterlogged=false
+B cherry_slab 13158 13163 13161
+D cherry_slab type top|bottom|double
+D cherry_slab waterlogged true|false
+V cherry_slab type=bottom,waterlogged=false
+B dark_oak_slab 13164 13169 13167
+D dark_oak_slab type top|bottom|double
+D dark_oak_slab waterlogged true|false
+V dark_oak_slab type=bottom,waterlogged=false
+B pale_oak_slab 13170 13175 13173
+D pale_oak_slab type top|bottom|double
+D pale_oak_slab waterlogged true|false
+V pale_oak_slab type=bottom,waterlogged=false
+B mangrove_slab 13176 13181 13179
+D mangrove_slab type top|bottom|double
+D mangrove_slab waterlogged true|false
+V mangrove_slab type=bottom,waterlogged=false
+B bamboo_slab 13182 13187 13185
+D bamboo_slab type top|bottom|double
+D bamboo_slab waterlogged true|false
+V bamboo_slab type=bottom,waterlogged=false
+B bamboo_mosaic_slab 13188 13193 13191
+D bamboo_mosaic_slab type top|bottom|double
+D bamboo_mosaic_slab waterlogged true|false
+V bamboo_mosaic_slab type=bottom,waterlogged=false
+B stone_slab 13194 13199 13197
+D stone_slab type top|bottom|double
+D stone_slab waterlogged true|false
+V stone_slab type=bottom,waterlogged=false
+B smooth_stone_slab 13200 13205 13203
+D smooth_stone_slab type top|bottom|double
+D smooth_stone_slab waterlogged true|false
+V smooth_stone_slab type=bottom,waterlogged=false
+B sandstone_slab 13206 13211 13209
+D sandstone_slab type top|bottom|double
+D sandstone_slab waterlogged true|false
+V sandstone_slab type=bottom,waterlogged=false
+B cut_sandstone_slab 13212 13217 13215
+D cut_sandstone_slab type top|bottom|double
+D cut_sandstone_slab waterlogged true|false
+V cut_sandstone_slab type=bottom,waterlogged=false
+B petrified_oak_slab 13218 13223 13221
+D petrified_oak_slab type top|bottom|double
+D petrified_oak_slab waterlogged true|false
+V petrified_oak_slab type=bottom,waterlogged=false
+B cobblestone_slab 13224 13229 13227
+D cobblestone_slab type top|bottom|double
+D cobblestone_slab waterlogged true|false
+V cobblestone_slab type=bottom,waterlogged=false
+B brick_slab 13230 13235 13233
+D brick_slab type top|bottom|double
+D brick_slab waterlogged true|false
+V brick_slab type=bottom,waterlogged=false
+B stone_brick_slab 13236 13241 13239
+D stone_brick_slab type top|bottom|double
+D stone_brick_slab waterlogged true|false
+V stone_brick_slab type=bottom,waterlogged=false
+B mud_brick_slab 13242 13247 13245
+D mud_brick_slab type top|bottom|double
+D mud_brick_slab waterlogged true|false
+V mud_brick_slab type=bottom,waterlogged=false
+B nether_brick_slab 13248 13253 13251
+D nether_brick_slab type top|bottom|double
+D nether_brick_slab waterlogged true|false
+V nether_brick_slab type=bottom,waterlogged=false
+B quartz_slab 13254 13259 13257
+D quartz_slab type top|bottom|double
+D quartz_slab waterlogged true|false
+V quartz_slab type=bottom,waterlogged=false
+B red_sandstone_slab 13260 13265 13263
+D red_sandstone_slab type top|bottom|double
+D red_sandstone_slab waterlogged true|false
+V red_sandstone_slab type=bottom,waterlogged=false
+B cut_red_sandstone_slab 13266 13271 13269
+D cut_red_sandstone_slab type top|bottom|double
+D cut_red_sandstone_slab waterlogged true|false
+V cut_red_sandstone_slab type=bottom,waterlogged=false
+B purpur_slab 13272 13277 13275
+D purpur_slab type top|bottom|double
+D purpur_slab waterlogged true|false
+V purpur_slab type=bottom,waterlogged=false
+B smooth_stone 13278 13278 13278
+V smooth_stone 
+B smooth_sandstone 13279 13279 13279
+V smooth_sandstone 
+B smooth_quartz 13280 13280 13280
+V smooth_quartz 
+B smooth_red_sandstone 13281 13281 13281
+V smooth_red_sandstone 
+B spruce_fence_gate 13282 13313 13289
+D spruce_fence_gate facing north|south|west|east
+D spruce_fence_gate in_wall true|false
+D spruce_fence_gate open true|false
+D spruce_fence_gate powered true|false
+V spruce_fence_gate facing=north,in_wall=false,open=false,powered=false
+B birch_fence_gate 13314 13345 13321
+D birch_fence_gate facing north|south|west|east
+D birch_fence_gate in_wall true|false
+D birch_fence_gate open true|false
+D birch_fence_gate powered true|false
+V birch_fence_gate facing=north,in_wall=false,open=false,powered=false
+B jungle_fence_gate 13346 13377 13353
+D jungle_fence_gate facing north|south|west|east
+D jungle_fence_gate in_wall true|false
+D jungle_fence_gate open true|false
+D jungle_fence_gate powered true|false
+V jungle_fence_gate facing=north,in_wall=false,open=false,powered=false
+B acacia_fence_gate 13378 13409 13385
+D acacia_fence_gate facing north|south|west|east
+D acacia_fence_gate in_wall true|false
+D acacia_fence_gate open true|false
+D acacia_fence_gate powered true|false
+V acacia_fence_gate facing=north,in_wall=false,open=false,powered=false
+B cherry_fence_gate 13410 13441 13417
+D cherry_fence_gate facing north|south|west|east
+D cherry_fence_gate in_wall true|false
+D cherry_fence_gate open true|false
+D cherry_fence_gate powered true|false
+V cherry_fence_gate facing=north,in_wall=false,open=false,powered=false
+B dark_oak_fence_gate 13442 13473 13449
+D dark_oak_fence_gate facing north|south|west|east
+D dark_oak_fence_gate in_wall true|false
+D dark_oak_fence_gate open true|false
+D dark_oak_fence_gate powered true|false
+V dark_oak_fence_gate facing=north,in_wall=false,open=false,powered=false
+B pale_oak_fence_gate 13474 13505 13481
+D pale_oak_fence_gate facing north|south|west|east
+D pale_oak_fence_gate in_wall true|false
+D pale_oak_fence_gate open true|false
+D pale_oak_fence_gate powered true|false
+V pale_oak_fence_gate facing=north,in_wall=false,open=false,powered=false
+B mangrove_fence_gate 13506 13537 13513
+D mangrove_fence_gate facing north|south|west|east
+D mangrove_fence_gate in_wall true|false
+D mangrove_fence_gate open true|false
+D mangrove_fence_gate powered true|false
+V mangrove_fence_gate facing=north,in_wall=false,open=false,powered=false
+B bamboo_fence_gate 13538 13569 13545
+D bamboo_fence_gate facing north|south|west|east
+D bamboo_fence_gate in_wall true|false
+D bamboo_fence_gate open true|false
+D bamboo_fence_gate powered true|false
+V bamboo_fence_gate facing=north,in_wall=false,open=false,powered=false
+B spruce_fence 13570 13601 13601
+D spruce_fence east true|false
+D spruce_fence north true|false
+D spruce_fence south true|false
+D spruce_fence waterlogged true|false
+D spruce_fence west true|false
+V spruce_fence east=false,north=false,south=false,waterlogged=false,west=false
+B birch_fence 13602 13633 13633
+D birch_fence east true|false
+D birch_fence north true|false
+D birch_fence south true|false
+D birch_fence waterlogged true|false
+D birch_fence west true|false
+V birch_fence east=false,north=false,south=false,waterlogged=false,west=false
+B jungle_fence 13634 13665 13665
+D jungle_fence east true|false
+D jungle_fence north true|false
+D jungle_fence south true|false
+D jungle_fence waterlogged true|false
+D jungle_fence west true|false
+V jungle_fence east=false,north=false,south=false,waterlogged=false,west=false
+B acacia_fence 13666 13697 13697
+D acacia_fence east true|false
+D acacia_fence north true|false
+D acacia_fence south true|false
+D acacia_fence waterlogged true|false
+D acacia_fence west true|false
+V acacia_fence east=false,north=false,south=false,waterlogged=false,west=false
+B cherry_fence 13698 13729 13729
+D cherry_fence east true|false
+D cherry_fence north true|false
+D cherry_fence south true|false
+D cherry_fence waterlogged true|false
+D cherry_fence west true|false
+V cherry_fence east=false,north=false,south=false,waterlogged=false,west=false
+B dark_oak_fence 13730 13761 13761
+D dark_oak_fence east true|false
+D dark_oak_fence north true|false
+D dark_oak_fence south true|false
+D dark_oak_fence waterlogged true|false
+D dark_oak_fence west true|false
+V dark_oak_fence east=false,north=false,south=false,waterlogged=false,west=false
+B pale_oak_fence 13762 13793 13793
+D pale_oak_fence east true|false
+D pale_oak_fence north true|false
+D pale_oak_fence south true|false
+D pale_oak_fence waterlogged true|false
+D pale_oak_fence west true|false
+V pale_oak_fence east=false,north=false,south=false,waterlogged=false,west=false
+B mangrove_fence 13794 13825 13825
+D mangrove_fence east true|false
+D mangrove_fence north true|false
+D mangrove_fence south true|false
+D mangrove_fence waterlogged true|false
+D mangrove_fence west true|false
+V mangrove_fence east=false,north=false,south=false,waterlogged=false,west=false
+B bamboo_fence 13826 13857 13857
+D bamboo_fence east true|false
+D bamboo_fence north true|false
+D bamboo_fence south true|false
+D bamboo_fence waterlogged true|false
+D bamboo_fence west true|false
+V bamboo_fence east=false,north=false,south=false,waterlogged=false,west=false
+B spruce_door 13858 13921 13869
+D spruce_door facing north|south|west|east
+D spruce_door half upper|lower
+D spruce_door hinge left|right
+D spruce_door open true|false
+D spruce_door powered true|false
+V spruce_door facing=north,half=lower,hinge=left,open=false,powered=false
+B birch_door 13922 13985 13933
+D birch_door facing north|south|west|east
+D birch_door half upper|lower
+D birch_door hinge left|right
+D birch_door open true|false
+D birch_door powered true|false
+V birch_door facing=north,half=lower,hinge=left,open=false,powered=false
+B jungle_door 13986 14049 13997
+D jungle_door facing north|south|west|east
+D jungle_door half upper|lower
+D jungle_door hinge left|right
+D jungle_door open true|false
+D jungle_door powered true|false
+V jungle_door facing=north,half=lower,hinge=left,open=false,powered=false
+B acacia_door 14050 14113 14061
+D acacia_door facing north|south|west|east
+D acacia_door half upper|lower
+D acacia_door hinge left|right
+D acacia_door open true|false
+D acacia_door powered true|false
+V acacia_door facing=north,half=lower,hinge=left,open=false,powered=false
+B cherry_door 14114 14177 14125
+D cherry_door facing north|south|west|east
+D cherry_door half upper|lower
+D cherry_door hinge left|right
+D cherry_door open true|false
+D cherry_door powered true|false
+V cherry_door facing=north,half=lower,hinge=left,open=false,powered=false
+B dark_oak_door 14178 14241 14189
+D dark_oak_door facing north|south|west|east
+D dark_oak_door half upper|lower
+D dark_oak_door hinge left|right
+D dark_oak_door open true|false
+D dark_oak_door powered true|false
+V dark_oak_door facing=north,half=lower,hinge=left,open=false,powered=false
+B pale_oak_door 14242 14305 14253
+D pale_oak_door facing north|south|west|east
+D pale_oak_door half upper|lower
+D pale_oak_door hinge left|right
+D pale_oak_door open true|false
+D pale_oak_door powered true|false
+V pale_oak_door facing=north,half=lower,hinge=left,open=false,powered=false
+B mangrove_door 14306 14369 14317
+D mangrove_door facing north|south|west|east
+D mangrove_door half upper|lower
+D mangrove_door hinge left|right
+D mangrove_door open true|false
+D mangrove_door powered true|false
+V mangrove_door facing=north,half=lower,hinge=left,open=false,powered=false
+B bamboo_door 14370 14433 14381
+D bamboo_door facing north|south|west|east
+D bamboo_door half upper|lower
+D bamboo_door hinge left|right
+D bamboo_door open true|false
+D bamboo_door powered true|false
+V bamboo_door facing=north,half=lower,hinge=left,open=false,powered=false
+B end_rod 14434 14439 14438
+D end_rod facing north|east|south|west|up|down
+V end_rod facing=up
+B chorus_plant 14440 14503 14503
+D chorus_plant down true|false
+D chorus_plant east true|false
+D chorus_plant north true|false
+D chorus_plant south true|false
+D chorus_plant up true|false
+D chorus_plant west true|false
+V chorus_plant down=false,east=false,north=false,south=false,up=false,west=false
+B chorus_flower 14504 14509 14504
+D chorus_flower age 0|1|2|3|4|5
+V chorus_flower age=0
+B purpur_block 14510 14510 14510
+V purpur_block 
+B purpur_pillar 14511 14513 14512
+D purpur_pillar axis x|y|z
+V purpur_pillar axis=y
+B purpur_stairs 14514 14593 14525
+D purpur_stairs facing north|south|west|east
+D purpur_stairs half top|bottom
+D purpur_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D purpur_stairs waterlogged true|false
+V purpur_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B end_stone_bricks 14594 14594 14594
+V end_stone_bricks 
+B torchflower_crop 14595 14596 14595
+D torchflower_crop age 0|1
+V torchflower_crop age=0
+B pitcher_crop 14597 14606 14598
+D pitcher_crop age 0|1|2|3|4
+D pitcher_crop half upper|lower
+V pitcher_crop age=0,half=lower
+B pitcher_plant 14607 14608 14608
+D pitcher_plant half upper|lower
+V pitcher_plant half=lower
+B beetroots 14609 14612 14609
+D beetroots age 0|1|2|3
+V beetroots age=0
+B dirt_path 14613 14613 14613
+V dirt_path 
+B end_gateway 14614 14614 14614
+V end_gateway 
+B repeating_command_block 14615 14626 14621
+D repeating_command_block conditional true|false
+D repeating_command_block facing north|east|south|west|up|down
+V repeating_command_block conditional=false,facing=north
+B chain_command_block 14627 14638 14633
+D chain_command_block conditional true|false
+D chain_command_block facing north|east|south|west|up|down
+V chain_command_block conditional=false,facing=north
+B frosted_ice 14639 14642 14639
+D frosted_ice age 0|1|2|3
+V frosted_ice age=0
+B magma_block 14643 14643 14643
+V magma_block 
+B nether_wart_block 14644 14644 14644
+V nether_wart_block 
+B red_nether_bricks 14645 14645 14645
+V red_nether_bricks 
+B bone_block 14646 14648 14647
+D bone_block axis x|y|z
+V bone_block axis=y
+B structure_void 14649 14649 14649
+V structure_void 
+B observer 14650 14661 14655
+D observer facing north|east|south|west|up|down
+D observer powered true|false
+V observer facing=south,powered=false
+B shulker_box 14662 14667 14666
+D shulker_box facing north|east|south|west|up|down
+V shulker_box facing=up
+B white_shulker_box 14668 14673 14672
+D white_shulker_box facing north|east|south|west|up|down
+V white_shulker_box facing=up
+B orange_shulker_box 14674 14679 14678
+D orange_shulker_box facing north|east|south|west|up|down
+V orange_shulker_box facing=up
+B magenta_shulker_box 14680 14685 14684
+D magenta_shulker_box facing north|east|south|west|up|down
+V magenta_shulker_box facing=up
+B light_blue_shulker_box 14686 14691 14690
+D light_blue_shulker_box facing north|east|south|west|up|down
+V light_blue_shulker_box facing=up
+B yellow_shulker_box 14692 14697 14696
+D yellow_shulker_box facing north|east|south|west|up|down
+V yellow_shulker_box facing=up
+B lime_shulker_box 14698 14703 14702
+D lime_shulker_box facing north|east|south|west|up|down
+V lime_shulker_box facing=up
+B pink_shulker_box 14704 14709 14708
+D pink_shulker_box facing north|east|south|west|up|down
+V pink_shulker_box facing=up
+B gray_shulker_box 14710 14715 14714
+D gray_shulker_box facing north|east|south|west|up|down
+V gray_shulker_box facing=up
+B light_gray_shulker_box 14716 14721 14720
+D light_gray_shulker_box facing north|east|south|west|up|down
+V light_gray_shulker_box facing=up
+B cyan_shulker_box 14722 14727 14726
+D cyan_shulker_box facing north|east|south|west|up|down
+V cyan_shulker_box facing=up
+B purple_shulker_box 14728 14733 14732
+D purple_shulker_box facing north|east|south|west|up|down
+V purple_shulker_box facing=up
+B blue_shulker_box 14734 14739 14738
+D blue_shulker_box facing north|east|south|west|up|down
+V blue_shulker_box facing=up
+B brown_shulker_box 14740 14745 14744
+D brown_shulker_box facing north|east|south|west|up|down
+V brown_shulker_box facing=up
+B green_shulker_box 14746 14751 14750
+D green_shulker_box facing north|east|south|west|up|down
+V green_shulker_box facing=up
+B red_shulker_box 14752 14757 14756
+D red_shulker_box facing north|east|south|west|up|down
+V red_shulker_box facing=up
+B black_shulker_box 14758 14763 14762
+D black_shulker_box facing north|east|south|west|up|down
+V black_shulker_box facing=up
+B white_glazed_terracotta 14764 14767 14764
+D white_glazed_terracotta facing north|south|west|east
+V white_glazed_terracotta facing=north
+B orange_glazed_terracotta 14768 14771 14768
+D orange_glazed_terracotta facing north|south|west|east
+V orange_glazed_terracotta facing=north
+B magenta_glazed_terracotta 14772 14775 14772
+D magenta_glazed_terracotta facing north|south|west|east
+V magenta_glazed_terracotta facing=north
+B light_blue_glazed_terracotta 14776 14779 14776
+D light_blue_glazed_terracotta facing north|south|west|east
+V light_blue_glazed_terracotta facing=north
+B yellow_glazed_terracotta 14780 14783 14780
+D yellow_glazed_terracotta facing north|south|west|east
+V yellow_glazed_terracotta facing=north
+B lime_glazed_terracotta 14784 14787 14784
+D lime_glazed_terracotta facing north|south|west|east
+V lime_glazed_terracotta facing=north
+B pink_glazed_terracotta 14788 14791 14788
+D pink_glazed_terracotta facing north|south|west|east
+V pink_glazed_terracotta facing=north
+B gray_glazed_terracotta 14792 14795 14792
+D gray_glazed_terracotta facing north|south|west|east
+V gray_glazed_terracotta facing=north
+B light_gray_glazed_terracotta 14796 14799 14796
+D light_gray_glazed_terracotta facing north|south|west|east
+V light_gray_glazed_terracotta facing=north
+B cyan_glazed_terracotta 14800 14803 14800
+D cyan_glazed_terracotta facing north|south|west|east
+V cyan_glazed_terracotta facing=north
+B purple_glazed_terracotta 14804 14807 14804
+D purple_glazed_terracotta facing north|south|west|east
+V purple_glazed_terracotta facing=north
+B blue_glazed_terracotta 14808 14811 14808
+D blue_glazed_terracotta facing north|south|west|east
+V blue_glazed_terracotta facing=north
+B brown_glazed_terracotta 14812 14815 14812
+D brown_glazed_terracotta facing north|south|west|east
+V brown_glazed_terracotta facing=north
+B green_glazed_terracotta 14816 14819 14816
+D green_glazed_terracotta facing north|south|west|east
+V green_glazed_terracotta facing=north
+B red_glazed_terracotta 14820 14823 14820
+D red_glazed_terracotta facing north|south|west|east
+V red_glazed_terracotta facing=north
+B black_glazed_terracotta 14824 14827 14824
+D black_glazed_terracotta facing north|south|west|east
+V black_glazed_terracotta facing=north
+B white_concrete 14828 14828 14828
+V white_concrete 
+B orange_concrete 14829 14829 14829
+V orange_concrete 
+B magenta_concrete 14830 14830 14830
+V magenta_concrete 
+B light_blue_concrete 14831 14831 14831
+V light_blue_concrete 
+B yellow_concrete 14832 14832 14832
+V yellow_concrete 
+B lime_concrete 14833 14833 14833
+V lime_concrete 
+B pink_concrete 14834 14834 14834
+V pink_concrete 
+B gray_concrete 14835 14835 14835
+V gray_concrete 
+B light_gray_concrete 14836 14836 14836
+V light_gray_concrete 
+B cyan_concrete 14837 14837 14837
+V cyan_concrete 
+B purple_concrete 14838 14838 14838
+V purple_concrete 
+B blue_concrete 14839 14839 14839
+V blue_concrete 
+B brown_concrete 14840 14840 14840
+V brown_concrete 
+B green_concrete 14841 14841 14841
+V green_concrete 
+B red_concrete 14842 14842 14842
+V red_concrete 
+B black_concrete 14843 14843 14843
+V black_concrete 
+B white_concrete_powder 14844 14844 14844
+V white_concrete_powder 
+B orange_concrete_powder 14845 14845 14845
+V orange_concrete_powder 
+B magenta_concrete_powder 14846 14846 14846
+V magenta_concrete_powder 
+B light_blue_concrete_powder 14847 14847 14847
+V light_blue_concrete_powder 
+B yellow_concrete_powder 14848 14848 14848
+V yellow_concrete_powder 
+B lime_concrete_powder 14849 14849 14849
+V lime_concrete_powder 
+B pink_concrete_powder 14850 14850 14850
+V pink_concrete_powder 
+B gray_concrete_powder 14851 14851 14851
+V gray_concrete_powder 
+B light_gray_concrete_powder 14852 14852 14852
+V light_gray_concrete_powder 
+B cyan_concrete_powder 14853 14853 14853
+V cyan_concrete_powder 
+B purple_concrete_powder 14854 14854 14854
+V purple_concrete_powder 
+B blue_concrete_powder 14855 14855 14855
+V blue_concrete_powder 
+B brown_concrete_powder 14856 14856 14856
+V brown_concrete_powder 
+B green_concrete_powder 14857 14857 14857
+V green_concrete_powder 
+B red_concrete_powder 14858 14858 14858
+V red_concrete_powder 
+B black_concrete_powder 14859 14859 14859
+V black_concrete_powder 
+B kelp 14860 14885 14860
+D kelp age 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25
+V kelp age=0
+B kelp_plant 14886 14886 14886
+V kelp_plant 
+B dried_kelp_block 14887 14887 14887
+V dried_kelp_block 
+B turtle_egg 14888 14899 14888
+D turtle_egg eggs 1|2|3|4
+D turtle_egg hatch 0|1|2
+V turtle_egg eggs=1,hatch=0
+B sniffer_egg 14900 14902 14900
+D sniffer_egg hatch 0|1|2
+V sniffer_egg hatch=0
+B dried_ghast 14903 14934 14904
+D dried_ghast facing north|south|west|east
+D dried_ghast hydration 0|1|2|3
+D dried_ghast waterlogged true|false
+V dried_ghast facing=north,hydration=0,waterlogged=false
+B dead_tube_coral_block 14935 14935 14935
+V dead_tube_coral_block 
+B dead_brain_coral_block 14936 14936 14936
+V dead_brain_coral_block 
+B dead_bubble_coral_block 14937 14937 14937
+V dead_bubble_coral_block 
+B dead_fire_coral_block 14938 14938 14938
+V dead_fire_coral_block 
+B dead_horn_coral_block 14939 14939 14939
+V dead_horn_coral_block 
+B tube_coral_block 14940 14940 14940
+V tube_coral_block 
+B brain_coral_block 14941 14941 14941
+V brain_coral_block 
+B bubble_coral_block 14942 14942 14942
+V bubble_coral_block 
+B fire_coral_block 14943 14943 14943
+V fire_coral_block 
+B horn_coral_block 14944 14944 14944
+V horn_coral_block 
+B dead_tube_coral 14945 14946 14945
+D dead_tube_coral waterlogged true|false
+V dead_tube_coral waterlogged=true
+B dead_brain_coral 14947 14948 14947
+D dead_brain_coral waterlogged true|false
+V dead_brain_coral waterlogged=true
+B dead_bubble_coral 14949 14950 14949
+D dead_bubble_coral waterlogged true|false
+V dead_bubble_coral waterlogged=true
+B dead_fire_coral 14951 14952 14951
+D dead_fire_coral waterlogged true|false
+V dead_fire_coral waterlogged=true
+B dead_horn_coral 14953 14954 14953
+D dead_horn_coral waterlogged true|false
+V dead_horn_coral waterlogged=true
+B tube_coral 14955 14956 14955
+D tube_coral waterlogged true|false
+V tube_coral waterlogged=true
+B brain_coral 14957 14958 14957
+D brain_coral waterlogged true|false
+V brain_coral waterlogged=true
+B bubble_coral 14959 14960 14959
+D bubble_coral waterlogged true|false
+V bubble_coral waterlogged=true
+B fire_coral 14961 14962 14961
+D fire_coral waterlogged true|false
+V fire_coral waterlogged=true
+B horn_coral 14963 14964 14963
+D horn_coral waterlogged true|false
+V horn_coral waterlogged=true
+B dead_tube_coral_fan 14965 14966 14965
+D dead_tube_coral_fan waterlogged true|false
+V dead_tube_coral_fan waterlogged=true
+B dead_brain_coral_fan 14967 14968 14967
+D dead_brain_coral_fan waterlogged true|false
+V dead_brain_coral_fan waterlogged=true
+B dead_bubble_coral_fan 14969 14970 14969
+D dead_bubble_coral_fan waterlogged true|false
+V dead_bubble_coral_fan waterlogged=true
+B dead_fire_coral_fan 14971 14972 14971
+D dead_fire_coral_fan waterlogged true|false
+V dead_fire_coral_fan waterlogged=true
+B dead_horn_coral_fan 14973 14974 14973
+D dead_horn_coral_fan waterlogged true|false
+V dead_horn_coral_fan waterlogged=true
+B tube_coral_fan 14975 14976 14975
+D tube_coral_fan waterlogged true|false
+V tube_coral_fan waterlogged=true
+B brain_coral_fan 14977 14978 14977
+D brain_coral_fan waterlogged true|false
+V brain_coral_fan waterlogged=true
+B bubble_coral_fan 14979 14980 14979
+D bubble_coral_fan waterlogged true|false
+V bubble_coral_fan waterlogged=true
+B fire_coral_fan 14981 14982 14981
+D fire_coral_fan waterlogged true|false
+V fire_coral_fan waterlogged=true
+B horn_coral_fan 14983 14984 14983
+D horn_coral_fan waterlogged true|false
+V horn_coral_fan waterlogged=true
+B dead_tube_coral_wall_fan 14985 14992 14985
+D dead_tube_coral_wall_fan facing north|south|west|east
+D dead_tube_coral_wall_fan waterlogged true|false
+V dead_tube_coral_wall_fan facing=north,waterlogged=true
+B dead_brain_coral_wall_fan 14993 15000 14993
+D dead_brain_coral_wall_fan facing north|south|west|east
+D dead_brain_coral_wall_fan waterlogged true|false
+V dead_brain_coral_wall_fan facing=north,waterlogged=true
+B dead_bubble_coral_wall_fan 15001 15008 15001
+D dead_bubble_coral_wall_fan facing north|south|west|east
+D dead_bubble_coral_wall_fan waterlogged true|false
+V dead_bubble_coral_wall_fan facing=north,waterlogged=true
+B dead_fire_coral_wall_fan 15009 15016 15009
+D dead_fire_coral_wall_fan facing north|south|west|east
+D dead_fire_coral_wall_fan waterlogged true|false
+V dead_fire_coral_wall_fan facing=north,waterlogged=true
+B dead_horn_coral_wall_fan 15017 15024 15017
+D dead_horn_coral_wall_fan facing north|south|west|east
+D dead_horn_coral_wall_fan waterlogged true|false
+V dead_horn_coral_wall_fan facing=north,waterlogged=true
+B tube_coral_wall_fan 15025 15032 15025
+D tube_coral_wall_fan facing north|south|west|east
+D tube_coral_wall_fan waterlogged true|false
+V tube_coral_wall_fan facing=north,waterlogged=true
+B brain_coral_wall_fan 15033 15040 15033
+D brain_coral_wall_fan facing north|south|west|east
+D brain_coral_wall_fan waterlogged true|false
+V brain_coral_wall_fan facing=north,waterlogged=true
+B bubble_coral_wall_fan 15041 15048 15041
+D bubble_coral_wall_fan facing north|south|west|east
+D bubble_coral_wall_fan waterlogged true|false
+V bubble_coral_wall_fan facing=north,waterlogged=true
+B fire_coral_wall_fan 15049 15056 15049
+D fire_coral_wall_fan facing north|south|west|east
+D fire_coral_wall_fan waterlogged true|false
+V fire_coral_wall_fan facing=north,waterlogged=true
+B horn_coral_wall_fan 15057 15064 15057
+D horn_coral_wall_fan facing north|south|west|east
+D horn_coral_wall_fan waterlogged true|false
+V horn_coral_wall_fan facing=north,waterlogged=true
+B sea_pickle 15065 15072 15065
+D sea_pickle pickles 1|2|3|4
+D sea_pickle waterlogged true|false
+V sea_pickle pickles=1,waterlogged=true
+B blue_ice 15073 15073 15073
+V blue_ice 
+B conduit 15074 15075 15074
+D conduit waterlogged true|false
+V conduit waterlogged=true
+B bamboo_sapling 15076 15076 15076
+V bamboo_sapling 
+B bamboo 15077 15088 15077
+D bamboo age 0|1
+D bamboo leaves none|small|large
+D bamboo stage 0|1
+V bamboo age=0,leaves=none,stage=0
+B potted_bamboo 15089 15089 15089
+V potted_bamboo 
+B void_air 15090 15090 15090
+V void_air 
+B cave_air 15091 15091 15091
+V cave_air 
+B bubble_column 15092 15093 15092
+D bubble_column drag true|false
+V bubble_column drag=true
+B polished_granite_stairs 15094 15173 15105
+D polished_granite_stairs facing north|south|west|east
+D polished_granite_stairs half top|bottom
+D polished_granite_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D polished_granite_stairs waterlogged true|false
+V polished_granite_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B smooth_red_sandstone_stairs 15174 15253 15185
+D smooth_red_sandstone_stairs facing north|south|west|east
+D smooth_red_sandstone_stairs half top|bottom
+D smooth_red_sandstone_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D smooth_red_sandstone_stairs waterlogged true|false
+V smooth_red_sandstone_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B mossy_stone_brick_stairs 15254 15333 15265
+D mossy_stone_brick_stairs facing north|south|west|east
+D mossy_stone_brick_stairs half top|bottom
+D mossy_stone_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D mossy_stone_brick_stairs waterlogged true|false
+V mossy_stone_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B polished_diorite_stairs 15334 15413 15345
+D polished_diorite_stairs facing north|south|west|east
+D polished_diorite_stairs half top|bottom
+D polished_diorite_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D polished_diorite_stairs waterlogged true|false
+V polished_diorite_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B mossy_cobblestone_stairs 15414 15493 15425
+D mossy_cobblestone_stairs facing north|south|west|east
+D mossy_cobblestone_stairs half top|bottom
+D mossy_cobblestone_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D mossy_cobblestone_stairs waterlogged true|false
+V mossy_cobblestone_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B end_stone_brick_stairs 15494 15573 15505
+D end_stone_brick_stairs facing north|south|west|east
+D end_stone_brick_stairs half top|bottom
+D end_stone_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D end_stone_brick_stairs waterlogged true|false
+V end_stone_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B stone_stairs 15574 15653 15585
+D stone_stairs facing north|south|west|east
+D stone_stairs half top|bottom
+D stone_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D stone_stairs waterlogged true|false
+V stone_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B smooth_sandstone_stairs 15654 15733 15665
+D smooth_sandstone_stairs facing north|south|west|east
+D smooth_sandstone_stairs half top|bottom
+D smooth_sandstone_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D smooth_sandstone_stairs waterlogged true|false
+V smooth_sandstone_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B smooth_quartz_stairs 15734 15813 15745
+D smooth_quartz_stairs facing north|south|west|east
+D smooth_quartz_stairs half top|bottom
+D smooth_quartz_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D smooth_quartz_stairs waterlogged true|false
+V smooth_quartz_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B granite_stairs 15814 15893 15825
+D granite_stairs facing north|south|west|east
+D granite_stairs half top|bottom
+D granite_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D granite_stairs waterlogged true|false
+V granite_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B andesite_stairs 15894 15973 15905
+D andesite_stairs facing north|south|west|east
+D andesite_stairs half top|bottom
+D andesite_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D andesite_stairs waterlogged true|false
+V andesite_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B red_nether_brick_stairs 15974 16053 15985
+D red_nether_brick_stairs facing north|south|west|east
+D red_nether_brick_stairs half top|bottom
+D red_nether_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D red_nether_brick_stairs waterlogged true|false
+V red_nether_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B polished_andesite_stairs 16054 16133 16065
+D polished_andesite_stairs facing north|south|west|east
+D polished_andesite_stairs half top|bottom
+D polished_andesite_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D polished_andesite_stairs waterlogged true|false
+V polished_andesite_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B diorite_stairs 16134 16213 16145
+D diorite_stairs facing north|south|west|east
+D diorite_stairs half top|bottom
+D diorite_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D diorite_stairs waterlogged true|false
+V diorite_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B polished_granite_slab 16214 16219 16217
+D polished_granite_slab type top|bottom|double
+D polished_granite_slab waterlogged true|false
+V polished_granite_slab type=bottom,waterlogged=false
+B smooth_red_sandstone_slab 16220 16225 16223
+D smooth_red_sandstone_slab type top|bottom|double
+D smooth_red_sandstone_slab waterlogged true|false
+V smooth_red_sandstone_slab type=bottom,waterlogged=false
+B mossy_stone_brick_slab 16226 16231 16229
+D mossy_stone_brick_slab type top|bottom|double
+D mossy_stone_brick_slab waterlogged true|false
+V mossy_stone_brick_slab type=bottom,waterlogged=false
+B polished_diorite_slab 16232 16237 16235
+D polished_diorite_slab type top|bottom|double
+D polished_diorite_slab waterlogged true|false
+V polished_diorite_slab type=bottom,waterlogged=false
+B mossy_cobblestone_slab 16238 16243 16241
+D mossy_cobblestone_slab type top|bottom|double
+D mossy_cobblestone_slab waterlogged true|false
+V mossy_cobblestone_slab type=bottom,waterlogged=false
+B end_stone_brick_slab 16244 16249 16247
+D end_stone_brick_slab type top|bottom|double
+D end_stone_brick_slab waterlogged true|false
+V end_stone_brick_slab type=bottom,waterlogged=false
+B smooth_sandstone_slab 16250 16255 16253
+D smooth_sandstone_slab type top|bottom|double
+D smooth_sandstone_slab waterlogged true|false
+V smooth_sandstone_slab type=bottom,waterlogged=false
+B smooth_quartz_slab 16256 16261 16259
+D smooth_quartz_slab type top|bottom|double
+D smooth_quartz_slab waterlogged true|false
+V smooth_quartz_slab type=bottom,waterlogged=false
+B granite_slab 16262 16267 16265
+D granite_slab type top|bottom|double
+D granite_slab waterlogged true|false
+V granite_slab type=bottom,waterlogged=false
+B andesite_slab 16268 16273 16271
+D andesite_slab type top|bottom|double
+D andesite_slab waterlogged true|false
+V andesite_slab type=bottom,waterlogged=false
+B red_nether_brick_slab 16274 16279 16277
+D red_nether_brick_slab type top|bottom|double
+D red_nether_brick_slab waterlogged true|false
+V red_nether_brick_slab type=bottom,waterlogged=false
+B polished_andesite_slab 16280 16285 16283
+D polished_andesite_slab type top|bottom|double
+D polished_andesite_slab waterlogged true|false
+V polished_andesite_slab type=bottom,waterlogged=false
+B diorite_slab 16286 16291 16289
+D diorite_slab type top|bottom|double
+D diorite_slab waterlogged true|false
+V diorite_slab type=bottom,waterlogged=false
+B brick_wall 16292 16615 16295
+D brick_wall east none|low|tall
+D brick_wall north none|low|tall
+D brick_wall south none|low|tall
+D brick_wall up true|false
+D brick_wall waterlogged true|false
+D brick_wall west none|low|tall
+V brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B prismarine_wall 16616 16939 16619
+D prismarine_wall east none|low|tall
+D prismarine_wall north none|low|tall
+D prismarine_wall south none|low|tall
+D prismarine_wall up true|false
+D prismarine_wall waterlogged true|false
+D prismarine_wall west none|low|tall
+V prismarine_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B red_sandstone_wall 16940 17263 16943
+D red_sandstone_wall east none|low|tall
+D red_sandstone_wall north none|low|tall
+D red_sandstone_wall south none|low|tall
+D red_sandstone_wall up true|false
+D red_sandstone_wall waterlogged true|false
+D red_sandstone_wall west none|low|tall
+V red_sandstone_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B mossy_stone_brick_wall 17264 17587 17267
+D mossy_stone_brick_wall east none|low|tall
+D mossy_stone_brick_wall north none|low|tall
+D mossy_stone_brick_wall south none|low|tall
+D mossy_stone_brick_wall up true|false
+D mossy_stone_brick_wall waterlogged true|false
+D mossy_stone_brick_wall west none|low|tall
+V mossy_stone_brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B granite_wall 17588 17911 17591
+D granite_wall east none|low|tall
+D granite_wall north none|low|tall
+D granite_wall south none|low|tall
+D granite_wall up true|false
+D granite_wall waterlogged true|false
+D granite_wall west none|low|tall
+V granite_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B stone_brick_wall 17912 18235 17915
+D stone_brick_wall east none|low|tall
+D stone_brick_wall north none|low|tall
+D stone_brick_wall south none|low|tall
+D stone_brick_wall up true|false
+D stone_brick_wall waterlogged true|false
+D stone_brick_wall west none|low|tall
+V stone_brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B mud_brick_wall 18236 18559 18239
+D mud_brick_wall east none|low|tall
+D mud_brick_wall north none|low|tall
+D mud_brick_wall south none|low|tall
+D mud_brick_wall up true|false
+D mud_brick_wall waterlogged true|false
+D mud_brick_wall west none|low|tall
+V mud_brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B nether_brick_wall 18560 18883 18563
+D nether_brick_wall east none|low|tall
+D nether_brick_wall north none|low|tall
+D nether_brick_wall south none|low|tall
+D nether_brick_wall up true|false
+D nether_brick_wall waterlogged true|false
+D nether_brick_wall west none|low|tall
+V nether_brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B andesite_wall 18884 19207 18887
+D andesite_wall east none|low|tall
+D andesite_wall north none|low|tall
+D andesite_wall south none|low|tall
+D andesite_wall up true|false
+D andesite_wall waterlogged true|false
+D andesite_wall west none|low|tall
+V andesite_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B red_nether_brick_wall 19208 19531 19211
+D red_nether_brick_wall east none|low|tall
+D red_nether_brick_wall north none|low|tall
+D red_nether_brick_wall south none|low|tall
+D red_nether_brick_wall up true|false
+D red_nether_brick_wall waterlogged true|false
+D red_nether_brick_wall west none|low|tall
+V red_nether_brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B sandstone_wall 19532 19855 19535
+D sandstone_wall east none|low|tall
+D sandstone_wall north none|low|tall
+D sandstone_wall south none|low|tall
+D sandstone_wall up true|false
+D sandstone_wall waterlogged true|false
+D sandstone_wall west none|low|tall
+V sandstone_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B end_stone_brick_wall 19856 20179 19859
+D end_stone_brick_wall east none|low|tall
+D end_stone_brick_wall north none|low|tall
+D end_stone_brick_wall south none|low|tall
+D end_stone_brick_wall up true|false
+D end_stone_brick_wall waterlogged true|false
+D end_stone_brick_wall west none|low|tall
+V end_stone_brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B diorite_wall 20180 20503 20183
+D diorite_wall east none|low|tall
+D diorite_wall north none|low|tall
+D diorite_wall south none|low|tall
+D diorite_wall up true|false
+D diorite_wall waterlogged true|false
+D diorite_wall west none|low|tall
+V diorite_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B scaffolding 20504 20535 20535
+D scaffolding bottom true|false
+D scaffolding distance 0|1|2|3|4|5|6|7
+D scaffolding waterlogged true|false
+V scaffolding bottom=false,distance=7,waterlogged=false
+B loom 20536 20539 20536
+D loom facing north|south|west|east
+V loom facing=north
+B barrel 20540 20551 20541
+D barrel facing north|east|south|west|up|down
+D barrel open true|false
+V barrel facing=north,open=false
+B smoker 20552 20559 20553
+D smoker facing north|south|west|east
+D smoker lit true|false
+V smoker facing=north,lit=false
+B blast_furnace 20560 20567 20561
+D blast_furnace facing north|south|west|east
+D blast_furnace lit true|false
+V blast_furnace facing=north,lit=false
+B cartography_table 20568 20568 20568
+V cartography_table 
+B fletching_table 20569 20569 20569
+V fletching_table 
+B grindstone 20570 20581 20574
+D grindstone face floor|wall|ceiling
+D grindstone facing north|south|west|east
+V grindstone face=wall,facing=north
+B lectern 20582 20597 20585
+D lectern facing north|south|west|east
+D lectern has_book true|false
+D lectern powered true|false
+V lectern facing=north,has_book=false,powered=false
+B smithing_table 20598 20598 20598
+V smithing_table 
+B stonecutter 20599 20602 20599
+D stonecutter facing north|south|west|east
+V stonecutter facing=north
+B bell 20603 20634 20604
+D bell attachment floor|ceiling|single_wall|double_wall
+D bell facing north|south|west|east
+D bell powered true|false
+V bell attachment=floor,facing=north,powered=false
+B lantern 20635 20638 20638
+D lantern hanging true|false
+D lantern waterlogged true|false
+V lantern hanging=false,waterlogged=false
+B soul_lantern 20639 20642 20642
+D soul_lantern hanging true|false
+D soul_lantern waterlogged true|false
+V soul_lantern hanging=false,waterlogged=false
+B copper_lantern 20643 20646 20646
+D copper_lantern hanging true|false
+D copper_lantern waterlogged true|false
+V copper_lantern hanging=false,waterlogged=false
+B exposed_copper_lantern 20647 20650 20650
+D exposed_copper_lantern hanging true|false
+D exposed_copper_lantern waterlogged true|false
+V exposed_copper_lantern hanging=false,waterlogged=false
+B weathered_copper_lantern 20651 20654 20654
+D weathered_copper_lantern hanging true|false
+D weathered_copper_lantern waterlogged true|false
+V weathered_copper_lantern hanging=false,waterlogged=false
+B oxidized_copper_lantern 20655 20658 20658
+D oxidized_copper_lantern hanging true|false
+D oxidized_copper_lantern waterlogged true|false
+V oxidized_copper_lantern hanging=false,waterlogged=false
+B waxed_copper_lantern 20659 20662 20662
+D waxed_copper_lantern hanging true|false
+D waxed_copper_lantern waterlogged true|false
+V waxed_copper_lantern hanging=false,waterlogged=false
+B waxed_exposed_copper_lantern 20663 20666 20666
+D waxed_exposed_copper_lantern hanging true|false
+D waxed_exposed_copper_lantern waterlogged true|false
+V waxed_exposed_copper_lantern hanging=false,waterlogged=false
+B waxed_weathered_copper_lantern 20667 20670 20670
+D waxed_weathered_copper_lantern hanging true|false
+D waxed_weathered_copper_lantern waterlogged true|false
+V waxed_weathered_copper_lantern hanging=false,waterlogged=false
+B waxed_oxidized_copper_lantern 20671 20674 20674
+D waxed_oxidized_copper_lantern hanging true|false
+D waxed_oxidized_copper_lantern waterlogged true|false
+V waxed_oxidized_copper_lantern hanging=false,waterlogged=false
+B campfire 20675 20706 20678
+D campfire facing north|south|west|east
+D campfire lit true|false
+D campfire signal_fire true|false
+D campfire waterlogged true|false
+V campfire facing=north,lit=true,signal_fire=false,waterlogged=false
+B soul_campfire 20707 20738 20710
+D soul_campfire facing north|south|west|east
+D soul_campfire lit true|false
+D soul_campfire signal_fire true|false
+D soul_campfire waterlogged true|false
+V soul_campfire facing=north,lit=true,signal_fire=false,waterlogged=false
+B sweet_berry_bush 20739 20742 20739
+D sweet_berry_bush age 0|1|2|3
+V sweet_berry_bush age=0
+B warped_stem 20743 20745 20744
+D warped_stem axis x|y|z
+V warped_stem axis=y
+B stripped_warped_stem 20746 20748 20747
+D stripped_warped_stem axis x|y|z
+V stripped_warped_stem axis=y
+B warped_hyphae 20749 20751 20750
+D warped_hyphae axis x|y|z
+V warped_hyphae axis=y
+B stripped_warped_hyphae 20752 20754 20753
+D stripped_warped_hyphae axis x|y|z
+V stripped_warped_hyphae axis=y
+B warped_nylium 20755 20755 20755
+V warped_nylium 
+B warped_fungus 20756 20756 20756
+V warped_fungus 
+B warped_wart_block 20757 20757 20757
+V warped_wart_block 
+B warped_roots 20758 20758 20758
+V warped_roots 
+B nether_sprouts 20759 20759 20759
+V nether_sprouts 
+B crimson_stem 20760 20762 20761
+D crimson_stem axis x|y|z
+V crimson_stem axis=y
+B stripped_crimson_stem 20763 20765 20764
+D stripped_crimson_stem axis x|y|z
+V stripped_crimson_stem axis=y
+B crimson_hyphae 20766 20768 20767
+D crimson_hyphae axis x|y|z
+V crimson_hyphae axis=y
+B stripped_crimson_hyphae 20769 20771 20770
+D stripped_crimson_hyphae axis x|y|z
+V stripped_crimson_hyphae axis=y
+B crimson_nylium 20772 20772 20772
+V crimson_nylium 
+B crimson_fungus 20773 20773 20773
+V crimson_fungus 
+B shroomlight 20774 20774 20774
+V shroomlight 
+B weeping_vines 20775 20800 20775
+D weeping_vines age 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25
+V weeping_vines age=0
+B weeping_vines_plant 20801 20801 20801
+V weeping_vines_plant 
+B twisting_vines 20802 20827 20802
+D twisting_vines age 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25
+V twisting_vines age=0
+B twisting_vines_plant 20828 20828 20828
+V twisting_vines_plant 
+B crimson_roots 20829 20829 20829
+V crimson_roots 
+B crimson_planks 20830 20830 20830
+V crimson_planks 
+B warped_planks 20831 20831 20831
+V warped_planks 
+B crimson_slab 20832 20837 20835
+D crimson_slab type top|bottom|double
+D crimson_slab waterlogged true|false
+V crimson_slab type=bottom,waterlogged=false
+B warped_slab 20838 20843 20841
+D warped_slab type top|bottom|double
+D warped_slab waterlogged true|false
+V warped_slab type=bottom,waterlogged=false
+B crimson_pressure_plate 20844 20845 20845
+D crimson_pressure_plate powered true|false
+V crimson_pressure_plate powered=false
+B warped_pressure_plate 20846 20847 20847
+D warped_pressure_plate powered true|false
+V warped_pressure_plate powered=false
+B crimson_fence 20848 20879 20879
+D crimson_fence east true|false
+D crimson_fence north true|false
+D crimson_fence south true|false
+D crimson_fence waterlogged true|false
+D crimson_fence west true|false
+V crimson_fence east=false,north=false,south=false,waterlogged=false,west=false
+B warped_fence 20880 20911 20911
+D warped_fence east true|false
+D warped_fence north true|false
+D warped_fence south true|false
+D warped_fence waterlogged true|false
+D warped_fence west true|false
+V warped_fence east=false,north=false,south=false,waterlogged=false,west=false
+B crimson_trapdoor 20912 20975 20927
+D crimson_trapdoor facing north|south|west|east
+D crimson_trapdoor half top|bottom
+D crimson_trapdoor open true|false
+D crimson_trapdoor powered true|false
+D crimson_trapdoor waterlogged true|false
+V crimson_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B warped_trapdoor 20976 21039 20991
+D warped_trapdoor facing north|south|west|east
+D warped_trapdoor half top|bottom
+D warped_trapdoor open true|false
+D warped_trapdoor powered true|false
+D warped_trapdoor waterlogged true|false
+V warped_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B crimson_fence_gate 21040 21071 21047
+D crimson_fence_gate facing north|south|west|east
+D crimson_fence_gate in_wall true|false
+D crimson_fence_gate open true|false
+D crimson_fence_gate powered true|false
+V crimson_fence_gate facing=north,in_wall=false,open=false,powered=false
+B warped_fence_gate 21072 21103 21079
+D warped_fence_gate facing north|south|west|east
+D warped_fence_gate in_wall true|false
+D warped_fence_gate open true|false
+D warped_fence_gate powered true|false
+V warped_fence_gate facing=north,in_wall=false,open=false,powered=false
+B crimson_stairs 21104 21183 21115
+D crimson_stairs facing north|south|west|east
+D crimson_stairs half top|bottom
+D crimson_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D crimson_stairs waterlogged true|false
+V crimson_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B warped_stairs 21184 21263 21195
+D warped_stairs facing north|south|west|east
+D warped_stairs half top|bottom
+D warped_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D warped_stairs waterlogged true|false
+V warped_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B crimson_button 21264 21287 21273
+D crimson_button face floor|wall|ceiling
+D crimson_button facing north|south|west|east
+D crimson_button powered true|false
+V crimson_button face=wall,facing=north,powered=false
+B warped_button 21288 21311 21297
+D warped_button face floor|wall|ceiling
+D warped_button facing north|south|west|east
+D warped_button powered true|false
+V warped_button face=wall,facing=north,powered=false
+B crimson_door 21312 21375 21323
+D crimson_door facing north|south|west|east
+D crimson_door half upper|lower
+D crimson_door hinge left|right
+D crimson_door open true|false
+D crimson_door powered true|false
+V crimson_door facing=north,half=lower,hinge=left,open=false,powered=false
+B warped_door 21376 21439 21387
+D warped_door facing north|south|west|east
+D warped_door half upper|lower
+D warped_door hinge left|right
+D warped_door open true|false
+D warped_door powered true|false
+V warped_door facing=north,half=lower,hinge=left,open=false,powered=false
+B crimson_sign 21440 21471 21441
+D crimson_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D crimson_sign waterlogged true|false
+V crimson_sign rotation=0,waterlogged=false
+B warped_sign 21472 21503 21473
+D warped_sign rotation 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D warped_sign waterlogged true|false
+V warped_sign rotation=0,waterlogged=false
+B crimson_wall_sign 21504 21511 21505
+D crimson_wall_sign facing north|south|west|east
+D crimson_wall_sign waterlogged true|false
+V crimson_wall_sign facing=north,waterlogged=false
+B warped_wall_sign 21512 21519 21513
+D warped_wall_sign facing north|south|west|east
+D warped_wall_sign waterlogged true|false
+V warped_wall_sign facing=north,waterlogged=false
+B structure_block 21520 21523 21521
+D structure_block mode save|load|corner|data
+V structure_block mode=load
+B jigsaw 21524 21535 21534
+D jigsaw orientation down_east|down_north|down_south|down_west|up_east|up_north|up_south|up_west|west_up|east_up|north_up|south_up
+V jigsaw orientation=north_up
+B test_block 21536 21539 21536
+D test_block mode start|log|fail|accept
+V test_block mode=start
+B test_instance_block 21540 21540 21540
+V test_instance_block 
+B composter 21541 21549 21541
+D composter level 0|1|2|3|4|5|6|7|8
+V composter level=0
+B target 21550 21565 21550
+D target power 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+V target power=0
+B bee_nest 21566 21589 21566
+D bee_nest facing north|south|west|east
+D bee_nest honey_level 0|1|2|3|4|5
+V bee_nest facing=north,honey_level=0
+B beehive 21590 21613 21590
+D beehive facing north|south|west|east
+D beehive honey_level 0|1|2|3|4|5
+V beehive facing=north,honey_level=0
+B honey_block 21614 21614 21614
+V honey_block 
+B honeycomb_block 21615 21615 21615
+V honeycomb_block 
+B netherite_block 21616 21616 21616
+V netherite_block 
+B ancient_debris 21617 21617 21617
+V ancient_debris 
+B crying_obsidian 21618 21618 21618
+V crying_obsidian 
+B respawn_anchor 21619 21623 21619
+D respawn_anchor charges 0|1|2|3|4
+V respawn_anchor charges=0
+B potted_crimson_fungus 21624 21624 21624
+V potted_crimson_fungus 
+B potted_warped_fungus 21625 21625 21625
+V potted_warped_fungus 
+B potted_crimson_roots 21626 21626 21626
+V potted_crimson_roots 
+B potted_warped_roots 21627 21627 21627
+V potted_warped_roots 
+B lodestone 21628 21628 21628
+V lodestone 
+B blackstone 21629 21629 21629
+V blackstone 
+B blackstone_stairs 21630 21709 21641
+D blackstone_stairs facing north|south|west|east
+D blackstone_stairs half top|bottom
+D blackstone_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D blackstone_stairs waterlogged true|false
+V blackstone_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B blackstone_wall 21710 22033 21713
+D blackstone_wall east none|low|tall
+D blackstone_wall north none|low|tall
+D blackstone_wall south none|low|tall
+D blackstone_wall up true|false
+D blackstone_wall waterlogged true|false
+D blackstone_wall west none|low|tall
+V blackstone_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B blackstone_slab 22034 22039 22037
+D blackstone_slab type top|bottom|double
+D blackstone_slab waterlogged true|false
+V blackstone_slab type=bottom,waterlogged=false
+B polished_blackstone 22040 22040 22040
+V polished_blackstone 
+B polished_blackstone_bricks 22041 22041 22041
+V polished_blackstone_bricks 
+B cracked_polished_blackstone_bricks 22042 22042 22042
+V cracked_polished_blackstone_bricks 
+B chiseled_polished_blackstone 22043 22043 22043
+V chiseled_polished_blackstone 
+B polished_blackstone_brick_slab 22044 22049 22047
+D polished_blackstone_brick_slab type top|bottom|double
+D polished_blackstone_brick_slab waterlogged true|false
+V polished_blackstone_brick_slab type=bottom,waterlogged=false
+B polished_blackstone_brick_stairs 22050 22129 22061
+D polished_blackstone_brick_stairs facing north|south|west|east
+D polished_blackstone_brick_stairs half top|bottom
+D polished_blackstone_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D polished_blackstone_brick_stairs waterlogged true|false
+V polished_blackstone_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B polished_blackstone_brick_wall 22130 22453 22133
+D polished_blackstone_brick_wall east none|low|tall
+D polished_blackstone_brick_wall north none|low|tall
+D polished_blackstone_brick_wall south none|low|tall
+D polished_blackstone_brick_wall up true|false
+D polished_blackstone_brick_wall waterlogged true|false
+D polished_blackstone_brick_wall west none|low|tall
+V polished_blackstone_brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B gilded_blackstone 22454 22454 22454
+V gilded_blackstone 
+B polished_blackstone_stairs 22455 22534 22466
+D polished_blackstone_stairs facing north|south|west|east
+D polished_blackstone_stairs half top|bottom
+D polished_blackstone_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D polished_blackstone_stairs waterlogged true|false
+V polished_blackstone_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B polished_blackstone_slab 22535 22540 22538
+D polished_blackstone_slab type top|bottom|double
+D polished_blackstone_slab waterlogged true|false
+V polished_blackstone_slab type=bottom,waterlogged=false
+B polished_blackstone_pressure_plate 22541 22542 22542
+D polished_blackstone_pressure_plate powered true|false
+V polished_blackstone_pressure_plate powered=false
+B polished_blackstone_button 22543 22566 22552
+D polished_blackstone_button face floor|wall|ceiling
+D polished_blackstone_button facing north|south|west|east
+D polished_blackstone_button powered true|false
+V polished_blackstone_button face=wall,facing=north,powered=false
+B polished_blackstone_wall 22567 22890 22570
+D polished_blackstone_wall east none|low|tall
+D polished_blackstone_wall north none|low|tall
+D polished_blackstone_wall south none|low|tall
+D polished_blackstone_wall up true|false
+D polished_blackstone_wall waterlogged true|false
+D polished_blackstone_wall west none|low|tall
+V polished_blackstone_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B chiseled_nether_bricks 22891 22891 22891
+V chiseled_nether_bricks 
+B cracked_nether_bricks 22892 22892 22892
+V cracked_nether_bricks 
+B quartz_bricks 22893 22893 22893
+V quartz_bricks 
+B candle 22894 22909 22897
+D candle candles 1|2|3|4
+D candle lit true|false
+D candle waterlogged true|false
+V candle candles=1,lit=false,waterlogged=false
+B white_candle 22910 22925 22913
+D white_candle candles 1|2|3|4
+D white_candle lit true|false
+D white_candle waterlogged true|false
+V white_candle candles=1,lit=false,waterlogged=false
+B orange_candle 22926 22941 22929
+D orange_candle candles 1|2|3|4
+D orange_candle lit true|false
+D orange_candle waterlogged true|false
+V orange_candle candles=1,lit=false,waterlogged=false
+B magenta_candle 22942 22957 22945
+D magenta_candle candles 1|2|3|4
+D magenta_candle lit true|false
+D magenta_candle waterlogged true|false
+V magenta_candle candles=1,lit=false,waterlogged=false
+B light_blue_candle 22958 22973 22961
+D light_blue_candle candles 1|2|3|4
+D light_blue_candle lit true|false
+D light_blue_candle waterlogged true|false
+V light_blue_candle candles=1,lit=false,waterlogged=false
+B yellow_candle 22974 22989 22977
+D yellow_candle candles 1|2|3|4
+D yellow_candle lit true|false
+D yellow_candle waterlogged true|false
+V yellow_candle candles=1,lit=false,waterlogged=false
+B lime_candle 22990 23005 22993
+D lime_candle candles 1|2|3|4
+D lime_candle lit true|false
+D lime_candle waterlogged true|false
+V lime_candle candles=1,lit=false,waterlogged=false
+B pink_candle 23006 23021 23009
+D pink_candle candles 1|2|3|4
+D pink_candle lit true|false
+D pink_candle waterlogged true|false
+V pink_candle candles=1,lit=false,waterlogged=false
+B gray_candle 23022 23037 23025
+D gray_candle candles 1|2|3|4
+D gray_candle lit true|false
+D gray_candle waterlogged true|false
+V gray_candle candles=1,lit=false,waterlogged=false
+B light_gray_candle 23038 23053 23041
+D light_gray_candle candles 1|2|3|4
+D light_gray_candle lit true|false
+D light_gray_candle waterlogged true|false
+V light_gray_candle candles=1,lit=false,waterlogged=false
+B cyan_candle 23054 23069 23057
+D cyan_candle candles 1|2|3|4
+D cyan_candle lit true|false
+D cyan_candle waterlogged true|false
+V cyan_candle candles=1,lit=false,waterlogged=false
+B purple_candle 23070 23085 23073
+D purple_candle candles 1|2|3|4
+D purple_candle lit true|false
+D purple_candle waterlogged true|false
+V purple_candle candles=1,lit=false,waterlogged=false
+B blue_candle 23086 23101 23089
+D blue_candle candles 1|2|3|4
+D blue_candle lit true|false
+D blue_candle waterlogged true|false
+V blue_candle candles=1,lit=false,waterlogged=false
+B brown_candle 23102 23117 23105
+D brown_candle candles 1|2|3|4
+D brown_candle lit true|false
+D brown_candle waterlogged true|false
+V brown_candle candles=1,lit=false,waterlogged=false
+B green_candle 23118 23133 23121
+D green_candle candles 1|2|3|4
+D green_candle lit true|false
+D green_candle waterlogged true|false
+V green_candle candles=1,lit=false,waterlogged=false
+B red_candle 23134 23149 23137
+D red_candle candles 1|2|3|4
+D red_candle lit true|false
+D red_candle waterlogged true|false
+V red_candle candles=1,lit=false,waterlogged=false
+B black_candle 23150 23165 23153
+D black_candle candles 1|2|3|4
+D black_candle lit true|false
+D black_candle waterlogged true|false
+V black_candle candles=1,lit=false,waterlogged=false
+B candle_cake 23166 23167 23167
+D candle_cake lit true|false
+V candle_cake lit=false
+B white_candle_cake 23168 23169 23169
+D white_candle_cake lit true|false
+V white_candle_cake lit=false
+B orange_candle_cake 23170 23171 23171
+D orange_candle_cake lit true|false
+V orange_candle_cake lit=false
+B magenta_candle_cake 23172 23173 23173
+D magenta_candle_cake lit true|false
+V magenta_candle_cake lit=false
+B light_blue_candle_cake 23174 23175 23175
+D light_blue_candle_cake lit true|false
+V light_blue_candle_cake lit=false
+B yellow_candle_cake 23176 23177 23177
+D yellow_candle_cake lit true|false
+V yellow_candle_cake lit=false
+B lime_candle_cake 23178 23179 23179
+D lime_candle_cake lit true|false
+V lime_candle_cake lit=false
+B pink_candle_cake 23180 23181 23181
+D pink_candle_cake lit true|false
+V pink_candle_cake lit=false
+B gray_candle_cake 23182 23183 23183
+D gray_candle_cake lit true|false
+V gray_candle_cake lit=false
+B light_gray_candle_cake 23184 23185 23185
+D light_gray_candle_cake lit true|false
+V light_gray_candle_cake lit=false
+B cyan_candle_cake 23186 23187 23187
+D cyan_candle_cake lit true|false
+V cyan_candle_cake lit=false
+B purple_candle_cake 23188 23189 23189
+D purple_candle_cake lit true|false
+V purple_candle_cake lit=false
+B blue_candle_cake 23190 23191 23191
+D blue_candle_cake lit true|false
+V blue_candle_cake lit=false
+B brown_candle_cake 23192 23193 23193
+D brown_candle_cake lit true|false
+V brown_candle_cake lit=false
+B green_candle_cake 23194 23195 23195
+D green_candle_cake lit true|false
+V green_candle_cake lit=false
+B red_candle_cake 23196 23197 23197
+D red_candle_cake lit true|false
+V red_candle_cake lit=false
+B black_candle_cake 23198 23199 23199
+D black_candle_cake lit true|false
+V black_candle_cake lit=false
+B amethyst_block 23200 23200 23200
+V amethyst_block 
+B budding_amethyst 23201 23201 23201
+V budding_amethyst 
+B amethyst_cluster 23202 23213 23211
+D amethyst_cluster facing north|east|south|west|up|down
+D amethyst_cluster waterlogged true|false
+V amethyst_cluster facing=up,waterlogged=false
+B large_amethyst_bud 23214 23225 23223
+D large_amethyst_bud facing north|east|south|west|up|down
+D large_amethyst_bud waterlogged true|false
+V large_amethyst_bud facing=up,waterlogged=false
+B medium_amethyst_bud 23226 23237 23235
+D medium_amethyst_bud facing north|east|south|west|up|down
+D medium_amethyst_bud waterlogged true|false
+V medium_amethyst_bud facing=up,waterlogged=false
+B small_amethyst_bud 23238 23249 23247
+D small_amethyst_bud facing north|east|south|west|up|down
+D small_amethyst_bud waterlogged true|false
+V small_amethyst_bud facing=up,waterlogged=false
+B tuff 23250 23250 23250
+V tuff 
+B tuff_slab 23251 23256 23254
+D tuff_slab type top|bottom|double
+D tuff_slab waterlogged true|false
+V tuff_slab type=bottom,waterlogged=false
+B tuff_stairs 23257 23336 23268
+D tuff_stairs facing north|south|west|east
+D tuff_stairs half top|bottom
+D tuff_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D tuff_stairs waterlogged true|false
+V tuff_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B tuff_wall 23337 23660 23340
+D tuff_wall east none|low|tall
+D tuff_wall north none|low|tall
+D tuff_wall south none|low|tall
+D tuff_wall up true|false
+D tuff_wall waterlogged true|false
+D tuff_wall west none|low|tall
+V tuff_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B polished_tuff 23661 23661 23661
+V polished_tuff 
+B polished_tuff_slab 23662 23667 23665
+D polished_tuff_slab type top|bottom|double
+D polished_tuff_slab waterlogged true|false
+V polished_tuff_slab type=bottom,waterlogged=false
+B polished_tuff_stairs 23668 23747 23679
+D polished_tuff_stairs facing north|south|west|east
+D polished_tuff_stairs half top|bottom
+D polished_tuff_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D polished_tuff_stairs waterlogged true|false
+V polished_tuff_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B polished_tuff_wall 23748 24071 23751
+D polished_tuff_wall east none|low|tall
+D polished_tuff_wall north none|low|tall
+D polished_tuff_wall south none|low|tall
+D polished_tuff_wall up true|false
+D polished_tuff_wall waterlogged true|false
+D polished_tuff_wall west none|low|tall
+V polished_tuff_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B chiseled_tuff 24072 24072 24072
+V chiseled_tuff 
+B tuff_bricks 24073 24073 24073
+V tuff_bricks 
+B tuff_brick_slab 24074 24079 24077
+D tuff_brick_slab type top|bottom|double
+D tuff_brick_slab waterlogged true|false
+V tuff_brick_slab type=bottom,waterlogged=false
+B tuff_brick_stairs 24080 24159 24091
+D tuff_brick_stairs facing north|south|west|east
+D tuff_brick_stairs half top|bottom
+D tuff_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D tuff_brick_stairs waterlogged true|false
+V tuff_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B tuff_brick_wall 24160 24483 24163
+D tuff_brick_wall east none|low|tall
+D tuff_brick_wall north none|low|tall
+D tuff_brick_wall south none|low|tall
+D tuff_brick_wall up true|false
+D tuff_brick_wall waterlogged true|false
+D tuff_brick_wall west none|low|tall
+V tuff_brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B chiseled_tuff_bricks 24484 24484 24484
+V chiseled_tuff_bricks 
+B calcite 24485 24485 24485
+V calcite 
+B tinted_glass 24486 24486 24486
+V tinted_glass 
+B powder_snow 24487 24487 24487
+V powder_snow 
+B sculk_sensor 24488 24583 24489
+D sculk_sensor power 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D sculk_sensor sculk_sensor_phase inactive|active|cooldown
+D sculk_sensor waterlogged true|false
+V sculk_sensor power=0,sculk_sensor_phase=inactive,waterlogged=false
+B calibrated_sculk_sensor 24584 24967 24585
+D calibrated_sculk_sensor facing north|south|west|east
+D calibrated_sculk_sensor power 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15
+D calibrated_sculk_sensor sculk_sensor_phase inactive|active|cooldown
+D calibrated_sculk_sensor waterlogged true|false
+V calibrated_sculk_sensor facing=north,power=0,sculk_sensor_phase=inactive,waterlogged=false
+B sculk 24968 24968 24968
+V sculk 
+B sculk_vein 24969 25096 25096
+D sculk_vein down true|false
+D sculk_vein east true|false
+D sculk_vein north true|false
+D sculk_vein south true|false
+D sculk_vein up true|false
+D sculk_vein waterlogged true|false
+D sculk_vein west true|false
+V sculk_vein down=false,east=false,north=false,south=false,up=false,waterlogged=false,west=false
+B sculk_catalyst 25097 25098 25098
+D sculk_catalyst bloom true|false
+V sculk_catalyst bloom=false
+B sculk_shrieker 25099 25106 25106
+D sculk_shrieker can_summon true|false
+D sculk_shrieker shrieking true|false
+D sculk_shrieker waterlogged true|false
+V sculk_shrieker can_summon=false,shrieking=false,waterlogged=false
+B copper_block 25107 25107 25107
+V copper_block 
+B exposed_copper 25108 25108 25108
+V exposed_copper 
+B weathered_copper 25109 25109 25109
+V weathered_copper 
+B oxidized_copper 25110 25110 25110
+V oxidized_copper 
+B copper_ore 25111 25111 25111
+V copper_ore 
+B deepslate_copper_ore 25112 25112 25112
+V deepslate_copper_ore 
+B oxidized_cut_copper 25113 25113 25113
+V oxidized_cut_copper 
+B weathered_cut_copper 25114 25114 25114
+V weathered_cut_copper 
+B exposed_cut_copper 25115 25115 25115
+V exposed_cut_copper 
+B cut_copper 25116 25116 25116
+V cut_copper 
+B oxidized_chiseled_copper 25117 25117 25117
+V oxidized_chiseled_copper 
+B weathered_chiseled_copper 25118 25118 25118
+V weathered_chiseled_copper 
+B exposed_chiseled_copper 25119 25119 25119
+V exposed_chiseled_copper 
+B chiseled_copper 25120 25120 25120
+V chiseled_copper 
+B waxed_oxidized_chiseled_copper 25121 25121 25121
+V waxed_oxidized_chiseled_copper 
+B waxed_weathered_chiseled_copper 25122 25122 25122
+V waxed_weathered_chiseled_copper 
+B waxed_exposed_chiseled_copper 25123 25123 25123
+V waxed_exposed_chiseled_copper 
+B waxed_chiseled_copper 25124 25124 25124
+V waxed_chiseled_copper 
+B oxidized_cut_copper_stairs 25125 25204 25136
+D oxidized_cut_copper_stairs facing north|south|west|east
+D oxidized_cut_copper_stairs half top|bottom
+D oxidized_cut_copper_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D oxidized_cut_copper_stairs waterlogged true|false
+V oxidized_cut_copper_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B weathered_cut_copper_stairs 25205 25284 25216
+D weathered_cut_copper_stairs facing north|south|west|east
+D weathered_cut_copper_stairs half top|bottom
+D weathered_cut_copper_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D weathered_cut_copper_stairs waterlogged true|false
+V weathered_cut_copper_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B exposed_cut_copper_stairs 25285 25364 25296
+D exposed_cut_copper_stairs facing north|south|west|east
+D exposed_cut_copper_stairs half top|bottom
+D exposed_cut_copper_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D exposed_cut_copper_stairs waterlogged true|false
+V exposed_cut_copper_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B cut_copper_stairs 25365 25444 25376
+D cut_copper_stairs facing north|south|west|east
+D cut_copper_stairs half top|bottom
+D cut_copper_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D cut_copper_stairs waterlogged true|false
+V cut_copper_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B oxidized_cut_copper_slab 25445 25450 25448
+D oxidized_cut_copper_slab type top|bottom|double
+D oxidized_cut_copper_slab waterlogged true|false
+V oxidized_cut_copper_slab type=bottom,waterlogged=false
+B weathered_cut_copper_slab 25451 25456 25454
+D weathered_cut_copper_slab type top|bottom|double
+D weathered_cut_copper_slab waterlogged true|false
+V weathered_cut_copper_slab type=bottom,waterlogged=false
+B exposed_cut_copper_slab 25457 25462 25460
+D exposed_cut_copper_slab type top|bottom|double
+D exposed_cut_copper_slab waterlogged true|false
+V exposed_cut_copper_slab type=bottom,waterlogged=false
+B cut_copper_slab 25463 25468 25466
+D cut_copper_slab type top|bottom|double
+D cut_copper_slab waterlogged true|false
+V cut_copper_slab type=bottom,waterlogged=false
+B waxed_copper_block 25469 25469 25469
+V waxed_copper_block 
+B waxed_weathered_copper 25470 25470 25470
+V waxed_weathered_copper 
+B waxed_exposed_copper 25471 25471 25471
+V waxed_exposed_copper 
+B waxed_oxidized_copper 25472 25472 25472
+V waxed_oxidized_copper 
+B waxed_oxidized_cut_copper 25473 25473 25473
+V waxed_oxidized_cut_copper 
+B waxed_weathered_cut_copper 25474 25474 25474
+V waxed_weathered_cut_copper 
+B waxed_exposed_cut_copper 25475 25475 25475
+V waxed_exposed_cut_copper 
+B waxed_cut_copper 25476 25476 25476
+V waxed_cut_copper 
+B waxed_oxidized_cut_copper_stairs 25477 25556 25488
+D waxed_oxidized_cut_copper_stairs facing north|south|west|east
+D waxed_oxidized_cut_copper_stairs half top|bottom
+D waxed_oxidized_cut_copper_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D waxed_oxidized_cut_copper_stairs waterlogged true|false
+V waxed_oxidized_cut_copper_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B waxed_weathered_cut_copper_stairs 25557 25636 25568
+D waxed_weathered_cut_copper_stairs facing north|south|west|east
+D waxed_weathered_cut_copper_stairs half top|bottom
+D waxed_weathered_cut_copper_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D waxed_weathered_cut_copper_stairs waterlogged true|false
+V waxed_weathered_cut_copper_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B waxed_exposed_cut_copper_stairs 25637 25716 25648
+D waxed_exposed_cut_copper_stairs facing north|south|west|east
+D waxed_exposed_cut_copper_stairs half top|bottom
+D waxed_exposed_cut_copper_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D waxed_exposed_cut_copper_stairs waterlogged true|false
+V waxed_exposed_cut_copper_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B waxed_cut_copper_stairs 25717 25796 25728
+D waxed_cut_copper_stairs facing north|south|west|east
+D waxed_cut_copper_stairs half top|bottom
+D waxed_cut_copper_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D waxed_cut_copper_stairs waterlogged true|false
+V waxed_cut_copper_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B waxed_oxidized_cut_copper_slab 25797 25802 25800
+D waxed_oxidized_cut_copper_slab type top|bottom|double
+D waxed_oxidized_cut_copper_slab waterlogged true|false
+V waxed_oxidized_cut_copper_slab type=bottom,waterlogged=false
+B waxed_weathered_cut_copper_slab 25803 25808 25806
+D waxed_weathered_cut_copper_slab type top|bottom|double
+D waxed_weathered_cut_copper_slab waterlogged true|false
+V waxed_weathered_cut_copper_slab type=bottom,waterlogged=false
+B waxed_exposed_cut_copper_slab 25809 25814 25812
+D waxed_exposed_cut_copper_slab type top|bottom|double
+D waxed_exposed_cut_copper_slab waterlogged true|false
+V waxed_exposed_cut_copper_slab type=bottom,waterlogged=false
+B waxed_cut_copper_slab 25815 25820 25818
+D waxed_cut_copper_slab type top|bottom|double
+D waxed_cut_copper_slab waterlogged true|false
+V waxed_cut_copper_slab type=bottom,waterlogged=false
+B copper_door 25821 25884 25832
+D copper_door facing north|south|west|east
+D copper_door half upper|lower
+D copper_door hinge left|right
+D copper_door open true|false
+D copper_door powered true|false
+V copper_door facing=north,half=lower,hinge=left,open=false,powered=false
+B exposed_copper_door 25885 25948 25896
+D exposed_copper_door facing north|south|west|east
+D exposed_copper_door half upper|lower
+D exposed_copper_door hinge left|right
+D exposed_copper_door open true|false
+D exposed_copper_door powered true|false
+V exposed_copper_door facing=north,half=lower,hinge=left,open=false,powered=false
+B oxidized_copper_door 25949 26012 25960
+D oxidized_copper_door facing north|south|west|east
+D oxidized_copper_door half upper|lower
+D oxidized_copper_door hinge left|right
+D oxidized_copper_door open true|false
+D oxidized_copper_door powered true|false
+V oxidized_copper_door facing=north,half=lower,hinge=left,open=false,powered=false
+B weathered_copper_door 26013 26076 26024
+D weathered_copper_door facing north|south|west|east
+D weathered_copper_door half upper|lower
+D weathered_copper_door hinge left|right
+D weathered_copper_door open true|false
+D weathered_copper_door powered true|false
+V weathered_copper_door facing=north,half=lower,hinge=left,open=false,powered=false
+B waxed_copper_door 26077 26140 26088
+D waxed_copper_door facing north|south|west|east
+D waxed_copper_door half upper|lower
+D waxed_copper_door hinge left|right
+D waxed_copper_door open true|false
+D waxed_copper_door powered true|false
+V waxed_copper_door facing=north,half=lower,hinge=left,open=false,powered=false
+B waxed_exposed_copper_door 26141 26204 26152
+D waxed_exposed_copper_door facing north|south|west|east
+D waxed_exposed_copper_door half upper|lower
+D waxed_exposed_copper_door hinge left|right
+D waxed_exposed_copper_door open true|false
+D waxed_exposed_copper_door powered true|false
+V waxed_exposed_copper_door facing=north,half=lower,hinge=left,open=false,powered=false
+B waxed_oxidized_copper_door 26205 26268 26216
+D waxed_oxidized_copper_door facing north|south|west|east
+D waxed_oxidized_copper_door half upper|lower
+D waxed_oxidized_copper_door hinge left|right
+D waxed_oxidized_copper_door open true|false
+D waxed_oxidized_copper_door powered true|false
+V waxed_oxidized_copper_door facing=north,half=lower,hinge=left,open=false,powered=false
+B waxed_weathered_copper_door 26269 26332 26280
+D waxed_weathered_copper_door facing north|south|west|east
+D waxed_weathered_copper_door half upper|lower
+D waxed_weathered_copper_door hinge left|right
+D waxed_weathered_copper_door open true|false
+D waxed_weathered_copper_door powered true|false
+V waxed_weathered_copper_door facing=north,half=lower,hinge=left,open=false,powered=false
+B copper_trapdoor 26333 26396 26348
+D copper_trapdoor facing north|south|west|east
+D copper_trapdoor half top|bottom
+D copper_trapdoor open true|false
+D copper_trapdoor powered true|false
+D copper_trapdoor waterlogged true|false
+V copper_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B exposed_copper_trapdoor 26397 26460 26412
+D exposed_copper_trapdoor facing north|south|west|east
+D exposed_copper_trapdoor half top|bottom
+D exposed_copper_trapdoor open true|false
+D exposed_copper_trapdoor powered true|false
+D exposed_copper_trapdoor waterlogged true|false
+V exposed_copper_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B oxidized_copper_trapdoor 26461 26524 26476
+D oxidized_copper_trapdoor facing north|south|west|east
+D oxidized_copper_trapdoor half top|bottom
+D oxidized_copper_trapdoor open true|false
+D oxidized_copper_trapdoor powered true|false
+D oxidized_copper_trapdoor waterlogged true|false
+V oxidized_copper_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B weathered_copper_trapdoor 26525 26588 26540
+D weathered_copper_trapdoor facing north|south|west|east
+D weathered_copper_trapdoor half top|bottom
+D weathered_copper_trapdoor open true|false
+D weathered_copper_trapdoor powered true|false
+D weathered_copper_trapdoor waterlogged true|false
+V weathered_copper_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B waxed_copper_trapdoor 26589 26652 26604
+D waxed_copper_trapdoor facing north|south|west|east
+D waxed_copper_trapdoor half top|bottom
+D waxed_copper_trapdoor open true|false
+D waxed_copper_trapdoor powered true|false
+D waxed_copper_trapdoor waterlogged true|false
+V waxed_copper_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B waxed_exposed_copper_trapdoor 26653 26716 26668
+D waxed_exposed_copper_trapdoor facing north|south|west|east
+D waxed_exposed_copper_trapdoor half top|bottom
+D waxed_exposed_copper_trapdoor open true|false
+D waxed_exposed_copper_trapdoor powered true|false
+D waxed_exposed_copper_trapdoor waterlogged true|false
+V waxed_exposed_copper_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B waxed_oxidized_copper_trapdoor 26717 26780 26732
+D waxed_oxidized_copper_trapdoor facing north|south|west|east
+D waxed_oxidized_copper_trapdoor half top|bottom
+D waxed_oxidized_copper_trapdoor open true|false
+D waxed_oxidized_copper_trapdoor powered true|false
+D waxed_oxidized_copper_trapdoor waterlogged true|false
+V waxed_oxidized_copper_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B waxed_weathered_copper_trapdoor 26781 26844 26796
+D waxed_weathered_copper_trapdoor facing north|south|west|east
+D waxed_weathered_copper_trapdoor half top|bottom
+D waxed_weathered_copper_trapdoor open true|false
+D waxed_weathered_copper_trapdoor powered true|false
+D waxed_weathered_copper_trapdoor waterlogged true|false
+V waxed_weathered_copper_trapdoor facing=north,half=bottom,open=false,powered=false,waterlogged=false
+B copper_grate 26845 26846 26846
+D copper_grate waterlogged true|false
+V copper_grate waterlogged=false
+B exposed_copper_grate 26847 26848 26848
+D exposed_copper_grate waterlogged true|false
+V exposed_copper_grate waterlogged=false
+B weathered_copper_grate 26849 26850 26850
+D weathered_copper_grate waterlogged true|false
+V weathered_copper_grate waterlogged=false
+B oxidized_copper_grate 26851 26852 26852
+D oxidized_copper_grate waterlogged true|false
+V oxidized_copper_grate waterlogged=false
+B waxed_copper_grate 26853 26854 26854
+D waxed_copper_grate waterlogged true|false
+V waxed_copper_grate waterlogged=false
+B waxed_exposed_copper_grate 26855 26856 26856
+D waxed_exposed_copper_grate waterlogged true|false
+V waxed_exposed_copper_grate waterlogged=false
+B waxed_weathered_copper_grate 26857 26858 26858
+D waxed_weathered_copper_grate waterlogged true|false
+V waxed_weathered_copper_grate waterlogged=false
+B waxed_oxidized_copper_grate 26859 26860 26860
+D waxed_oxidized_copper_grate waterlogged true|false
+V waxed_oxidized_copper_grate waterlogged=false
+B copper_bulb 26861 26864 26864
+D copper_bulb lit true|false
+D copper_bulb powered true|false
+V copper_bulb lit=false,powered=false
+B exposed_copper_bulb 26865 26868 26868
+D exposed_copper_bulb lit true|false
+D exposed_copper_bulb powered true|false
+V exposed_copper_bulb lit=false,powered=false
+B weathered_copper_bulb 26869 26872 26872
+D weathered_copper_bulb lit true|false
+D weathered_copper_bulb powered true|false
+V weathered_copper_bulb lit=false,powered=false
+B oxidized_copper_bulb 26873 26876 26876
+D oxidized_copper_bulb lit true|false
+D oxidized_copper_bulb powered true|false
+V oxidized_copper_bulb lit=false,powered=false
+B waxed_copper_bulb 26877 26880 26880
+D waxed_copper_bulb lit true|false
+D waxed_copper_bulb powered true|false
+V waxed_copper_bulb lit=false,powered=false
+B waxed_exposed_copper_bulb 26881 26884 26884
+D waxed_exposed_copper_bulb lit true|false
+D waxed_exposed_copper_bulb powered true|false
+V waxed_exposed_copper_bulb lit=false,powered=false
+B waxed_weathered_copper_bulb 26885 26888 26888
+D waxed_weathered_copper_bulb lit true|false
+D waxed_weathered_copper_bulb powered true|false
+V waxed_weathered_copper_bulb lit=false,powered=false
+B waxed_oxidized_copper_bulb 26889 26892 26892
+D waxed_oxidized_copper_bulb lit true|false
+D waxed_oxidized_copper_bulb powered true|false
+V waxed_oxidized_copper_bulb lit=false,powered=false
+B copper_chest 26893 26916 26894
+D copper_chest facing north|south|west|east
+D copper_chest type single|left|right
+D copper_chest waterlogged true|false
+V copper_chest facing=north,type=single,waterlogged=false
+B exposed_copper_chest 26917 26940 26918
+D exposed_copper_chest facing north|south|west|east
+D exposed_copper_chest type single|left|right
+D exposed_copper_chest waterlogged true|false
+V exposed_copper_chest facing=north,type=single,waterlogged=false
+B weathered_copper_chest 26941 26964 26942
+D weathered_copper_chest facing north|south|west|east
+D weathered_copper_chest type single|left|right
+D weathered_copper_chest waterlogged true|false
+V weathered_copper_chest facing=north,type=single,waterlogged=false
+B oxidized_copper_chest 26965 26988 26966
+D oxidized_copper_chest facing north|south|west|east
+D oxidized_copper_chest type single|left|right
+D oxidized_copper_chest waterlogged true|false
+V oxidized_copper_chest facing=north,type=single,waterlogged=false
+B waxed_copper_chest 26989 27012 26990
+D waxed_copper_chest facing north|south|west|east
+D waxed_copper_chest type single|left|right
+D waxed_copper_chest waterlogged true|false
+V waxed_copper_chest facing=north,type=single,waterlogged=false
+B waxed_exposed_copper_chest 27013 27036 27014
+D waxed_exposed_copper_chest facing north|south|west|east
+D waxed_exposed_copper_chest type single|left|right
+D waxed_exposed_copper_chest waterlogged true|false
+V waxed_exposed_copper_chest facing=north,type=single,waterlogged=false
+B waxed_weathered_copper_chest 27037 27060 27038
+D waxed_weathered_copper_chest facing north|south|west|east
+D waxed_weathered_copper_chest type single|left|right
+D waxed_weathered_copper_chest waterlogged true|false
+V waxed_weathered_copper_chest facing=north,type=single,waterlogged=false
+B waxed_oxidized_copper_chest 27061 27084 27062
+D waxed_oxidized_copper_chest facing north|south|west|east
+D waxed_oxidized_copper_chest type single|left|right
+D waxed_oxidized_copper_chest waterlogged true|false
+V waxed_oxidized_copper_chest facing=north,type=single,waterlogged=false
+B copper_golem_statue 27085 27116 27086
+D copper_golem_statue copper_golem_pose standing|sitting|running|star
+D copper_golem_statue facing north|south|west|east
+D copper_golem_statue waterlogged true|false
+V copper_golem_statue copper_golem_pose=standing,facing=north,waterlogged=false
+B exposed_copper_golem_statue 27117 27148 27118
+D exposed_copper_golem_statue copper_golem_pose standing|sitting|running|star
+D exposed_copper_golem_statue facing north|south|west|east
+D exposed_copper_golem_statue waterlogged true|false
+V exposed_copper_golem_statue copper_golem_pose=standing,facing=north,waterlogged=false
+B weathered_copper_golem_statue 27149 27180 27150
+D weathered_copper_golem_statue copper_golem_pose standing|sitting|running|star
+D weathered_copper_golem_statue facing north|south|west|east
+D weathered_copper_golem_statue waterlogged true|false
+V weathered_copper_golem_statue copper_golem_pose=standing,facing=north,waterlogged=false
+B oxidized_copper_golem_statue 27181 27212 27182
+D oxidized_copper_golem_statue copper_golem_pose standing|sitting|running|star
+D oxidized_copper_golem_statue facing north|south|west|east
+D oxidized_copper_golem_statue waterlogged true|false
+V oxidized_copper_golem_statue copper_golem_pose=standing,facing=north,waterlogged=false
+B waxed_copper_golem_statue 27213 27244 27214
+D waxed_copper_golem_statue copper_golem_pose standing|sitting|running|star
+D waxed_copper_golem_statue facing north|south|west|east
+D waxed_copper_golem_statue waterlogged true|false
+V waxed_copper_golem_statue copper_golem_pose=standing,facing=north,waterlogged=false
+B waxed_exposed_copper_golem_statue 27245 27276 27246
+D waxed_exposed_copper_golem_statue copper_golem_pose standing|sitting|running|star
+D waxed_exposed_copper_golem_statue facing north|south|west|east
+D waxed_exposed_copper_golem_statue waterlogged true|false
+V waxed_exposed_copper_golem_statue copper_golem_pose=standing,facing=north,waterlogged=false
+B waxed_weathered_copper_golem_statue 27277 27308 27278
+D waxed_weathered_copper_golem_statue copper_golem_pose standing|sitting|running|star
+D waxed_weathered_copper_golem_statue facing north|south|west|east
+D waxed_weathered_copper_golem_statue waterlogged true|false
+V waxed_weathered_copper_golem_statue copper_golem_pose=standing,facing=north,waterlogged=false
+B waxed_oxidized_copper_golem_statue 27309 27340 27310
+D waxed_oxidized_copper_golem_statue copper_golem_pose standing|sitting|running|star
+D waxed_oxidized_copper_golem_statue facing north|south|west|east
+D waxed_oxidized_copper_golem_statue waterlogged true|false
+V waxed_oxidized_copper_golem_statue copper_golem_pose=standing,facing=north,waterlogged=false
+B lightning_rod 27341 27364 27360
+D lightning_rod facing north|east|south|west|up|down
+D lightning_rod powered true|false
+D lightning_rod waterlogged true|false
+V lightning_rod facing=up,powered=false,waterlogged=false
+B exposed_lightning_rod 27365 27388 27384
+D exposed_lightning_rod facing north|east|south|west|up|down
+D exposed_lightning_rod powered true|false
+D exposed_lightning_rod waterlogged true|false
+V exposed_lightning_rod facing=up,powered=false,waterlogged=false
+B weathered_lightning_rod 27389 27412 27408
+D weathered_lightning_rod facing north|east|south|west|up|down
+D weathered_lightning_rod powered true|false
+D weathered_lightning_rod waterlogged true|false
+V weathered_lightning_rod facing=up,powered=false,waterlogged=false
+B oxidized_lightning_rod 27413 27436 27432
+D oxidized_lightning_rod facing north|east|south|west|up|down
+D oxidized_lightning_rod powered true|false
+D oxidized_lightning_rod waterlogged true|false
+V oxidized_lightning_rod facing=up,powered=false,waterlogged=false
+B waxed_lightning_rod 27437 27460 27456
+D waxed_lightning_rod facing north|east|south|west|up|down
+D waxed_lightning_rod powered true|false
+D waxed_lightning_rod waterlogged true|false
+V waxed_lightning_rod facing=up,powered=false,waterlogged=false
+B waxed_exposed_lightning_rod 27461 27484 27480
+D waxed_exposed_lightning_rod facing north|east|south|west|up|down
+D waxed_exposed_lightning_rod powered true|false
+D waxed_exposed_lightning_rod waterlogged true|false
+V waxed_exposed_lightning_rod facing=up,powered=false,waterlogged=false
+B waxed_weathered_lightning_rod 27485 27508 27504
+D waxed_weathered_lightning_rod facing north|east|south|west|up|down
+D waxed_weathered_lightning_rod powered true|false
+D waxed_weathered_lightning_rod waterlogged true|false
+V waxed_weathered_lightning_rod facing=up,powered=false,waterlogged=false
+B waxed_oxidized_lightning_rod 27509 27532 27528
+D waxed_oxidized_lightning_rod facing north|east|south|west|up|down
+D waxed_oxidized_lightning_rod powered true|false
+D waxed_oxidized_lightning_rod waterlogged true|false
+V waxed_oxidized_lightning_rod facing=up,powered=false,waterlogged=false
+B pointed_dripstone 27533 27552 27538
+D pointed_dripstone thickness tip_merge|tip|frustum|middle|base
+D pointed_dripstone vertical_direction up|down
+D pointed_dripstone waterlogged true|false
+V pointed_dripstone thickness=tip,vertical_direction=up,waterlogged=false
+B dripstone_block 27553 27553 27553
+V dripstone_block 
+B cave_vines 27554 27605 27555
+D cave_vines age 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25
+D cave_vines berries true|false
+V cave_vines age=0,berries=false
+B cave_vines_plant 27606 27607 27607
+D cave_vines_plant berries true|false
+V cave_vines_plant berries=false
+B spore_blossom 27608 27608 27608
+V spore_blossom 
+B azalea 27609 27609 27609
+V azalea 
+B flowering_azalea 27610 27610 27610
+V flowering_azalea 
+B moss_carpet 27611 27611 27611
+V moss_carpet 
+B pink_petals 27612 27627 27612
+D pink_petals facing north|south|west|east
+D pink_petals flower_amount 1|2|3|4
+V pink_petals facing=north,flower_amount=1
+B wildflowers 27628 27643 27628
+D wildflowers facing north|south|west|east
+D wildflowers flower_amount 1|2|3|4
+V wildflowers facing=north,flower_amount=1
+B leaf_litter 27644 27659 27644
+D leaf_litter facing north|south|west|east
+D leaf_litter segment_amount 1|2|3|4
+V leaf_litter facing=north,segment_amount=1
+B moss_block 27660 27660 27660
+V moss_block 
+B big_dripleaf 27661 27692 27662
+D big_dripleaf facing north|south|west|east
+D big_dripleaf tilt none|unstable|partial|full
+D big_dripleaf waterlogged true|false
+V big_dripleaf facing=north,tilt=none,waterlogged=false
+B big_dripleaf_stem 27693 27700 27694
+D big_dripleaf_stem facing north|south|west|east
+D big_dripleaf_stem waterlogged true|false
+V big_dripleaf_stem facing=north,waterlogged=false
+B small_dripleaf 27701 27716 27704
+D small_dripleaf facing north|south|west|east
+D small_dripleaf half upper|lower
+D small_dripleaf waterlogged true|false
+V small_dripleaf facing=north,half=lower,waterlogged=false
+B hanging_roots 27717 27718 27718
+D hanging_roots waterlogged true|false
+V hanging_roots waterlogged=false
+B rooted_dirt 27719 27719 27719
+V rooted_dirt 
+B mud 27720 27720 27720
+V mud 
+B deepslate 27721 27723 27722
+D deepslate axis x|y|z
+V deepslate axis=y
+B cobbled_deepslate 27724 27724 27724
+V cobbled_deepslate 
+B cobbled_deepslate_stairs 27725 27804 27736
+D cobbled_deepslate_stairs facing north|south|west|east
+D cobbled_deepslate_stairs half top|bottom
+D cobbled_deepslate_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D cobbled_deepslate_stairs waterlogged true|false
+V cobbled_deepslate_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B cobbled_deepslate_slab 27805 27810 27808
+D cobbled_deepslate_slab type top|bottom|double
+D cobbled_deepslate_slab waterlogged true|false
+V cobbled_deepslate_slab type=bottom,waterlogged=false
+B cobbled_deepslate_wall 27811 28134 27814
+D cobbled_deepslate_wall east none|low|tall
+D cobbled_deepslate_wall north none|low|tall
+D cobbled_deepslate_wall south none|low|tall
+D cobbled_deepslate_wall up true|false
+D cobbled_deepslate_wall waterlogged true|false
+D cobbled_deepslate_wall west none|low|tall
+V cobbled_deepslate_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B polished_deepslate 28135 28135 28135
+V polished_deepslate 
+B polished_deepslate_stairs 28136 28215 28147
+D polished_deepslate_stairs facing north|south|west|east
+D polished_deepslate_stairs half top|bottom
+D polished_deepslate_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D polished_deepslate_stairs waterlogged true|false
+V polished_deepslate_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B polished_deepslate_slab 28216 28221 28219
+D polished_deepslate_slab type top|bottom|double
+D polished_deepslate_slab waterlogged true|false
+V polished_deepslate_slab type=bottom,waterlogged=false
+B polished_deepslate_wall 28222 28545 28225
+D polished_deepslate_wall east none|low|tall
+D polished_deepslate_wall north none|low|tall
+D polished_deepslate_wall south none|low|tall
+D polished_deepslate_wall up true|false
+D polished_deepslate_wall waterlogged true|false
+D polished_deepslate_wall west none|low|tall
+V polished_deepslate_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B deepslate_tiles 28546 28546 28546
+V deepslate_tiles 
+B deepslate_tile_stairs 28547 28626 28558
+D deepslate_tile_stairs facing north|south|west|east
+D deepslate_tile_stairs half top|bottom
+D deepslate_tile_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D deepslate_tile_stairs waterlogged true|false
+V deepslate_tile_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B deepslate_tile_slab 28627 28632 28630
+D deepslate_tile_slab type top|bottom|double
+D deepslate_tile_slab waterlogged true|false
+V deepslate_tile_slab type=bottom,waterlogged=false
+B deepslate_tile_wall 28633 28956 28636
+D deepslate_tile_wall east none|low|tall
+D deepslate_tile_wall north none|low|tall
+D deepslate_tile_wall south none|low|tall
+D deepslate_tile_wall up true|false
+D deepslate_tile_wall waterlogged true|false
+D deepslate_tile_wall west none|low|tall
+V deepslate_tile_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B deepslate_bricks 28957 28957 28957
+V deepslate_bricks 
+B deepslate_brick_stairs 28958 29037 28969
+D deepslate_brick_stairs facing north|south|west|east
+D deepslate_brick_stairs half top|bottom
+D deepslate_brick_stairs shape straight|inner_left|inner_right|outer_left|outer_right
+D deepslate_brick_stairs waterlogged true|false
+V deepslate_brick_stairs facing=north,half=bottom,shape=straight,waterlogged=false
+B deepslate_brick_slab 29038 29043 29041
+D deepslate_brick_slab type top|bottom|double
+D deepslate_brick_slab waterlogged true|false
+V deepslate_brick_slab type=bottom,waterlogged=false
+B deepslate_brick_wall 29044 29367 29047
+D deepslate_brick_wall east none|low|tall
+D deepslate_brick_wall north none|low|tall
+D deepslate_brick_wall south none|low|tall
+D deepslate_brick_wall up true|false
+D deepslate_brick_wall waterlogged true|false
+D deepslate_brick_wall west none|low|tall
+V deepslate_brick_wall east=none,north=none,south=none,up=true,waterlogged=false,west=none
+B chiseled_deepslate 29368 29368 29368
+V chiseled_deepslate 
+B cracked_deepslate_bricks 29369 29369 29369
+V cracked_deepslate_bricks 
+B cracked_deepslate_tiles 29370 29370 29370
+V cracked_deepslate_tiles 
+B infested_deepslate 29371 29373 29372
+D infested_deepslate axis x|y|z
+V infested_deepslate axis=y
+B smooth_basalt 29374 29374 29374
+V smooth_basalt 
+B raw_iron_block 29375 29375 29375
+V raw_iron_block 
+B raw_copper_block 29376 29376 29376
+V raw_copper_block 
+B raw_gold_block 29377 29377 29377
+V raw_gold_block 
+B potted_azalea_bush 29378 29378 29378
+V potted_azalea_bush 
+B potted_flowering_azalea_bush 29379 29379 29379
+V potted_flowering_azalea_bush 
+B ochre_froglight 29380 29382 29381
+D ochre_froglight axis x|y|z
+V ochre_froglight axis=y
+B verdant_froglight 29383 29385 29384
+D verdant_froglight axis x|y|z
+V verdant_froglight axis=y
+B pearlescent_froglight 29386 29388 29387
+D pearlescent_froglight axis x|y|z
+V pearlescent_froglight axis=y
+B frogspawn 29389 29389 29389
+V frogspawn 
+B reinforced_deepslate 29390 29390 29390
+V reinforced_deepslate 
+B decorated_pot 29391 29406 29400
+D decorated_pot cracked true|false
+D decorated_pot facing north|south|west|east
+D decorated_pot waterlogged true|false
+V decorated_pot cracked=false,facing=north,waterlogged=false
+B crafter 29407 29454 29452
+D crafter crafting true|false
+D crafter orientation down_east|down_north|down_south|down_west|up_east|up_north|up_south|up_west|west_up|east_up|north_up|south_up
+D crafter triggered true|false
+V crafter crafting=false,orientation=north_up,triggered=false
+B trial_spawner 29455 29466 29461
+D trial_spawner ominous true|false
+D trial_spawner trial_spawner_state inactive|waiting_for_players|active|waiting_for_reward_ejection|ejecting_reward|cooldown
+V trial_spawner ominous=false,trial_spawner_state=inactive
+B vault 29467 29498 29471
+D vault facing north|south|west|east
+D vault ominous true|false
+D vault vault_state inactive|active|unlocking|ejecting
+V vault facing=north,ominous=false,vault_state=inactive
+B heavy_core 29499 29500 29500
+D heavy_core waterlogged true|false
+V heavy_core waterlogged=false
+B pale_moss_block 29501 29501 29501
+V pale_moss_block 
+B pale_moss_carpet 29502 29663 29502
+D pale_moss_carpet bottom true|false
+D pale_moss_carpet east none|low|tall
+D pale_moss_carpet north none|low|tall
+D pale_moss_carpet south none|low|tall
+D pale_moss_carpet west none|low|tall
+V pale_moss_carpet bottom=true,east=none,north=none,south=none,west=none
+B pale_hanging_moss 29664 29665 29664
+D pale_hanging_moss tip true|false
+V pale_hanging_moss tip=true
+B open_eyeblossom 29666 29666 29666
+V open_eyeblossom 
+B closed_eyeblossom 29667 29667 29667
+V closed_eyeblossom 
+B potted_open_eyeblossom 29668 29668 29668
+V potted_open_eyeblossom 
+B potted_closed_eyeblossom 29669 29669 29669
+V potted_closed_eyeblossom 
+B firefly_bush 29670 29670 29670
+V firefly_bush 
+TOTAL 1166
+STATES 29671

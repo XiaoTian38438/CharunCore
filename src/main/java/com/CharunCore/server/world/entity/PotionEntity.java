@@ -99,6 +99,25 @@ public class PotionEntity extends Entity {
         }
         double radius = lingering ? 5.0 : 4.0;
         if (effects != null && !effects.isEmpty()) {
+            // 生物侧: 原版药水溅射同样作用于怪物/亡灵(瞬间治疗与伤害对亡灵互换)。
+            // 此前只遍历 players -> 对生物完全无效, 毒箭塔/亡灵刷怪塔都失去意义。
+            for (Entity ent : EntityManager.getAllEntities()) {
+                if (!(ent instanceof MobEntity mob)) continue;
+                if (mob.dim != this.dim || mob.deathTime > 0 || mob.health <= 0) continue;
+                double mdx = mob.x - x, mdy = (mob.y + mob.height / 2) - y, mdz = mob.z - z;
+                if (mdx * mdx + mdy * mdy + mdz * mdz > radius * radius) continue;
+                int scale = lingering ? 2 : 1;
+                for (String e : effects.split(",")) {
+                    String[] kv = e.split("\\|");
+                    if (kv.length < 3) continue;
+                    try {
+                        String en = kv[0].startsWith("minecraft:") ? kv[0].substring(10) : kv[0];
+                        int amp = Integer.parseInt(kv[1]);
+                        int dur = Math.max(20, Integer.parseInt(kv[2]) / scale);
+                        applyToMob(mob, en, amp, dur);
+                    } catch (NumberFormatException ignored) { }
+                }
+            }
             for (NetworkHandler p : NetworkHandler.players.values()) {
                 if (p.ctx == null || p.isDead || p.gameMode == 3) continue;
                 if (p.currentDim != this.dim) continue;
@@ -118,5 +137,21 @@ public class PotionEntity extends Entity {
             }
         }
         remove();
+    }
+
+    /** 瞬间治疗/瞬间伤害对亡灵互换, 其余效果直接挂到生物效果表上。 */
+    private void applyToMob(MobEntity mob, String effectName, int amplifier, int durationTicks) {
+        switch (effectName) {
+            case "instant_health" -> {
+                if (mob.isUndead()) mob.damage(4.0f * (1 << amplifier), "magic");
+                else mob.health = Math.min(mob.maxHealth, mob.health + 4.0f * (1 << amplifier));
+            }
+            case "instant_damage" -> {
+                if (mob.isUndead()) mob.health = Math.min(mob.maxHealth,
+                    mob.health + 6.0f * (1 << amplifier));
+                else mob.damage(6.0f * (1 << amplifier), "magic");
+            }
+            default -> mob.addEffect(effectName, amplifier, durationTicks);
+        }
     }
 }

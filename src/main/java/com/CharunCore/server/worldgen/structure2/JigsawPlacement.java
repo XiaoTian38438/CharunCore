@@ -11,6 +11,12 @@ import java.util.Queue;
 public class JigsawPlacement {
 
     private static final boolean DEBUG = false;
+    private static final boolean LEGACY_EMPTY_CONTINUE =
+            Boolean.getBoolean("charun.legacyJigsawEmptyContinue");
+    private static final boolean LEGACY_JIGSAW_PRIORITY =
+            Boolean.getBoolean("charun.legacyJigsawPriority");
+    private static final boolean LEGACY_JIGSAW_SCOPE =
+            Boolean.getBoolean("charun.legacyJigsawScope");
 
     public static List<PoolElementStructurePiece> addPieces(
             StructureTemplateManager templateManager,
@@ -38,7 +44,7 @@ public class JigsawPlacement {
             startX, startY, startZ, heightmapY, seed, terrainHeightAt, java.util.Map.of());
     }
 
-    /** Bug15: 带 pool_aliases 的完整版(每个 start 决议一次别名映射)。 */
+    /** Bug15: 带 pool_aliases 的完整版(每个 start 决议一次别名映射), 地形不自适应。 */
     public static List<PoolElementStructurePiece> addPieces(
             StructureTemplateManager templateManager,
             String startPoolId,
@@ -49,8 +55,52 @@ public class JigsawPlacement {
             long seed,
             java.util.function.IntBinaryOperator terrainHeightAt,
             java.util.Map<String, String> poolAliases) {
+        return addPieces(templateManager, startPoolId, maxDepth, maxDistance,
+            startX, startY, startZ, heightmapY, seed, terrainHeightAt, poolAliases, false);
+    }
 
-        RandomSource random = new LegacyRandomSource(seed);
+    /**
+     * 【修复 #19】带 {@code terrainAdaptive} 的完整版。
+     *
+     * <p>{@code terrainAdaptive=true} 表示该结构声明了 {@code terrain_adaptation=beard_thin}
+     * （村庄 / 掠夺者前哨站）：**每个子片段的底部都要贴合它所在位置的真实地形**，
+     * 而不是像刚性拼接那样一路继承父片段的 Y 平面。
+     *
+     * <p>为什么必须这么做：实测村庄 template_pool 里 **649 个元素全部是 rigid 投影**，
+     * 于是 {@code parentRigid && childRigid} 恒为真 → {@code terrainHeightAt} 那条分支
+     * **永远走不到**。结果在一个地形起伏 33 格的锚点上，234 个片段里有 206 个被压到
+     * 同一个 Y（实测），即实机反馈的"村庄还是在同一平面，有的嵌地、有的浮空"。
+     * 原版靠 Beardifier 在噪声阶段把地形"削平/垫高"来吸收落差，但本实现是方块后处理，
+     * 且桩基逻辑只向下填、无法处理"地形高于片段"的嵌地，因此在放置阶段逐片对齐地形
+     * 才是一致且可验证的做法。
+     */
+    public static List<PoolElementStructurePiece> addPieces(
+            StructureTemplateManager templateManager,
+            String startPoolId,
+            int maxDepth,
+            int maxDistance,
+            int startX, int startY, int startZ,
+            int heightmapY,
+            long seed,
+            java.util.function.IntBinaryOperator terrainHeightAt,
+            java.util.Map<String, String> poolAliases,
+            boolean terrainAdaptive) {
+        return addPieces(templateManager, startPoolId, maxDepth, maxDistance,
+            startX, startY, startZ, heightmapY, new LegacyRandomSource(seed), terrainHeightAt, poolAliases, terrainAdaptive, false);
+    }
+
+    public static List<PoolElementStructurePiece> addPieces(
+            StructureTemplateManager templateManager,
+            String startPoolId,
+            int maxDepth,
+            int maxDistance,
+            int startX, int startY, int startZ,
+            int heightmapY,
+            RandomSource random,
+            java.util.function.IntBinaryOperator terrainHeightAt,
+            java.util.Map<String, String> poolAliases,
+            boolean terrainAdaptive,
+            boolean useExpansionHack) {
         Rotation rotation = Rotation.values()[random.nextInt(4)];
 
         StructureTemplatePool startPool = StructureTemplatePool.get(startPoolId);
@@ -78,13 +128,17 @@ public class JigsawPlacement {
 
         int minY = -64, maxY = 320;
 
-        Placer placer = new Placer(templateManager, maxDepth, random, pieces, maxDistance,
-                minY, maxY, heightmapY, centerX, centerZ, terrainHeightAt, poolAliases);
-        placer.tryPlacingChildren(rootPiece, 0);
+        Scope outerScope = new Scope(null);
+        outerScope.reserve(rootPiece.getBoundingBox());
 
-        while (!placer.queue.isEmpty()) {
-            PieceState state = placer.queue.poll();
-            placer.tryPlacingChildren(state.piece, state.depth);
+        Placer placer = new Placer(templateManager, maxDepth, random, pieces, maxDistance,
+                minY, maxY, heightmapY, centerX, centerZ, terrainHeightAt, poolAliases,
+                terrainAdaptive, useExpansionHack);
+        placer.tryPlacingChildren(rootPiece, outerScope, 0);
+
+        while (!placer.isQueueEmpty()) {
+            PieceState state = placer.pollState();
+            placer.tryPlacingChildren(state.piece, state.scope, state.depth);
         }
 
         return pieces;
@@ -102,11 +156,27 @@ public class JigsawPlacement {
                 heightmapY, seed, (_x, _z) -> 64);
     }
 
+    private static final class Scope {
+        final BoundingBox bounds; // null=无限外部世界; 非null=insideParent 容器限制
+        final List<BoundingBox> used = new ArrayList<>();
+        Scope(BoundingBox bounds) { this.bounds = bounds; }
+        boolean blocks(BoundingBox cand) {
+            if (bounds != null && !bounds.contains(cand)) return true;
+            for (BoundingBox eb : used) {
+                if (cand.intersects(eb)) return true;
+            }
+            return false;
+        }
+        void reserve(BoundingBox b) { used.add(b); }
+    }
+
     private static class PieceState {
         final PoolElementStructurePiece piece;
+        final Scope scope;
         final int depth;
-        PieceState(PoolElementStructurePiece piece, int depth) {
+        PieceState(PoolElementStructurePiece piece, Scope scope, int depth) {
             this.piece = piece;
+            this.scope = scope;
             this.depth = depth;
         }
     }
@@ -122,13 +192,35 @@ public class JigsawPlacement {
         final int centerX, centerZ;
         final java.util.function.IntBinaryOperator terrainHeightAt; // (x,z) → 表面Y
         final java.util.Map<String, String> poolAliases; // Bug15: pool_aliases 决议结果
-        final Queue<PieceState> queue = new LinkedList<>();
+        final boolean terrainAdaptive;                  // 【#19】beard_thin: 逐片贴地
+        final boolean useExpansionHack;
+        final java.util.TreeMap<Integer, Queue<PieceState>> priorityQueue =
+                new java.util.TreeMap<>(java.util.Collections.reverseOrder());
+
+        void pushState(PieceState state, int priority) {
+            int key = LEGACY_JIGSAW_PRIORITY ? 0 : priority;
+            priorityQueue.computeIfAbsent(key, k -> new LinkedList<>()).add(state);
+        }
+
+        boolean isQueueEmpty() {
+            return priorityQueue.isEmpty();
+        }
+
+        PieceState pollState() {
+            var entry = priorityQueue.firstEntry();
+            if (entry == null) return null;
+            Queue<PieceState> q = entry.getValue();
+            PieceState s = q.poll();
+            if (q.isEmpty()) priorityQueue.remove(entry.getKey());
+            return s;
+        }
 
         Placer(StructureTemplateManager templateManager, int maxDepth, RandomSource random,
                List<PoolElementStructurePiece> pieces, int maxDistance, int minY, int maxY,
                int heightmapY, int centerX, int centerZ,
                java.util.function.IntBinaryOperator terrainHeightAt,
-               java.util.Map<String, String> poolAliases) {
+               java.util.Map<String, String> poolAliases,
+               boolean terrainAdaptive, boolean useExpansionHack) {
             this.templateManager = templateManager;
             this.maxDepth = maxDepth;
             this.random = random;
@@ -140,10 +232,12 @@ public class JigsawPlacement {
             this.centerX = centerX;
             this.centerZ = centerZ;
             this.terrainHeightAt = terrainHeightAt;
-            this.poolAliases = poolAliases == null ? java.util.Map.of() : poolAliases;
+            this.poolAliases = poolAliases;
+            this.terrainAdaptive = terrainAdaptive;
+            this.useExpansionHack = useExpansionHack;
         }
 
-        void tryPlacingChildren(PoolElementStructurePiece parentPiece, int depth) {
+        void tryPlacingChildren(PoolElementStructurePiece parentPiece, Scope parentScope, int depth) {
             StructurePoolElement parentElement = parentPiece.getElement();
             int posX = parentPiece.getPositionX();
             int posY = parentPiece.getPositionY();
@@ -151,6 +245,7 @@ public class JigsawPlacement {
             Rotation parentRotation = parentPiece.getRotation();
             BoundingBox parentBB = parentPiece.getBoundingBox();
             int parentMinY = parentBB.minY;
+            Scope childScope = null;
 
             List<JigsawBlockInfo> parentJigsaws = parentElement.getShuffledJigsawBlocks(
                 templateManager, posX, posY, posZ, parentRotation, random);
@@ -199,20 +294,45 @@ public class JigsawPlacement {
 
                 boolean placed = false;
                 for (StructurePoolElement candidate : candidates) {
-                    if (candidate == StructurePoolElement.EMPTY_SINGLETON) continue;
+                    if (candidate == StructurePoolElement.EMPTY_SINGLETON) {
+                        if (LEGACY_EMPTY_CONTINUE) continue;
+                        break;
+                    }
                     if (placed) break;
 
-                    // ROLLED joint 处理：原版 JigsawPlacement 对 ROLLED 父子连接并不显式把子片段
-                    // 旋转额外翻转 180°，而是枚举全部 4 个旋转、由 JigsawBlockInfo.canAttach 决定
-                    // 是否可接（ROLLABLE 时仅要求 front 相反、不要求 top 相等）。本实现的 canAttach
-                    // 已按此语义实现（see JigsawBlockInfo.canAttach），故此处枚举 + canAttach 已与原版
-                    // 等价，不额外叠加 CLOCKWISE_180（否则会改变子片段 front 方向、破坏拼接连通）。
-                    Rotation[] rotations = Rotation.values();
+                    Rotation[] rotations;
+                    if (LEGACY_JIGSAW_PRIORITY) {
+                        rotations = Rotation.values();
+                    } else {
+                        List<Rotation> shuffledRots = new ArrayList<>(List.of(Rotation.values()));
+                        java.util.Collections.shuffle(shuffledRots, new java.util.Random(random.nextLong()));
+                        rotations = shuffledRots.toArray(new Rotation[0]);
+                    }
                     for (Rotation childRotation : rotations) {
                         List<JigsawBlockInfo> childJigsaws = candidate.getShuffledJigsawBlocks(
                             templateManager, 0, 0, 0, childRotation, random);
                         BoundingBox childBBTemplate = candidate.getBoundingBox(
                             templateManager, 0, 0, 0, childRotation);
+                        int expandMax = 0;
+                        if (useExpansionHack && !LEGACY_JIGSAW_SCOPE && childBBTemplate.getSpanY() <= 16) {
+                            for (JigsawBlockInfo cj : childJigsaws) {
+                                String cFront = cj.frontFacing();
+                                int ax = cj.x() + directionDx(cFront);
+                                int ay = cj.y() + directionDy(cFront);
+                                int az = cj.z() + directionDz(cFront);
+                                if (!childBBTemplate.contains(ax, ay, az)) continue;
+                                String cpId = cj.pool();
+                                if (cpId == null) continue;
+                                String cmp = cpId.startsWith("minecraft:") ? cpId.substring(10) : cpId;
+                                cmp = poolAliases.getOrDefault(cmp, cmp);
+                                StructureTemplatePool cPool = StructureTemplatePool.get(cmp);
+                                StructureTemplatePool cFallback = cPool == null ? null : StructureTemplatePool.get(cPool.getFallbackPoolId());
+                                int mh = Math.max(cPool == null ? 0 : cPool.getMaxSize(templateManager),
+                                        cFallback == null ? 0 : cFallback.getMaxSize(templateManager));
+                                if (mh > expandMax) expandMax = mh;
+                            }
+                        }
+                        int cachedParentSurfaceY = Integer.MIN_VALUE;
 
                         for (JigsawBlockInfo childJigsaw : childJigsaws) {
                             if (!JigsawBlockInfo.canAttach(parentJigsaw, childJigsaw)) continue;
@@ -235,18 +355,46 @@ public class JigsawPlacement {
                             boolean childRigid = childProj == Projection.RIGID;
 
                             int adjustedY;
-                            if (parentRigid && childRigid) {
-                                adjustedY = parentMinY + deltaToParentMinY + frontDy - childJigsawY;
-                            } else {
-                                // terrain_adaptation: 非刚性片段使用其位置下方的实际地形高度
+                            if (terrainAdaptive) {
+                                // 【修复 #19】beard_thin 结构（村庄/前哨站）：子片段**底部贴合本处真实地形**。
+                                // 村庄 template_pool 全是 rigid，若沿用下面的刚性分支，全部片段会塌到
+                                // 父片段的同一个 Y 平面上（实测 206/234 挤在一格），在起伏地形上就
+                                // 表现为"有的嵌地、有的浮空"。原版由 Beardifier 在噪声阶段吸收落差，
+                                // 本实现是方块后处理，故在放置阶段逐片对齐地形。
+                                // localTerrainY 是"地表顶面上方一格"，让片段地板落在这里即站在地面上。
                                 int localTerrainY = terrainHeightAt.applyAsInt(childPosX, childPosZ);
                                 adjustedY = localTerrainY - childJigsawY;
+                                // 连接容差：与原版村庄"台阶式"接缝一致，限制单步高差，
+                                // 避免极端地形把相邻房屋拉开成互不相连的孤岛。
+                                int rigidY = parentMinY + deltaToParentMinY + frontDy - childJigsawY;
+                                int step = adjustedY - rigidY;
+                                // 【#166】单步高差限制 ±4：放宽到 ±6 实测反而让贴合率下降
+                                // （(-385,-315) 73%→60%），说明 ±4 就是拐点，保持原值。
+                                if (step > 4) adjustedY = rigidY + 4;
+                                else if (step < -4) adjustedY = rigidY - 4;
+                            } else if (parentRigid && childRigid) {
+                                adjustedY = parentMinY + deltaToParentMinY + frontDy - childJigsawY;
+                            } else {
+                                if (LEGACY_JIGSAW_SCOPE) {
+                                    int localTerrainY = terrainHeightAt.applyAsInt(childPosX, childPosZ);
+                                    adjustedY = localTerrainY - childJigsawY;
+                                } else {
+                                    if (cachedParentSurfaceY == Integer.MIN_VALUE) {
+                                        cachedParentSurfaceY = terrainHeightAt.applyAsInt(jigsawX, jigsawZ);
+                                    }
+                                    adjustedY = cachedParentSurfaceY - childJigsawY;
+                                }
                             }
 
                             int moveDy = adjustedY - childMinY;
                             BoundingBox finalBB = new BoundingBox(
                                 childBB.minX, childBB.minY + moveDy, childBB.minZ,
                                 childBB.maxX, childBB.maxY + moveDy, childBB.maxZ);
+                            if (expandMax > 0) {
+                                int newMaxY = Math.max(finalBB.maxY, finalBB.minY + expandMax);
+                                finalBB = new BoundingBox(finalBB.minX, finalBB.minY, finalBB.minZ,
+                                        finalBB.maxX, newMaxY, finalBB.maxZ);
+                            }
 
                             if (finalBB.minY < minY || finalBB.maxY > maxY) continue;
 
@@ -259,16 +407,28 @@ public class JigsawPlacement {
 
                             // 仅当包围盒真正"重叠"（排除仅共面/相切的已连接片段）时拒绝，
                             // 否则会把正常拼接、共享一面墙的相邻片段误杀，导致村庄只剩 1 块。
+                            boolean insideParent = parentBB.contains(attachX, attachY, attachZ);
+                            Scope activeScope = null;
                             boolean collides = false;
-                            for (PoolElementStructurePiece existing : pieces) {
-                                if (existing == parentPiece) continue;
-                                BoundingBox eb = existing.getBoundingBox();
-                                if (finalBB.minX < eb.maxX && finalBB.maxX > eb.minX
-                                    && finalBB.minY < eb.maxY && finalBB.maxY > eb.minY
-                                    && finalBB.minZ < eb.maxZ && finalBB.maxZ > eb.minZ) {
-                                    collides = true;
-                                    break;
+                            if (LEGACY_JIGSAW_SCOPE) {
+                                for (PoolElementStructurePiece existing : pieces) {
+                                    if (insideParent && existing == parentPiece) continue;
+                                    BoundingBox eb = existing.getBoundingBox();
+                                    if (finalBB.minX < eb.maxX && finalBB.maxX > eb.minX
+                                        && finalBB.minY < eb.maxY && finalBB.maxY > eb.minY
+                                        && finalBB.minZ < eb.maxZ && finalBB.maxZ > eb.minZ) {
+                                        collides = true;
+                                        break;
+                                    }
                                 }
+                            } else {
+                                if (insideParent) {
+                                    if (childScope == null) childScope = new Scope(parentBB);
+                                    activeScope = childScope;
+                                } else {
+                                    activeScope = parentScope;
+                                }
+                                collides = activeScope.blocks(finalBB);
                             }
                             if (depth == 0 && DEBUG && !placed) {
                                 System.out.println("[DBG]   cand=" + candidate.toString().substring(0, Math.min(60, candidate.toString().length()))
@@ -293,6 +453,7 @@ public class JigsawPlacement {
                                 childGroundLevelDelta, childRotation, finalBB);
 
                             pieces.add(childPiece);
+                            if (activeScope != null) activeScope.reserve(finalBB);
 
                             parentPiece.addJunction(new JigsawJunction(
                                 attachX, adjustedY - deltaToParentMinY + parentPiece.getGroundLevelDelta(),
@@ -302,7 +463,7 @@ public class JigsawPlacement {
                                 jigsawZ, -(deltaToParentMinY + frontDy - childJigsawY), parentProj));
 
                             if (depth + 1 <= maxDepth) {
-                                queue.add(new PieceState(childPiece, depth + 1));
+                                pushState(new PieceState(childPiece, activeScope, depth + 1), parentJigsaw.placementPriority());
                             }
                             placed = true;
                             break;

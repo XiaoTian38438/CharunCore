@@ -28,6 +28,8 @@ public final class AdvancementDef {
     public final AdvancementFrame frame;
     /** 是否弹出 toast (对应 flags/show_toast)。 */
     public final boolean showToast;
+    /** #3: 是否向全服广播达成消息 (对应 display 的 announce_chat，原版默认 true)。 */
+    public final boolean announceChat;
     /** 是否在进度界面隐藏 (对应 flags/hidden)。 */
     public final boolean hidden;
     /** 背景纹理 (可空)；非空时写入 flags/background_texture 与背景字符串。 */
@@ -47,6 +49,19 @@ public final class AdvancementDef {
     /** 是否为根节点 (无 criterion，仅用于树结构/展示)。 */
     public final boolean isRoot;
 
+    // ── 数据驱动（二轮 #2）：从 json/minecraft/advancement/** 加载时的完整信息 ──
+    /** 全部 criterion（含各自的 trigger 与条件）；手写注册表里为空。 */
+    public final List<AdvancementCriterion> criterionDefs;
+    /** {@code rewards.recipes}：达成后解锁的配方 id（无命名空间）。 */
+    public final List<String> rewardRecipes;
+
+    /** 【#96】{@code rewards.experience}：达成后直接给的经验点数（原版 23 个进度有）。 */
+    public final int rewardExperience;
+    /** title/description 是否为 translate key（是则协议里发 {"translate": key}）。 */
+    public final boolean titleTranslate, descTranslate;
+    /** 是否带 display（1459 个 recipes/* 进度没有 display，协议里 displayData 必须为 empty）。 */
+    public final boolean hasDisplay;
+
     /** BLOCK_BREAK / BLOCK_PLACE 匹配：放置/破坏的方块名需在此集合内 (null 表示不限制)。 */
     public final Set<String> matchBlocks;
     /** BLOCK_BREAK / BLOCK_PLACE 匹配：方块名需以这些后缀之一结尾 (用于 _sapling 等)。 */
@@ -64,6 +79,7 @@ public final class AdvancementDef {
         this.iconItemId = b.iconItemId;
         this.frame = b.frame;
         this.showToast = b.showToast;
+        this.announceChat = b.announceChat;
         this.hidden = b.hidden;
         this.background = b.background;
         this.x = b.x;
@@ -73,6 +89,12 @@ public final class AdvancementDef {
         this.criteria = b.criteria;
         this.requirements = b.requirements;
         this.isRoot = b.isRoot;
+        this.criterionDefs = b.criterionDefs;
+        this.rewardRecipes = b.rewardRecipes;
+        this.rewardExperience = b.rewardExperience;
+        this.titleTranslate = b.titleTranslate;
+        this.descTranslate = b.descTranslate;
+        this.hasDisplay = b.hasDisplay;
         this.matchBlocks = b.matchBlocks;
         this.matchSuffixes = b.matchSuffixes;
         this.matchDimension = b.matchDimension;
@@ -87,6 +109,7 @@ public final class AdvancementDef {
         int iconItemId;
         AdvancementFrame frame = AdvancementFrame.TASK;
         boolean showToast = true;
+        boolean announceChat = true;   // #3: 原版 display 的 announce_chat 默认 true
         boolean hidden = false;
         String background;
         float x, y;
@@ -99,6 +122,11 @@ public final class AdvancementDef {
         Set<String> matchSuffixes;
         String matchDimension;
         Set<String> matchMobs;
+        List<AdvancementCriterion> criterionDefs = List.of();
+        List<String> rewardRecipes = List.of();
+        int rewardExperience = 0;
+        boolean titleTranslate = false, descTranslate = false;
+        boolean hasDisplay = true;
 
         Builder id(String v) { this.id = v; return this; }
         Builder parent(String v) { this.parentId = v; return this; }
@@ -107,6 +135,7 @@ public final class AdvancementDef {
         Builder icon(int v) { this.iconItemId = v; return this; }
         Builder frame(AdvancementFrame v) { this.frame = v; return this; }
         Builder showToast(boolean v) { this.showToast = v; return this; }
+        Builder announceChat(boolean v) { this.announceChat = v; return this; }
         Builder hidden(boolean v) { this.hidden = v; return this; }
         Builder background(String v) { this.background = v; return this; }
         Builder pos(float x, float y) { this.x = x; this.y = y; return this; }
@@ -117,6 +146,16 @@ public final class AdvancementDef {
         Builder matchSuffixes(Set<String> v) { this.matchSuffixes = v; return this; }
         Builder matchDimension(String v) { this.matchDimension = v; return this; }
         Builder matchMobs(Set<String> v) { this.matchMobs = v; return this; }
+
+        Builder criteria(List<String> v) { this.criteria = v; return this; }
+        Builder requirements(List<List<String>> v) { this.requirements = v; return this; }
+        Builder criterionDefs(List<AdvancementCriterion> v) { this.criterionDefs = v; return this; }
+        Builder rewardRecipes(List<String> v) { this.rewardRecipes = v; return this; }
+        Builder rewardExperience(int v) { this.rewardExperience = v; return this; }
+        Builder translate(boolean title, boolean desc) {
+            this.titleTranslate = title; this.descTranslate = desc; return this;
+        }
+        Builder hasDisplay(boolean v) { this.hasDisplay = v; return this; }
 
         AdvancementDef build() { return new AdvancementDef(this); }
     }

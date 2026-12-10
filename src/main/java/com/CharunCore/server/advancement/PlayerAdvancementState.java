@@ -39,14 +39,40 @@ public final class PlayerAdvancementState {
      * 若该授予使整个成就首次达成，则返回 true (调用方据此下发 toast)。
      */
     public boolean grant(String advId, String criterion) {
+        return grant(advId, criterion, null);
+    }
+
+    /**
+     * 二轮 #2：带 requirements 判定的授予。
+     *
+     * <p>★★ 原版 {@code AdvancementRequirements} 语义是<b>外层 AND、内层 OR</b>：
+     * {@code [["a","b"],["c"]]} = (a 或 b) 且 c。
+     * 旧实现"授予第一个 criterion 就标记整体完成"，对 {@code kill_a_mob}
+     * （单组 OR，40 个实体）碰巧正确，但对 {@code adventuring_time}
+     * （每个群系一组，AND）会在第一个群系就点亮 —— 所以必须按 requirements 判定。
+     */
+    public boolean grant(String advId, String criterion, java.util.List<java.util.List<String>> requirements) {
         boolean alreadyComplete = completedAdvancements.contains(advId);
         Set<String> s = done.computeIfAbsent(advId, k -> new HashSet<>());
         s.add(criterion);
-        if (!alreadyComplete) {
-            completedAdvancements.add(advId);
-            return true; // 首次整体达成
+        if (alreadyComplete) return false;
+        if (!requirementsMet(requirements, s)) return false;
+        completedAdvancements.add(advId);
+        return true; // 首次整体达成
+    }
+
+    /** 外层 AND、内层 OR；requirements 为空表示"任一 criterion 即完成"。 */
+    public static boolean requirementsMet(java.util.List<java.util.List<String>> requirements,
+                                          Set<String> done) {
+        if (requirements == null || requirements.isEmpty()) return !done.isEmpty();
+        for (java.util.List<String> group : requirements) {
+            boolean any = false;
+            for (String c : group) {
+                if (done.contains(c)) { any = true; break; }
+            }
+            if (!any) return false;
         }
-        return false;
+        return true;
     }
 
     /**
@@ -62,5 +88,17 @@ public final class PlayerAdvancementState {
      */
     public Set<String> getCompletedAdvancements() {
         return Set.copyOf(completedAdvancements);
+    }
+
+    /** /advancement revoke: 撤销整条成就及其 criterion 进度。 */
+    public void revoke(String advId) {
+        completedAdvancements.remove(advId);
+        done.remove(advId);
+    }
+
+    /** /advancement revoke everything。 */
+    public void revokeAll() {
+        completedAdvancements.clear();
+        done.clear();
     }
 }

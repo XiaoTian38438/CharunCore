@@ -15,6 +15,17 @@ import com.CharunCore.server.worldgen.biome.BiomeManager;
 public class SurfaceSystem {
     public static final int NULL = Integer.MIN_VALUE;
 
+    /**
+     * 陶瓦条纹（clay bands）位置随机工厂的键。
+     *
+     * <p>原版 {@code SurfaceSystem}（{@code evi}）构造：
+     * {@code this.l = evi.a($$3.a(amo.b("clay_bands")));} ——
+     * {@code evd.a(ResourceLocation)} → {@code a(id.toString())} =
+     * <b>"minecraft:clay_bands"</b>，再经 {@code evf.a(String)} 的 MD5 取种子。
+     * 裸 {@code "clay_bands"} 会得到完全不同的 rng。
+     */
+    public static final String CLAY_BANDS_RANDOM_KEY = "minecraft:clay_bands";
+
     static final int STONE = BlockStateHelper.getDefault("stone");
     static final int WATER = BlockStateHelper.getDefault("water");
     static final int LAVA = BlockStateHelper.getDefault("lava");
@@ -307,9 +318,12 @@ public class SurfaceSystem {
 
         java.util.Arrays.fill(bands, terracotta);
 
+        // ★ 原版 SurfaceSystem（`evi.<init>`）：`this.l = evi.a($$3.a(amo.b("clay_bands")))`
+        //   —— `evd.a(ResourceLocation)` → `a(id.toString())` = "minecraft:clay_bands"，
+        //   再经 `evf.a(String)` 的 MD5 取种子。裸 "clay_bands" 会得到不同的 rng。
         PositionalRandomFactory factory =
             DensityFunction.NoiseHolder.sharedFactory()
-                .fromHashOf("clay_bands").forkPositional();
+                .fromHashOf(CLAY_BANDS_RANDOM_KEY).forkPositional();
         RandomSource rng = factory.at(0, 0, 0);
 
         for (int n = 0; n < bands.length; ++n) {

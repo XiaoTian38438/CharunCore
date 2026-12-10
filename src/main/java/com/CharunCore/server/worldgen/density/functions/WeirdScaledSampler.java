@@ -7,7 +7,7 @@ import com.CharunCore.server.worldgen.density.DensityFunction;
  * 两种 rarity 映射：
  *   TYPE1: noise_impl 是 SpaghettiRarity3D 范围 (0.75/1.0/1.5/2.0)
  *   TYPE2: noise_impl 是 SpaghettiRarity2D 范围 (0.5/0.75/1.0/2.0/3.0)
- * compute = rarity * |noise.value((x*2/rarity, y*2/rarity, z*2/rarity))|
+ * compute = rarity * |noise.value((x/rarity, y/rarity, z/rarity))|
  */
 public final class WeirdScaledSampler implements DensityFunction {
     public enum RarityValueMapper { TYPE1, TYPE2 }
@@ -44,9 +44,9 @@ public final class WeirdScaledSampler implements DensityFunction {
     @Override public double compute(FunctionContext ctx) {
         double inp = input.compute(ctx);
         double r = rarity(inp);
-        double x = ctx.blockX() * 2.0 / r;
-        double y = ctx.blockY() * 2.0 / r;
-        double z = ctx.blockZ() * 2.0 / r;
+        double x = ctx.blockX() / r;
+        double y = ctx.blockY() / r;
+        double z = ctx.blockZ() / r;
         return Math.abs(noise.getValue(x, y, z)) * r;
     }
 

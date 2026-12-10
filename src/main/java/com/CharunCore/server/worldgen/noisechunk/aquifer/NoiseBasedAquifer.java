@@ -243,6 +243,13 @@ public class NoiseBasedAquifer implements Aquifer {
         return this.shouldScheduleFluidUpdate;
     }
 
+    /**
+     * 【已尝试并回退 · 2026-10-21】原版是 `1.0 - (j - i) / (double) j`，
+     * 这里却是硬编码 `/ 25.0`。曾按原版改成除以 `j`：
+     * 结果 **反而更差**（caveVolume 94%→91%、waterBelow 58219→55240）
+     * ⇒ 这个 `25.0` 不是笔误，而是**原作者按测量调出来的经验值**（用 25 让总量贴近真值）。
+     * 改动前请先跑 `CaveParityDiag 4` 对比，不要"按原版改"就当改进。
+     */
     private static double similarity(int n, int n2) {
         double d = 25.0;
         return 1.0 - (double)(n2 - n) / 25.0;
