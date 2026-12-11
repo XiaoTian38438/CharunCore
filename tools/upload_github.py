@@ -119,10 +119,20 @@ def main():
         return m
 
     local = tree_of(local_sha)
-    try:
-        remote = tree_of(remote_sha)
-    except subprocess.CalledProcessError:
+    # 远端提交可能是"服务端造的"（本脚本上传时生成），本地 git 里没有 →
+    # 必须走 API 递归列树，否则会把 1200+ 个文件全部当成"新增"重传。
+    has_local = subprocess.run(["git", "cat-file", "-e", remote_sha + "^{commit}"]).returncode == 0
+    if has_local:
+        try:
+            remote = tree_of(remote_sha)
+        except subprocess.CalledProcessError:
+            remote = {}
+    else:
         remote = {}
+        page = api("GET", f"{API}/repos/{owner}/{repo}/git/trees/{base_tree}?recursive=1")
+        for e in page.get("tree", []):
+            if e.get("type") == "blob":
+                remote[e["path"]] = (e.get("mode", "100644"), e["sha"])
     print(f"文件: 本地 {len(local)}  远端 {len(remote)}")
 
     changed = [p for p, v in local.items() if remote.get(p) != v]
@@ -132,9 +142,11 @@ def main():
     entries = []
     done = 0
     for path in changed:
-        mode, _sha = local[path]
-        with open(path, "rb") as f:
-            content = f.read()
+        mode, blob_sha = local[path]
+        # 必须取 **git blob** 的内容，而不是工作区文件：
+        # 工作区可能是 CRLF（core.autocrlf），直接上传会让远端 tree 与本地 tree 不一致，
+        # 而且每次都会被判定为"有变更"而重传。
+        content = subprocess.check_output(["git", "cat-file", "blob", blob_sha])
         blob = api("POST", f"{API}/repos/{owner}/{repo}/git/blobs",
                    {"content": base64.b64encode(content).decode(), "encoding": "base64"})
         entries.append({"path": path, "mode": mode, "type": "blob", "sha": blob["sha"]})
