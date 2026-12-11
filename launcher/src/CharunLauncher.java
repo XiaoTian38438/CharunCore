@@ -1,4 +1,8 @@
 import java.io.*;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
 import java.net.URI;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
@@ -67,6 +71,11 @@ public final class CharunLauncher {
                 }
             }
 
+            // 离线/自测：直接给了本地运行包，清单读不到也能装
+            if (mf == null && opt.distFile != null) {
+                mf = Manifest.fromLocal(opt.distFile);
+            }
+
             if (!opt.noUpdate && mf != null) {
                 update(run, mf, opt);
             } else if (!Files.exists(run.resolve("charuncore-core.jar"))) {
@@ -89,8 +98,10 @@ public final class CharunLauncher {
 
     private static Manifest loadManifest(Options opt) throws Exception {
         if (opt.manifest != null) {
-            return Manifest.parse(opt.manifest.startsWith("http")
-                    ? httpGet(opt.manifest) : Files.readString(Paths.get(opt.manifest)));
+            String body = opt.manifest.startsWith("http")
+                    ? httpGet(opt.manifest) : Files.readString(Paths.get(opt.manifest));
+            return Manifest.parse(opt.manifest.contains("api.github.com")
+                    ? Manifest.extractApiContent(body) : body);
         }
         Exception last = null;
         String[] urls = new String[1 + FALLBACK_MANIFESTS.length];
@@ -229,6 +240,59 @@ public final class CharunLauncher {
 
     // ------------------------------------------------------------------ 工具
 
+    /**
+     * 构造 HttpClient，并**尊重环境变量代理**（HTTPS_PROXY / HTTP_PROXY / ALL_PROXY）。
+     *
+     * <p>Java 的 HttpClient 默认不读环境变量；在需要代理才能访问 GitHub 的网络里，
+     * 不显式设置就会一直卡到超时（表现为"启动器没反应"）。
+     */
+    private static HttpClient httpClient(Duration connectTimeout) {
+        HttpClient.Builder b = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .connectTimeout(connectTimeout);
+        ProxySelector ps = proxyFromEnv();
+        if (ps != null) b.proxy(ps);
+        return b.build();
+    }
+
+    private static ProxySelector proxyFromEnv() {
+        String p = firstNonEmpty(System.getenv("HTTPS_PROXY"), System.getenv("https_proxy"),
+                System.getenv("HTTP_PROXY"), System.getenv("http_proxy"),
+                System.getenv("ALL_PROXY"), System.getenv("all_proxy"));
+        if (p == null) {
+            String host = System.getProperty("https.proxyHost");
+            String port = System.getProperty("https.proxyPort", "80");
+            if (host != null) p = "http://" + host + ":" + port;
+        }
+        if (p == null || p.isBlank()) return null;
+        try {
+            String v = p.contains("://") ? p : "http://" + p;
+            URI u = URI.create(v);
+            if (u.getHost() == null) return null;
+            int port = u.getPort() > 0 ? u.getPort() : 80;
+            InetSocketAddress addr = new InetSocketAddress(u.getHost(), port);
+            final String noProxy = nz(System.getenv("NO_PROXY")).toLowerCase(Locale.ROOT);
+            return new ProxySelector() {
+                @Override public List<Proxy> select(URI uri) {
+                    String h = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+                    if (h.equals("localhost") || h.equals("127.0.0.1") || h.equals("::1")
+                            || noProxy.contains(h)) {
+                        return List.of(Proxy.NO_PROXY);
+                    }
+                    return List.of(new Proxy(Proxy.Type.HTTP, addr));
+                }
+                @Override public void connectFailed(URI uri, SocketAddress sa, IOException ioe) { }
+            };
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String firstNonEmpty(String... vals) {
+        for (String v : vals) if (v != null && !v.isBlank()) return v;
+        return null;
+    }
+
     private static Path jarDir() throws Exception {
         URI uri = CharunLauncher.class.getProtectionDomain().getCodeSource().getLocation().toURI();
         Path p = Paths.get(uri);
@@ -236,10 +300,7 @@ public final class CharunLauncher {
     }
 
     private static String httpGet(String url) throws Exception {
-        HttpClient c = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(15))
-                .build();
+        HttpClient c = httpClient(Duration.ofSeconds(15));
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(30))
                 .header("User-Agent", "CharunLauncher/1.0")
@@ -251,10 +312,7 @@ public final class CharunLauncher {
     }
 
     private static void download(String url, Path out, long expectSize) throws Exception {
-        HttpClient c = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(20))
-                .build();
+        HttpClient c = httpClient(Duration.ofSeconds(20));
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofMinutes(30))
                 .header("User-Agent", "CharunLauncher/1.0")
@@ -360,6 +418,16 @@ public final class CharunLauncher {
         List<String> urls = new ArrayList<>();
 
         List<String> distUrls() { return urls; }
+
+        /** 本地 zip 的合成清单（--dist-file 离线模式）。 */
+        static Manifest fromLocal(Path zip) throws Exception {
+            Manifest m = new Manifest();
+            m.version = "local-" + Files.getLastModifiedTime(zip).toMillis();
+            m.sha256 = null;
+            m.size = Files.size(zip);
+            m.urls.add(zip.toUri().toString());
+            return m;
+        }
 
         static Manifest parse(String json) throws IOException {
             Manifest m = new Manifest();
