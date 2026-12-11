@@ -14,7 +14,6 @@ rem  Behind a proxy? uncomment and edit the line below (the launcher reads it):
 rem    set "HTTPS_PROXY=http://127.0.0.1:7890"
 rem ===========================================================================
 
-chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 

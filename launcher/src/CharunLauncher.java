@@ -241,9 +241,10 @@ public final class CharunLauncher {
         cmd.add(java);
         List<String> jvm = mf != null ? mf.jvmArgs : defaultJvm();
         cmd.addAll(jvm);
+        // 只固定文件编码；**不要**强行指定 stdout 编码 ——
+        // Java 18+ 默认用控制台代码页编码输出，Windows 默认 cmd 是 GBK(936)，
+        // 硬写 UTF-8 会让中文在默认窗口里变成"閰嶇疆"这种乱码。
         cmd.add("-Dfile.encoding=UTF-8");
-        cmd.add("-Dsun.stdout.encoding=UTF-8");
-        cmd.add("-Dsun.stderr.encoding=UTF-8");
         cmd.add("-cp");
         cmd.add(run.resolve("charuncore-core.jar") + File.pathSeparator
                 + run.resolve("lib") + File.separator + "*");
