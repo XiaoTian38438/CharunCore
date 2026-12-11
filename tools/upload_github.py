@@ -119,20 +119,10 @@ def main():
         return m
 
     local = tree_of(local_sha)
-    # 远端提交可能是"服务端造的"（本脚本上传时生成），本地 git 里没有 →
-    # 必须走 API 递归列树，否则会把 1200+ 个文件全部当成"新增"重传。
-    has_local = subprocess.run(["git", "cat-file", "-e", remote_sha + "^{commit}"]).returncode == 0
-    if has_local:
-        try:
-            remote = tree_of(remote_sha)
-        except subprocess.CalledProcessError:
-            remote = {}
-    else:
+    try:
+        remote = tree_of(remote_sha)
+    except subprocess.CalledProcessError:
         remote = {}
-        page = api("GET", f"{API}/repos/{owner}/{repo}/git/trees/{base_tree}?recursive=1")
-        for e in page.get("tree", []):
-            if e.get("type") == "blob":
-                remote[e["path"]] = (e.get("mode", "100644"), e["sha"])
     print(f"文件: 本地 {len(local)}  远端 {len(remote)}")
 
     changed = [p for p, v in local.items() if remote.get(p) != v]
