@@ -1,30 +1,36 @@
-import java.io.*;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
-import java.net.ProxySelector;
-import java.net.SocketAddress;
 import java.net.URI;
-import java.net.http.*;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
-import java.time.Duration;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
  * CharunCore 启动器：从 GitHub 拉取最新运行包、校验 SHA-256、解压、启动服务端。
  *
- * <p>流程等价于官方启动 jar：
- * <ol>
- *   <li>读远端 {@code launcher.json}（版本 + 运行包 URL + SHA-256 + 大小）；</li>
- *   <li>与本地 {@code .launcher-state.json} 比对，不同则下载；</li>
- *   <li>校验大小与 SHA-256（不一致即丢弃重下，最多 2 次）；</li>
- *   <li>解压到 {@code run/}，只覆盖受管目录（json/block/data/lib/核心 jar），
- *       保留 world/ logs/ plugins/ 与所有配置；</li>
- *   <li>用当前 JVM 的 java 启动 {@code com.CharunCore.server.Main}。</li>
- * </ol>
+ * <p><b>本启动器自身只要求 Java 8+</b>（用 {@code --release 8} 编译），
+ * 这样在"默认 java 是 1.8"的机器上也能跑起来、给出可读提示，
+ * 并自动寻找本机 JDK 21 来启动服务端（服务端需要 21）。
  *
  * <p>命令行：
  * <pre>
@@ -35,6 +41,7 @@ import java.util.zip.ZipInputStream;
  *   java -jar CharunLauncher.jar --dist-file x.zip # 用本地 zip（离线/自测）
  *   java -jar CharunLauncher.jar --manifest URL    # 指定 manifest
  *   java -jar CharunLauncher.jar --dir DIR         # 指定安装根目录
+ *   java -jar CharunLauncher.jar --java PATH       # 指定用哪个 java 启动服务端
  *   java -jar CharunLauncher.jar -- <服务端参数...>
  * </pre>
  */
@@ -42,23 +49,24 @@ public final class CharunLauncher {
 
     private static final String DEFAULT_MANIFEST =
             "https://raw.githubusercontent.com/XiaoTian38438/CharunCore/main/1.21.11/launcher.json";
-    /** 备用 manifest 通道（raw 被墙时走 jsDelivr / GitHub API）。 */
     private static final String[] FALLBACK_MANIFESTS = {
             "https://cdn.jsdelivr.net/gh/XiaoTian38438/CharunCore@main/1.21.11/launcher.json",
             "https://api.github.com/repos/XiaoTian38438/CharunCore/contents/launcher.json?ref=main/1.21.11"
     };
 
     private static final long MIB = 1024L * 1024L;
+    private static final String UA = "CharunLauncher/1.1";
 
     public static void main(String[] args) {
         Options opt = Options.parse(args);
         if (opt.showVersion) {
-            System.out.println("CharunLauncher 1.0 (protocol 774 / MC 1.21.11)");
+            System.out.println("CharunLauncher 1.1 (protocol 774 / MC 1.21.11)");
+            System.out.println("running JVM: " + System.getProperty("java.version")
+                    + " (" + System.getProperty("java.home") + ")");
             return;
         }
         try {
-            Path root = opt.dir != null ? opt.dir.toAbsolutePath()
-                    : jarDir().toAbsolutePath();
+            Path root = opt.dir != null ? opt.dir.toAbsolutePath() : jarDir().toAbsolutePath();
             Path run = root.resolve("run");
             Files.createDirectories(run);
 
@@ -66,15 +74,9 @@ public final class CharunLauncher {
             try {
                 mf = loadManifest(opt);
             } catch (Exception e) {
-                if (!opt.noUpdate) {
-                    System.out.println("[启动器] ! 读取清单失败: " + e.getMessage());
-                }
+                if (!opt.noUpdate) System.out.println("[启动器] ! 读取清单失败: " + e.getMessage());
             }
-
-            // 离线/自测：直接给了本地运行包，清单读不到也能装
-            if (mf == null && opt.distFile != null) {
-                mf = Manifest.fromLocal(opt.distFile);
-            }
+            if (mf == null && opt.distFile != null) mf = Manifest.fromLocal(opt.distFile);
 
             if (!opt.noUpdate && mf != null) {
                 update(run, mf, opt);
@@ -86,7 +88,7 @@ public final class CharunLauncher {
                 System.out.println("[启动器] 检查完成（--check 模式，不启动服务端）。");
                 return;
             }
-            launch(run, mf, opt.serverArgs);
+            launch(run, mf, opt);
         } catch (Exception e) {
             System.out.println("[启动器] 失败: " + e);
             e.printStackTrace();
@@ -99,7 +101,7 @@ public final class CharunLauncher {
     private static Manifest loadManifest(Options opt) throws Exception {
         if (opt.manifest != null) {
             String body = opt.manifest.startsWith("http")
-                    ? httpGet(opt.manifest) : Files.readString(Paths.get(opt.manifest));
+                    ? httpGet(opt.manifest) : readText(Paths.get(opt.manifest));
             return Manifest.parse(opt.manifest.contains("api.github.com")
                     ? Manifest.extractApiContent(body) : body);
         }
@@ -126,7 +128,7 @@ public final class CharunLauncher {
         Path stateFile = run.resolve(".launcher-state.json");
         String installedVer = null, installedSha = null;
         if (Files.exists(stateFile)) {
-            String st = Files.readString(stateFile, StandardCharsets.UTF_8);
+            String st = readText(stateFile);
             installedVer = Manifest.field(st, "version");
             installedSha = Manifest.field(st, "sha256");
         }
@@ -138,10 +140,10 @@ public final class CharunLauncher {
             return;
         }
 
-        System.out.println("[启动器] 安装/更新到 " + mf.version + " …");
+        System.out.println("[启动器] 安装/更新到 " + mf.version + " ...");
         Path tmpZip = run.resolve(".download.tmp");
-        byte[] digest = null;
-        long size = -1;
+        byte[] digest;
+        long size;
 
         if (opt.distFile != null) {
             Files.copy(opt.distFile, tmpZip, StandardCopyOption.REPLACE_EXISTING);
@@ -150,6 +152,8 @@ public final class CharunLauncher {
         } else {
             List<String> urls = mf.distUrls();
             Exception last = null;
+            digest = null;
+            size = -1;
             for (int attempt = 1; attempt <= 2; attempt++) {
                 for (String u : urls) {
                     try {
@@ -172,15 +176,16 @@ public final class CharunLauncher {
                     }
                 }
                 if (last == null) break;
-                System.out.println("[启动器] 第 " + attempt + " 轮下载失败，重试…");
+                System.out.println("[启动器] 第 " + attempt + " 轮下载失败，重试...");
             }
-            if (last != null) throw last;
+            if (last != null || digest == null) {
+                throw last != null ? last : new IOException("下载失败");
+            }
         }
 
         System.out.println("[启动器] 校验通过（" + (size / MIB) + " MB, sha256 "
-                + hex(digest).substring(0, 16) + "…）");
+                + hex(digest).substring(0, 16) + "...）");
 
-        // 解压到暂存目录（防 zip slip），再整体替换受管目录
         Path stage = run.resolve(".staging");
         deleteRecursively(stage);
         Files.createDirectories(stage);
@@ -193,28 +198,48 @@ public final class CharunLauncher {
             deleteRecursively(run.resolve(managed));
         }
         Files.deleteIfExists(run.resolve("charuncore-core.jar"));
-        try (DirectoryStream<Path> ds = Files.newDirectoryStream(stage)) {
+        DirectoryStream<Path> ds = Files.newDirectoryStream(stage);
+        try {
             for (Path p : ds) {
-                Path target = run.resolve(p.getFileName().toString());
-                Files.move(p, target, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(p, run.resolve(p.getFileName().toString()),
+                        StandardCopyOption.REPLACE_EXISTING);
             }
+        } finally {
+            ds.close();
         }
         deleteRecursively(stage);
         Files.deleteIfExists(tmpZip);
 
         String state = "{\n  \"version\": \"" + mf.version + "\",\n  \"sha256\": \""
                 + hex(digest) + "\",\n  \"installedAt\": \"" + java.time.Instant.now() + "\"\n}\n";
-        Files.writeString(stateFile, state, StandardCharsets.UTF_8);
+        Files.write(stateFile, state.getBytes(StandardCharsets.UTF_8));
         System.out.println("[启动器] 安装完成。");
     }
 
     // ------------------------------------------------------------------ 启动
 
-    private static void launch(Path run, Manifest mf, String[] serverArgs) throws Exception {
-        String java = javaExecutable();
-        List<String> cmd = new ArrayList<>();
+    private static void launch(Path run, Manifest mf, Options opt) throws Exception {
+        int cur = javaMajor();
+        String java = opt.javaPath;
+        if (java == null) {
+            if (cur >= 21) {
+                java = javaExecutable();
+            } else {
+                System.out.println("[启动器] 当前 Java 是 " + System.getProperty("java.version")
+                        + "，服务端需要 JDK 21+，正在自动查找本机 JDK 21 ...");
+                java = findJava21();
+            }
+        }
+        if (java == null) {
+            System.out.println("[启动器] 找不到 JDK 21+。");
+            System.out.println("         请安装 JDK 21，或设置 JAVA_HOME 指向它，");
+            System.out.println("         或用 --java \"C:\\Program Files\\Java\\jdk-21\\bin\\java.exe\" 指定。");
+            System.exit(1);
+        }
+
+        List<String> cmd = new ArrayList<String>();
         cmd.add(java);
-        List<String> jvm = mf != null ? mf.jvmArgs : List.of("-Xms1G", "-Xmx4G");
+        List<String> jvm = mf != null ? mf.jvmArgs : defaultJvm();
         cmd.addAll(jvm);
         cmd.add("-Dfile.encoding=UTF-8");
         cmd.add("-Dsun.stdout.encoding=UTF-8");
@@ -223,39 +248,107 @@ public final class CharunLauncher {
         cmd.add(run.resolve("charuncore-core.jar") + File.pathSeparator
                 + run.resolve("lib") + File.separator + "*");
         cmd.add(mf != null ? mf.mainClass : "com.CharunCore.server.Main");
-        cmd.addAll(Arrays.asList(serverArgs));
+        for (String a : opt.serverArgs) cmd.add(a);
 
-        System.out.println("[启动器] 启动服务端…（工作目录 " + run + "）");
+        System.out.println("[启动器] 使用 " + java);
+        System.out.println("[启动器] 启动服务端...（工作目录 " + run + "）");
         ProcessBuilder pb = new ProcessBuilder(cmd).directory(run.toFile()).inheritIO();
         int code = pb.start().waitFor();
         System.out.println("[启动器] 服务端退出，code=" + code);
         System.exit(code);
     }
 
+    private static List<String> defaultJvm() {
+        List<String> l = new ArrayList<String>();
+        l.add("-Xms1G");
+        l.add("-Xmx4G");
+        return l;
+    }
+
     private static String javaExecutable() {
-        String home = System.getProperty("java.home");
-        Path p = Paths.get(home, "bin", isWindows() ? "java.exe" : "java");
+        Path p = Paths.get(System.getProperty("java.home"), "bin", isWindows() ? "java.exe" : "java");
         return Files.exists(p) ? p.toString() : "java";
     }
 
-    // ------------------------------------------------------------------ 工具
-
-    /**
-     * 构造 HttpClient，并**尊重环境变量代理**（HTTPS_PROXY / HTTP_PROXY / ALL_PROXY）。
-     *
-     * <p>Java 的 HttpClient 默认不读环境变量；在需要代理才能访问 GitHub 的网络里，
-     * 不显式设置就会一直卡到超时（表现为"启动器没反应"）。
-     */
-    private static HttpClient httpClient(Duration connectTimeout) {
-        HttpClient.Builder b = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(connectTimeout);
-        ProxySelector ps = proxyFromEnv();
-        if (ps != null) b.proxy(ps);
-        return b.build();
+    /** 当前 JVM 主版本号（8 / 11 / 17 / 21 ...）。 */
+    private static int javaMajor() {
+        String v = System.getProperty("java.specification.version", "1.8");
+        if (v.startsWith("1.")) v = v.substring(2);
+        int i = v.indexOf('.');
+        if (i > 0) v = v.substring(0, i);
+        try {
+            return Integer.parseInt(v.trim());
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
-    private static ProxySelector proxyFromEnv() {
+    /**
+     * 找本机 JDK 21+：先 JAVA_HOME，再扫常见安装目录（Windows Program Files / Unix /usr/lib/jvm）。
+     * 每个候选都实际跑一次 {@code -version} 校验，避免拿到 JRE 或坏路径。
+     */
+    private static String findJava21() {
+        List<String> cands = new ArrayList<String>();
+        addJavaBin(cands, System.getenv("JAVA_HOME"));
+        String programFiles = System.getenv("ProgramFiles");
+        String programFilesX86 = System.getenv("ProgramFiles(x86)");
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (isWindows()) {
+            scanVendorDirs(cands, programFiles == null ? null : programFiles + "\\Java");
+            scanVendorDirs(cands, programFiles == null ? null : programFiles + "\\Eclipse Adoptium");
+            scanVendorDirs(cands, programFiles == null ? null : programFiles + "\\Microsoft");
+            scanVendorDirs(cands, programFiles == null ? null : programFiles + "\\Zulu");
+            scanVendorDirs(cands, programFilesX86 == null ? null : programFilesX86 + "\\Java");
+            scanVendorDirs(cands, localAppData == null ? null : localAppData + "\\Programs\\Eclipse Adoptium");
+        } else {
+            scanVendorDirs(cands, "/usr/lib/jvm");
+            scanVendorDirs(cands, "/Library/Java/JavaVirtualMachines");
+        }
+        for (String c : cands) {
+            if (majorOf(c) >= 21) return c;
+        }
+        return null;
+    }
+
+    private static void addJavaBin(List<String> out, String home) {
+        if (home == null || home.trim().isEmpty()) return;
+        Path p = Paths.get(home, "bin", isWindows() ? "java.exe" : "java");
+        if (Files.exists(p)) out.add(p.toString());
+    }
+
+    private static void scanVendorDirs(List<String> out, String base) {
+        if (base == null) return;
+        File dir = new File(base);
+        if (!dir.isDirectory()) return;
+        File[] subs = dir.listFiles();
+        if (subs == null) return;
+        for (File f : subs) addJavaBin(out, f.getAbsolutePath());
+    }
+
+    /** 跑 {@code <java> -version} 并解析主版本；失败返回 0。 */
+    private static int majorOf(String javaPath) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder(javaPath, "-version");
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            String out = readAll(p.getInputStream());
+            p.waitFor();
+            int q1 = out.indexOf('"');
+            int q2 = q1 >= 0 ? out.indexOf('"', q1 + 1) : -1;
+            if (q1 < 0 || q2 < 0) return 0;
+            String v = out.substring(q1 + 1, q2);
+            if (v.startsWith("1.")) v = v.substring(2);
+            int i = v.indexOf('.');
+            if (i > 0) v = v.substring(0, i);
+            return Integer.parseInt(v.trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    // ------------------------------------------------------------------ 网络
+
+    private static Proxy proxyFor(URL url) {
         String p = firstNonEmpty(System.getenv("HTTPS_PROXY"), System.getenv("https_proxy"),
                 System.getenv("HTTP_PROXY"), System.getenv("http_proxy"),
                 System.getenv("ALL_PROXY"), System.getenv("all_proxy"));
@@ -264,34 +357,114 @@ public final class CharunLauncher {
             String port = System.getProperty("https.proxyPort", "80");
             if (host != null) p = "http://" + host + ":" + port;
         }
-        if (p == null || p.isBlank()) return null;
+        if (p == null || p.trim().isEmpty()) return null;
         try {
             String v = p.contains("://") ? p : "http://" + p;
-            URI u = URI.create(v);
-            if (u.getHost() == null) return null;
+            URL u = new URL(v);
+            String noProxy = nz(System.getenv("NO_PROXY")).toLowerCase(Locale.ROOT);
+            String h = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
+            if (h.equals("localhost") || h.equals("127.0.0.1") || h.equals("::1")
+                    || (!noProxy.isEmpty() && noProxy.contains(h))) {
+                return Proxy.NO_PROXY;
+            }
             int port = u.getPort() > 0 ? u.getPort() : 80;
-            InetSocketAddress addr = new InetSocketAddress(u.getHost(), port);
-            final String noProxy = nz(System.getenv("NO_PROXY")).toLowerCase(Locale.ROOT);
-            return new ProxySelector() {
-                @Override public List<Proxy> select(URI uri) {
-                    String h = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-                    if (h.equals("localhost") || h.equals("127.0.0.1") || h.equals("::1")
-                            || noProxy.contains(h)) {
-                        return List.of(Proxy.NO_PROXY);
-                    }
-                    return List.of(new Proxy(Proxy.Type.HTTP, addr));
-                }
-                @Override public void connectFailed(URI uri, SocketAddress sa, IOException ioe) { }
-            };
+            return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(u.getHost(), port));
         } catch (Exception e) {
             return null;
         }
     }
 
-    private static String firstNonEmpty(String... vals) {
-        for (String v : vals) if (v != null && !v.isBlank()) return v;
-        return null;
+    private static HttpURLConnection open(String url, int connectMs, int readMs) throws IOException {
+        URL u = new URL(url);
+        Proxy proxy = proxyFor(u);
+        HttpURLConnection c = (HttpURLConnection) (proxy == null
+                ? u.openConnection() : u.openConnection(proxy));
+        c.setConnectTimeout(connectMs);
+        c.setReadTimeout(readMs);
+        c.setInstanceFollowRedirects(false);
+        c.setRequestProperty("User-Agent", UA);
+        c.setRequestProperty("Accept", "application/json, text/plain, */*");
+        return c;
     }
+
+    private static String httpGet(String url) throws IOException {
+        String cur = url;
+        for (int hop = 0; hop < 5; hop++) {
+            HttpURLConnection c = open(cur, 15000, 30000);
+            int code = c.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null) throw new IOException("HTTP " + code + " 无 Location");
+                cur = new URL(new URL(cur), loc).toString();
+                continue;
+            }
+            if (code / 100 != 2) throw new IOException("HTTP " + code + " @ " + cur);
+            InputStream in = c.getInputStream();
+            try {
+                return readAll(in);
+            } finally {
+                in.close();
+                c.disconnect();
+            }
+        }
+        throw new IOException("重定向次数过多: " + url);
+    }
+
+    private static void download(String url, Path out, long expectSize) throws IOException {
+        String cur = url;
+        for (int hop = 0; hop < 5; hop++) {
+            HttpURLConnection c = open(cur, 20000, 60000);
+            int code = c.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null) throw new IOException("HTTP " + code + " 无 Location");
+                cur = new URL(new URL(cur), loc).toString();
+                continue;
+            }
+            if (code / 100 != 2) throw new IOException("HTTP " + code);
+            long total = c.getContentLengthLong();
+            if (total <= 0) total = expectSize;
+            InputStream in = new BufferedInputStream(c.getInputStream());
+            OutputStream os = new BufferedOutputStream(new FileOutputStream(out.toFile()));
+            try {
+                byte[] buf = new byte[65536];
+                long done = 0;
+                int lastPct = -1;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                    done += n;
+                    if (total > 0) {
+                        int pct = (int) (done * 100 / total);
+                        if (pct != lastPct && pct % 5 == 0) {
+                            System.out.print("\r[启动器]   " + pct + "%  " + (done / MIB)
+                                    + "/" + (total / MIB) + " MB");
+                            lastPct = pct;
+                        }
+                    }
+                }
+                System.out.println();
+            } finally {
+                try { os.close(); } catch (Exception ignored) { }
+                try { in.close(); } catch (Exception ignored) { }
+                c.disconnect();
+            }
+            return;
+        }
+        throw new IOException("重定向次数过多: " + url);
+    }
+
+    private static String readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    // ------------------------------------------------------------------ 文件
 
     private static Path jarDir() throws Exception {
         URI uri = CharunLauncher.class.getProtectionDomain().getCodeSource().getLocation().toURI();
@@ -299,63 +472,17 @@ public final class CharunLauncher {
         return Files.isDirectory(p) ? p : p.getParent();
     }
 
-    private static String httpGet(String url) throws Exception {
-        HttpClient c = httpClient(Duration.ofSeconds(15));
-        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(30))
-                .header("User-Agent", "CharunLauncher/1.0")
-                .header("Accept", "application/json, text/plain, */*")
-                .GET().build();
-        HttpResponse<String> r = c.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        if (r.statusCode() / 100 != 2) throw new IOException("HTTP " + r.statusCode() + " @ " + url);
-        return r.body();
-    }
-
-    private static void download(String url, Path out, long expectSize) throws Exception {
-        HttpClient c = httpClient(Duration.ofSeconds(20));
-        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofMinutes(30))
-                .header("User-Agent", "CharunLauncher/1.0")
-                .GET().build();
-        HttpResponse<InputStream> r = c.send(req, HttpResponse.BodyHandlers.ofInputStream());
-        if (r.statusCode() / 100 != 2) throw new IOException("HTTP " + r.statusCode());
-        long total = r.headers().firstValueAsLong("content-length").orElse(expectSize);
-        try (InputStream in = new BufferedInputStream(r.body());
-             OutputStream os = new BufferedOutputStream(Files.newOutputStream(out))) {
-            byte[] buf = new byte[1 << 16];
-            long done = 0;
-            int lastPct = -1;
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                os.write(buf, 0, n);
-                done += n;
-                if (total > 0) {
-                    int pct = (int) (done * 100 / total);
-                    if (pct != lastPct && pct % 5 == 0) {
-                        System.out.print("\r[启动器]   " + pct + "%  " + (done / MIB) + "/"
-                                + (total / MIB) + " MB");
-                        lastPct = pct;
-                    }
-                }
-            }
-            System.out.println();
-        }
-    }
-
     private static int unzip(Path zip, Path dest) throws IOException {
         int count = 0;
-        try (ZipInputStream zis = new ZipInputStream(
-                new BufferedInputStream(Files.newInputStream(zip)))) {
+        ZipInputStream zis = new ZipInputStream(new BufferedInputStream(Files.newInputStream(zip)));
+        try {
             ZipEntry e;
             while ((e = zis.getNextEntry()) != null) {
                 String name = e.getName().replace('\\', '/');
                 if (name.startsWith("/") || name.contains("..")) {
                     throw new IOException("运行包含非法路径: " + name);
                 }
-                // `jar` 工具会给 zip 塞 META-INF/MANIFEST.MF，和运行包无关
-                if (name.equals("META-INF/") || name.startsWith("META-INF/")) {
-                    continue;
-                }
+                if (name.equals("META-INF/") || name.startsWith("META-INF/")) continue;
                 Path target = dest.resolve(name).normalize();
                 if (!target.startsWith(dest)) throw new IOException("越界路径: " + name);
                 if (e.isDirectory()) {
@@ -366,16 +493,21 @@ public final class CharunLauncher {
                 }
                 count++;
             }
+        } finally {
+            zis.close();
         }
         return count;
     }
 
     private static byte[] sha256(Path p) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
-        try (InputStream in = Files.newInputStream(p)) {
-            byte[] buf = new byte[1 << 16];
+        InputStream in = Files.newInputStream(p);
+        try {
+            byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        } finally {
+            in.close();
         }
         return md.digest();
     }
@@ -389,11 +521,18 @@ public final class CharunLauncher {
     private static void deleteRecursively(Path p) throws IOException {
         if (!Files.exists(p)) return;
         if (Files.isDirectory(p)) {
-            try (DirectoryStream<Path> ds = Files.newDirectoryStream(p)) {
+            DirectoryStream<Path> ds = Files.newDirectoryStream(p);
+            try {
                 for (Path c : ds) deleteRecursively(c);
+            } finally {
+                ds.close();
             }
         }
         Files.deleteIfExists(p);
+    }
+
+    private static String readText(Path p) throws IOException {
+        return new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
     }
 
     private static boolean isWindows() {
@@ -401,6 +540,11 @@ public final class CharunLauncher {
     }
 
     private static String nz(String s) { return s == null ? "" : s; }
+
+    private static String firstNonEmpty(String... vals) {
+        for (String v : vals) if (v != null && !v.trim().isEmpty()) return v;
+        return null;
+    }
 
     private static void die(String msg) {
         System.out.println("[启动器] " + msg);
@@ -414,12 +558,11 @@ public final class CharunLauncher {
         String mainClass = "com.CharunCore.server.Main";
         String sha256;
         long size;
-        List<String> jvmArgs = List.of("-Xms1G", "-Xmx4G");
-        List<String> urls = new ArrayList<>();
+        List<String> jvmArgs = defaultJvm();
+        List<String> urls = new ArrayList<String>();
 
         List<String> distUrls() { return urls; }
 
-        /** 本地 zip 的合成清单（--dist-file 离线模式）。 */
         static Manifest fromLocal(Path zip) throws Exception {
             Manifest m = new Manifest();
             m.version = "local-" + Files.getLastModifiedTime(zip).toMillis();
@@ -440,7 +583,9 @@ public final class CharunLauncher {
             String sha = field(d, "sha256");
             if (sha != null) m.sha256 = sha;
             String sz = field(d, "size");
-            if (sz != null) m.size = Long.parseLong(sz.trim());
+            if (sz != null) {
+                try { m.size = Long.parseLong(sz.trim()); } catch (Exception ignored) { }
+            }
             String one = field(d, "url");
             if (one != null) m.urls.add(one);
             String arr = array(d, "urls");
@@ -451,8 +596,11 @@ public final class CharunLauncher {
             }
             String jvm = array(json, "jvmArgs");
             if (jvm != null) {
-                List<String> a = new ArrayList<>();
-                for (String s : jvm.split("\"")) if (s.trim().startsWith("-")) a.add(s.trim());
+                List<String> a = new ArrayList<String>();
+                for (String s : jvm.split("\"")) {
+                    String t = s.trim();
+                    if (t.startsWith("-")) a.add(t);
+                }
                 if (!a.isEmpty()) m.jvmArgs = a;
             }
             if (m.urls.isEmpty()) throw new IOException("清单里没有可用的 dist.url");
@@ -471,7 +619,7 @@ public final class CharunLauncher {
             return content;
         }
 
-        /** 极简 JSON 取值：找 "key": "value" / "key": 123（够用即可，不引第三方库）。 */
+        /** 极简 JSON 取值（够用即可，不引第三方库）。 */
         static String field(String json, String key) {
             String needle = "\"" + key + "\"";
             int i = json.indexOf(needle);
@@ -488,7 +636,8 @@ public final class CharunLauncher {
                     if (ch == '\\' && k + 1 < json.length()) {
                         char n = json.charAt(k + 1);
                         if (n == 'n' || n == 't' || n == 'r') { k++; continue; }
-                        sb.append(n); k++;
+                        sb.append(n);
+                        k++;
                     } else if (ch == '"') {
                         return sb.toString();
                     } else {
@@ -537,27 +686,30 @@ public final class CharunLauncher {
         Path dir;
         Path distFile;
         String manifest;
-        boolean noUpdate, force, checkOnly, showVersion;
+        String javaPath;
+        boolean noUpdate;
+        boolean force;
+        boolean checkOnly;
+        boolean showVersion;
         String[] serverArgs = new String[0];
 
         static Options parse(String[] a) {
             Options o = new Options();
-            List<String> rest = new ArrayList<>();
+            List<String> rest = new ArrayList<String>();
             for (int i = 0; i < a.length; i++) {
-                switch (a[i]) {
-                    case "--dir" -> o.dir = Paths.get(a[++i]);
-                    case "--dist-file" -> o.distFile = Paths.get(a[++i]);
-                    case "--manifest" -> o.manifest = a[++i];
-                    case "--no-update" -> o.noUpdate = true;
-                    case "--force" -> o.force = true;
-                    case "--check" -> o.checkOnly = true;
-                    case "--version" -> o.showVersion = true;
-                    case "--" -> {
-                        rest.addAll(Arrays.asList(a).subList(i + 1, a.length));
-                        i = a.length;
-                    }
-                    default -> rest.add(a[i]);
-                }
+                String s = a[i];
+                if (s.equals("--dir") && i + 1 < a.length) o.dir = Paths.get(a[++i]);
+                else if (s.equals("--dist-file") && i + 1 < a.length) o.distFile = Paths.get(a[++i]);
+                else if (s.equals("--manifest") && i + 1 < a.length) o.manifest = a[++i];
+                else if (s.equals("--java") && i + 1 < a.length) o.javaPath = a[++i];
+                else if (s.equals("--no-update")) o.noUpdate = true;
+                else if (s.equals("--force")) o.force = true;
+                else if (s.equals("--check")) o.checkOnly = true;
+                else if (s.equals("--version")) o.showVersion = true;
+                else if (s.equals("--")) {
+                    for (int k = i + 1; k < a.length; k++) rest.add(a[k]);
+                    break;
+                } else rest.add(s);
             }
             o.serverArgs = rest.toArray(new String[0]);
             return o;

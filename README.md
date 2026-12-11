@@ -7,7 +7,11 @@
 
 ## 一键运行（推荐）
 
-需要 **JDK 21+**。下载 `CharunLauncher.jar` 放到任意空目录，然后：
+启动器本身只要 **Java 8+** 就能跑（在默认 java 是 1.8 的机器上也不会报
+`UnsupportedClassVersionError`）；它会**自动寻找本机的 JDK 21** 来启动服务端
+（服务端必须 21，找不到时会提示安装或用 `--java` 指定）。
+
+下载 `CharunLauncher.jar` 放到任意空目录，然后：
 
 ```bash
 java -jar CharunLauncher.jar
@@ -49,6 +53,7 @@ Windows 也可以直接双击 `start.bat`。
 | `--dir <路径>` | 指定安装根目录（默认是 jar 所在目录） |
 | `--dist-file <zip>` | 用本地运行包（离线/自测） |
 | `--manifest <url>` | 指定清单地址 |
+| `--java <路径>` | 指定用哪个 java 启动服务端（当前 java 不是 21 时有用） |
 | `-- <参数...>` | 其后的参数原样传给服务端 |
 
 ---
