@@ -11,11 +11,20 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+/**
+ * 事件总线（对标 Paper/Bukkit {@code PluginManager#callEvent} + {@code Listener}）。
+ * <p>特性：
+ * <ul>
+ *   <li>支持 {@link EventPriority}（LOWEST..MONITOR）排序执行与 {@code ignoreCancelled}</li>
+ *   <li>支持按父事件类型监听（如监听 {@code Event} / {@code EntityEvent} / {@code PlayerEvent} 可捕获所有子事件）</li>
+ *   <li>支持按所属 {@link Plugin} 精准追踪与卸载监听器，彻底避免热重载内存泄漏</li>
+ * </ul>
+ */
 public final class EventManager {
 
     public static final EventManager INSTANCE = new EventManager();
 
-    private record Handler(Object listener, Method method, EventPriority priority, boolean ignoreCancelled) {}
+    private record Handler(Object listener, Object owner, Method method, EventPriority priority, boolean ignoreCancelled) {}
 
     private final Map<Class<? extends Event>, List<Handler>> handlers = new ConcurrentHashMap<>();
     private final Map<Object, List<Class<? extends Event>>> byListener = new ConcurrentHashMap<>();
@@ -23,7 +32,12 @@ public final class EventManager {
     private EventManager() {}
 
     public void register(Object listener) {
+        register(listener, guessOwner(listener));
+    }
+
+    public void register(Object listener, Object owner) {
         if (listener == null) return;
+        Object resolvedOwner = owner != null ? owner : guessOwner(listener);
         List<Class<? extends Event>> registered = new ArrayList<>();
         for (Method method : listener.getClass().getMethods()) {
             EventHandler annotation = method.getAnnotation(EventHandler.class);
@@ -36,8 +50,9 @@ public final class EventManager {
             @SuppressWarnings("unchecked")
             Class<? extends Event> type = (Class<? extends Event>) method.getParameterTypes()[0];
             method.setAccessible(true);
-            handlers.computeIfAbsent(type, t -> new CopyOnWriteArrayList<>())
-                    .add(new Handler(listener, method, annotation.priority(), annotation.ignoreCancelled()));
+            List<Handler> list = handlers.computeIfAbsent(type, t -> new CopyOnWriteArrayList<>());
+            list.add(new Handler(listener, resolvedOwner, method, annotation.priority(), annotation.ignoreCancelled()));
+            list.sort(Comparator.comparingInt(h -> h.priority().slot));
             registered.add(type);
         }
         if (registered.isEmpty()) {
@@ -45,7 +60,11 @@ public final class EventManager {
             return;
         }
         byListener.put(listener, registered);
-        handlers.values().forEach(l -> l.sort(Comparator.comparingInt(h -> h.priority().slot)));
+    }
+
+    private Object guessOwner(Object listener) {
+        if (listener instanceof Plugin p) return p;
+        return outerInstance(listener);
     }
 
     public void unregister(Object listener) {
@@ -57,10 +76,13 @@ public final class EventManager {
     }
 
     public void unregisterPlugin(Object plugin) {
+        if (plugin == null) return;
         for (List<Handler> list : handlers.values()) {
-            list.removeIf(h -> h.listener() instanceof Plugin p && p == plugin
+            list.removeIf(h -> h.owner() == plugin
+                    || (h.listener() instanceof Plugin p && p == plugin)
                     || isInnerOf(h.listener(), plugin));
         }
+        byListener.keySet().removeIf(l -> l == plugin || isInnerOf(l, plugin));
     }
 
     private boolean isInnerOf(Object listener, Object plugin) {
@@ -69,6 +91,7 @@ public final class EventManager {
     }
 
     private Object outerInstance(Object inner) {
+        if (inner == null) return null;
         for (java.lang.reflect.Field f : inner.getClass().getDeclaredFields()) {
             if (!java.lang.reflect.Modifier.isStatic(f.getModifiers()) && f.getType() == inner.getClass().getDeclaringClass()) {
                 try {
@@ -80,9 +103,44 @@ public final class EventManager {
         return null;
     }
 
+    @SuppressWarnings("unchecked")
     public <T extends Event> T fire(T event) {
-        List<Handler> list = handlers.get(event.getClass());
-        if (list == null || list.isEmpty()) return event;
+        if (event == null) return null;
+        Class<?> cur = event.getClass();
+        List<Handler> exact = handlers.get(cur);
+        // 快速路径: 仅精确事件无父监听器时零分配派发
+        Class<?> sup = cur.getSuperclass();
+        boolean hasParent = false;
+        while (sup != null && Event.class.isAssignableFrom(sup)) {
+            List<Handler> parentList = handlers.get(sup);
+            if (parentList != null && !parentList.isEmpty()) {
+                hasParent = true;
+                break;
+            }
+            if (sup == Event.class) break;
+            sup = sup.getSuperclass();
+        }
+        if (!hasParent) {
+            if (exact == null || exact.isEmpty()) return event;
+            dispatchList(exact, event);
+            return event;
+        }
+        // 完整继承链合并并按优先级排序
+        List<Handler> merged = new ArrayList<>();
+        if (exact != null) merged.addAll(exact);
+        sup = cur.getSuperclass();
+        while (sup != null && Event.class.isAssignableFrom(sup)) {
+            List<Handler> pl = handlers.get(sup);
+            if (pl != null) merged.addAll(pl);
+            if (sup == Event.class) break;
+            sup = sup.getSuperclass();
+        }
+        merged.sort(Comparator.comparingInt(h -> h.priority().slot));
+        dispatchList(merged, event);
+        return event;
+    }
+
+    private static void dispatchList(List<Handler> list, Event event) {
         for (Handler h : list) {
             if (h.ignoreCancelled() && event.isCancelled()) continue;
             try {
@@ -93,7 +151,6 @@ public final class EventManager {
                         + "." + h.method().getName() + "(" + event.getEventName() + "): " + cause);
             }
         }
-        return event;
     }
 
     public Map<Class<? extends Event>, List<Handler>> snapshot() {

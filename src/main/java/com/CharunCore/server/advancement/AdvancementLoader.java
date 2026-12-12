@@ -173,6 +173,55 @@ final class AdvancementLoader {
     static final boolean LEGACY_ADV_LOCATION =
             Boolean.getBoolean("charun.legacyAdvLocation");
 
+    private static void parseItemPredObject(JsonObject it, List<AdvancementCriterion.ItemPred> out) {
+        if (it == null) return;
+        int minCount = 1;
+        java.util.List<String> names = new java.util.ArrayList<>();
+        if (it.has("items")) {
+            JsonElement v = it.get("items");
+            if (v.isJsonArray()) {
+                for (JsonElement x : v.getAsJsonArray()) {
+                    if (x.isJsonPrimitive()) names.add(x.getAsString());
+                }
+            } else if (v.isJsonPrimitive()) {
+                names.add(v.getAsString());
+            }
+        }
+        if (it.has("count")) {
+            JsonElement cnt = it.get("count");
+            if (cnt.isJsonPrimitive()) minCount = cnt.getAsInt();
+            else if (cnt.isJsonObject() && cnt.getAsJsonObject().has("min")) {
+                minCount = cnt.getAsJsonObject().get("min").getAsInt();
+            }
+        }
+        if (names.isEmpty()) return;
+        for (String raw : names) {
+            String item = null, tag = null;
+            if (raw.startsWith("#")) tag = strip(raw.substring(1));
+            else item = strip(raw);
+            out.add(new AdvancementCriterion.ItemPred(item, tag, minCount));
+        }
+    }
+
+    private static void parseEntityPredArray(JsonElement el, Set<String> entities) {
+        if (el == null || !el.isJsonArray()) return;
+        for (JsonElement e : el.getAsJsonArray()) {
+            if (!e.isJsonObject()) continue;
+            JsonObject en = e.getAsJsonObject();
+            JsonObject pred = en.has("predicate") && en.get("predicate").isJsonObject()
+                ? en.getAsJsonObject("predicate") : en;
+            if (pred.has("type")) {
+                JsonElement t = pred.get("type");
+                if (t.isJsonPrimitive()) entities.add(strip(t.getAsString()));
+                else if (t.isJsonArray()) {
+                    for (JsonElement x : t.getAsJsonArray()) {
+                        if (x.isJsonPrimitive()) entities.add(strip(x.getAsString()));
+                    }
+                }
+            }
+        }
+    }
+
     private static AdvancementCriterion parseCriterion(String name, String trigger,
                                                        JsonObject cond) {
         List<AdvancementCriterion.ItemPred> items = new ArrayList<>();
@@ -181,56 +230,19 @@ final class AdvancementLoader {
 
         if (cond.has("items") && cond.get("items").isJsonArray()) {
             for (JsonElement e : cond.getAsJsonArray("items")) {
-                if (!e.isJsonObject()) continue;
-                JsonObject it = e.getAsJsonObject();
-                int minCount = 1;
-                // ★★★【#151】`items` 是**列表**（原版 HolderSet）：任意一项匹配即可。
-                //   旧实现只取 `get(0)` ⇒ 多物品判据（如"任意木板"）永远只认第一种 ⇒ 漏发。
-                java.util.List<String> names = new java.util.ArrayList<>();
-                if (it.has("items")) {
-                    JsonElement v = it.get("items");
-                    if (v.isJsonArray()) {
-                        for (JsonElement x : v.getAsJsonArray()) {
-                            if (x.isJsonPrimitive()) names.add(x.getAsString());
-                        }
-                    } else if (v.isJsonPrimitive()) {
-                        names.add(v.getAsString());
-                    }
-                }
-                if (it.has("count")) {
-                    JsonElement cnt = it.get("count");
-                    if (cnt.isJsonPrimitive()) minCount = cnt.getAsInt();
-                    else if (cnt.isJsonObject() && cnt.getAsJsonObject().has("min")) {
-                        minCount = cnt.getAsJsonObject().get("min").getAsInt();
-                    }
-                }
-                if (names.isEmpty()) {
-                    // 没有可识别的 items ⇒ 该谓词**不匹配任何物品**（不要塞空谓词）
-                    continue;
-                }
-                for (String raw : names) {
-                    String item = null, tag = null;
-                    if (raw.startsWith("#")) tag = strip(raw.substring(1));
-                    else item = strip(raw);
-                    items.add(new AdvancementCriterion.ItemPred(item, tag, minCount));
-                }
+                if (e.isJsonObject()) parseItemPredObject(e.getAsJsonObject(), items);
             }
         }
-        if (cond.has("entity") && cond.get("entity").isJsonArray()) {
-            for (JsonElement e : cond.getAsJsonArray("entity")) {
-                if (!e.isJsonObject()) continue;
-                JsonObject en = e.getAsJsonObject();
-                JsonObject pred = en.has("predicate") && en.get("predicate").isJsonObject()
-                    ? en.getAsJsonObject("predicate") : en;
-                if (pred.has("type")) {
-                    JsonElement t = pred.get("type");
-                    if (t.isJsonPrimitive()) entities.add(strip(t.getAsString()));
-                    else if (t.isJsonArray()) {
-                        for (JsonElement x : t.getAsJsonArray()) entities.add(strip(x.getAsString()));
-                    }
-                }
-            }
+        // 【#7 修复】consume_item / filled_bucket / fishing_rod_hooked / used_totem / shot_crossbow /
+        // player_interacted_with_entity 等均使用单数 "item" 对象。
+        if (cond.has("item") && cond.get("item").isJsonObject()) {
+            parseItemPredObject(cond.getAsJsonObject("item"), items);
         }
+
+        if (cond.has("entity")) parseEntityPredArray(cond.get("entity"), entities);
+        if (cond.has("child")) parseEntityPredArray(cond.get("child"), entities);
+        if (cond.has("parent")) parseEntityPredArray(cond.get("parent"), entities);
+        if (cond.has("partner")) parseEntityPredArray(cond.get("partner"), entities);
         if (cond.has("to") && cond.get("to").isJsonPrimitive()) {
             dimension = cond.get("to").getAsString();
         }
@@ -244,13 +256,10 @@ final class AdvancementLoader {
             recipe = strip(cond.get("recipe_id").getAsString());
         }
 
-        // ── 【#96】location 触发器的三类条件 ───────────────────────────────
-        // 原版形状（65 条全部如此，`TestAdvancementLocation` 有断言）：
-        //   conditions.player[0].predicate.location.biomes      = "minecraft:badlands"
-        //   conditions.player[0].predicate.location.structures  = "minecraft:end_city"
-        //   conditions.player[0].predicate.stepping_on.block.blocks = "minecraft:powder_snow"
-        //   conditions.player[0].predicate.equipment.feet.items = "minecraft:leather_boots"
+        // ── 【#96 / #7】location 触发器的多值条件 ──────────────────────────────
         String biome = null, structure = null, stepBlock = null, feetItem = null;
+        Set<String> biomes = new LinkedHashSet<>();
+        Set<String> structures = new LinkedHashSet<>();
         if (!LEGACY_ADV_LOCATION
                 && cond.has("player") && cond.get("player").isJsonArray()) {
             for (JsonElement e : cond.getAsJsonArray("player")) {
@@ -261,8 +270,14 @@ final class AdvancementLoader {
                 if (pred == null) continue;
                 if (pred.has("location") && pred.get("location").isJsonObject()) {
                     JsonObject loc = pred.getAsJsonObject("location");
-                    if (biome == null && loc.has("biomes")) biome = firstId(loc.get("biomes"));
-                    if (structure == null && loc.has("structures")) structure = firstId(loc.get("structures"));
+                    if (loc.has("biomes")) {
+                        if (biome == null) biome = firstId(loc.get("biomes"));
+                        addIds(biomes, loc.get("biomes"));
+                    }
+                    if (loc.has("structures")) {
+                        if (structure == null) structure = firstId(loc.get("structures"));
+                        addIds(structures, loc.get("structures"));
+                    }
                 }
                 if (stepBlock == null && pred.has("stepping_on")
                         && pred.get("stepping_on").isJsonObject()) {
@@ -283,13 +298,6 @@ final class AdvancementLoader {
         }
 
         // ── 【#153】方块条件（`placed_block` / `item_used_on_block` / `enter_block`）──
-        // 原版形状：
-        //   placed_block        : conditions.location[0].block = "minecraft:pitcher_crop"
-        //   item_used_on_block  : conditions.location[0].predicate.block.blocks = "minecraft:jukebox"
-        //                         或 ["a","b"]，或 "#minecraft:all_signs"
-        //   enter_block         : conditions.block = "minecraft:water"
-        // ★ 旧实现完全不解析 ⇒ `placed_block` 用 `Ctx.none()` 触发时**任意方块都满足**
-        //   ⇒ 实机"放一个侦测器立马解锁一堆进度"。
         Set<String> blocks = new LinkedHashSet<>();
         if (cond.has("block") && cond.get("block").isJsonPrimitive()) {
             blocks.add(strip(cond.get("block").getAsString()));
@@ -298,31 +306,60 @@ final class AdvancementLoader {
             for (JsonElement e : cond.getAsJsonArray("location")) {
                 if (!e.isJsonObject()) continue;
                 JsonObject lo = e.getAsJsonObject();
+                String condType = lo.has("condition") && lo.get("condition").isJsonPrimitive()
+                    ? lo.get("condition").getAsString() : "";
                 if (lo.has("block") && lo.get("block").isJsonPrimitive()) {
                     blocks.add(strip(lo.get("block").getAsString()));
                 }
                 if (lo.has("predicate") && lo.get("predicate").isJsonObject()) {
                     JsonObject pd = lo.getAsJsonObject("predicate");
+                    if ("minecraft:match_tool".equals(condType) || "match_tool".equals(condType)) {
+                        parseItemPredObject(pd, items);
+                    }
                     if (pd.has("block") && pd.get("block").isJsonObject()) {
                         JsonObject bl = pd.getAsJsonObject("block");
                         if (bl.has("blocks")) addIds(blocks, bl.get("blocks"));
                     }
+                    if (pd.has("biomes")) addIds(biomes, pd.get("biomes"));
                 }
             }
         }
 
-        // ★★★【#162】**fail-closed**：`conditions` 非空却一个条件都没解析出来 ⇒ 该判据永不匹配。
-        //   这是 #151/#153/#162 三次同一类事故的统一兜底 —— 原版任何 criterion 的条件都是**收紧**语义，
-        //   解析失败时"放行一切"会让一次普通操作解锁整棵进度树。
+        // ── 【#7】effects_changed / construct_beacon / container_loot ──
+        Set<String> requiredEffects = new LinkedHashSet<>();
+        if (cond.has("effects") && cond.get("effects").isJsonObject()) {
+            for (String effKey : cond.getAsJsonObject("effects").keySet()) {
+                requiredEffects.add(strip(effKey));
+            }
+        }
+        int minLevel = 0;
+        if (cond.has("level")) {
+            JsonElement lv = cond.get("level");
+            if (lv.isJsonPrimitive()) minLevel = lv.getAsInt();
+            else if (lv.isJsonObject() && lv.getAsJsonObject().has("min")) {
+                minLevel = lv.getAsJsonObject().get("min").getAsInt();
+            }
+        }
+        String lootTable = null;
+        if (cond.has("loot_table") && cond.get("loot_table").isJsonPrimitive()) {
+            lootTable = strip(cond.get("loot_table").getAsString());
+        }
+
         boolean anyParsed = !items.isEmpty() || !entities.isEmpty() || dimension != null
             || recipe != null || biome != null || structure != null || stepBlock != null
-            || feetItem != null || !blocks.isEmpty();
+            || feetItem != null || !blocks.isEmpty() || !biomes.isEmpty() || !structures.isEmpty()
+            || !requiredEffects.isEmpty() || minLevel > 0 || lootTable != null;
         boolean unknownCond = !cond.isEmpty() && !anyParsed;
 
         return new AdvancementCriterion(name, trigger, items,
             entities.isEmpty() ? null : entities, dimension, recipe,
             trigger.equals("impossible") || unknownCond, biome, structure, stepBlock, feetItem,
-            blocks.isEmpty() ? null : blocks);
+            blocks.isEmpty() ? null : blocks,
+            biomes.isEmpty() ? null : biomes,
+            structures.isEmpty() ? null : structures,
+            requiredEffects.isEmpty() ? null : requiredEffects,
+            minLevel,
+            lootTable);
     }
 
     /** 【#153】把「字符串 / 数组」里的方块 id 全加进集合；`#tag` **保留 `#` 前缀**。 */

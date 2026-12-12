@@ -288,7 +288,10 @@ public final class RandomTickEngine {
     private static void growAge(DimensionType dim, int x, int y, int z, int state, int newAge) {
         int ns = BlockStateHelper.withProp(state, "age", Integer.toString(newAge));
         if (ns == state) return;
-        setBlockAndBroadcast(dim, x, y, z, ns);
+        var growEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                new com.CharunCore.server.plugin.event.events.BlockGrowEvent(x, y, z, ns));
+        if (growEvt.isCancelled()) return;
+        setBlockAndBroadcast(dim, x, y, z, growEvt.getNewStateId());
     }
 
     // ===== B1：作物生长（光照 / 耕地 / moisture 概率）=====
@@ -465,16 +468,23 @@ public final class RandomTickEngine {
         if (ageStr == null) {
             // 无 age 属性（如竹子的某些状态）：回退为旧的直接生长行为
             if (RND.nextInt(3) != 0) return;
-            setBlockAndBroadcast(dim, x, topY + 1, z, BlockStateHelper.getDefault(name));
+            int ns = BlockStateHelper.getDefault(name);
+            var growEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                    new com.CharunCore.server.plugin.event.events.BlockGrowEvent(x, topY + 1, z, ns));
+            if (!growEvt.isCancelled()) setBlockAndBroadcast(dim, x, topY + 1, z, growEvt.getNewStateId());
             return;
         }
         int age = Integer.parseInt(ageStr);
         if (age >= 15) {
             int ns = BlockStateHelper.getDefault(name); // 新一节，age 归 0
-            setBlockAndBroadcast(dim, x, topY + 1, z, ns);
+            var growEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                    new com.CharunCore.server.plugin.event.events.BlockGrowEvent(x, topY + 1, z, ns));
+            if (!growEvt.isCancelled()) setBlockAndBroadcast(dim, x, topY + 1, z, growEvt.getNewStateId());
         } else {
             int ns = BlockStateHelper.withProp(topState, "age", Integer.toString(age + 1));
-            setBlockAndBroadcast(dim, x, topY, z, ns);
+            var growEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                    new com.CharunCore.server.plugin.event.events.BlockGrowEvent(x, topY, z, ns));
+            if (!growEvt.isCancelled()) setBlockAndBroadcast(dim, x, topY, z, growEvt.getNewStateId());
         }
     }
 
@@ -690,7 +700,11 @@ public final class RandomTickEngine {
 
         int ns = BlockStateHelper.getState("vine", props);
         if (ns == 0) ns = BlockStateHelper.getDefault("vine");
-        if (ns != 0) setBlockAndBroadcast(dim, nx, ny, nz, ns);
+        if (ns != 0) {
+            var spreadEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                    new com.CharunCore.server.plugin.event.events.BlockSpreadEvent(nx, ny, nz, ns));
+            if (!spreadEvt.isCancelled()) setBlockAndBroadcast(dim, nx, ny, nz, spreadEvt.getNewStateId());
+        }
     }
 
     private static boolean isVineSupport(int state) {
@@ -703,6 +717,9 @@ public final class RandomTickEngine {
     private static void tickLeavesDecay(DimensionType dim, int x, int y, int z, String name) {
         if (RND.nextInt(8) != 0) return;
         if (leavesConnectedToLog(dim, x, y, z)) return; // 仍连接原木，保留
+        var decayEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                new com.CharunCore.server.plugin.event.events.LeavesDecayEvent(x, y, z));
+        if (decayEvt.isCancelled()) return;
         setBlockAndBroadcast(dim, x, y, z, 0);
         // 掉落（best-effort）：橡类有概率掉树苗，其余小概率掉木棍
         if (name.endsWith("_leaves") && (name.equals("oak_leaves") || name.equals("dark_oak_leaves")

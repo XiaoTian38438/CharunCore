@@ -1,0 +1,30 @@
+name: CharunEconomy
+version: 1.0.0
+main: com.example.economy.EconomyPlugin
+api-version: '1.21'
+author: CharunCore
+load: POSTWORLD
+description: 对标 Paper Vault/Economy 模型的经济示例插件，提供 ServicesManager 服务注册与持久化账户
+permissions:
+  economy.use:
+    description: 查看余额与玩家间转账
+    default: true
+  economy.admin:
+    description: 使用 /eco 管理经济账户
+    default: op
+    children:
+      economy.use: true
+commands:
+  balance:
+    description: 查询个人或他人金币余额
+    usage: /<command> [玩家名]
+    permission: economy.use
+    aliases: [bal, money]
+  pay:
+    description: 向在线玩家转账
+    usage: /<command> <玩家名> <金额>
+    permission: economy.use
+  eco:
+    description: 管理员调整玩家金币余额
+    usage: /<command> <give|take|set> <玩家名> <金额>
+    permission: economy.admin

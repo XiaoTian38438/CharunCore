@@ -2172,9 +2172,11 @@ public final class FeatureTypes {
         return true;
     }
 
-    // ── underwater_magma（原版 UnderwaterMagmaFeature）──────────────────────
-    static boolean underwaterMagma(JsonObject cfg, Ctx ctx, int x, int y, int z) {
+    // ── underwater_magma（原版 UnderwaterMagmaFeature / ezl.java）────────────────
+    public static boolean underwaterMagma(JsonObject cfg, Ctx ctx, int x, int y, int z) {
         WorldGenLevel l = ctx.level;
+        // 原版 Column.scan：起点 (x,y,z) 自身必须是水（位于水下洞穴/含水层口袋内，而非实心海底岩层）
+        if (!strictWaterAt(l, x, y, z)) return false;
         int search = cfg != null && cfg.has("floor_search_range")
             ? cfg.get("floor_search_range").getAsInt() : 5;
         double prob = cfg != null && cfg.has("placement_probability_per_valid_position")
@@ -2182,10 +2184,13 @@ public final class FeatureTypes {
         int radius = cfg != null && cfg.has("placement_radius_around_floor")
             ? cfg.get("placement_radius_around_floor").getAsInt() : 1;
         int fy = Integer.MIN_VALUE;
-        for (int i = 0; i < search; i++) {
+        for (int i = 1; i < search; i++) {
             int yy = y - i;
             if (yy <= l.getMinY()) break;
-            if (BlockStateHelper.isSolidOpaque(l.getBlock(x, yy, z))) { fy = yy; break; }
+            if (!strictWaterAt(l, x, yy, z)) {
+                fy = yy;
+                break;
+            }
         }
         if (fy == Integer.MIN_VALUE) return false;
         int magma = BlockStateHelper.getDefault("magma_block");
@@ -2196,8 +2201,17 @@ public final class FeatureTypes {
                 for (int dz = -radius; dz <= radius; dz++) {
                     if (ctx.rng.nextFloat() >= prob) continue;
                     int px = x + dx, py = fy + dy, pz = z + dz;
-                    if (!waterAt(l, px, py, pz)) continue;
+                    // 原版 isValidPosition(ezl.b)：目标格本身不能是水或空气，而是嵌入地板实体方块；
+                    // 且正下方及四向水平邻格必须都是实心满面方块（不在悬空边缘/露头堆积）。
+                    int cur = l.getBlock(px, py, pz);
+                    if (cur == 0 || waterAt(l, px, py, pz) || airAt(l, px, py, pz)) continue;
                     if (!BlockStateHelper.isSolidOpaque(l.getBlock(px, py - 1, pz))) continue;
+                    if (!BlockStateHelper.isSolidOpaque(l.getBlock(px + 1, py, pz))
+                            || !BlockStateHelper.isSolidOpaque(l.getBlock(px - 1, py, pz))
+                            || !BlockStateHelper.isSolidOpaque(l.getBlock(px, py, pz + 1))
+                            || !BlockStateHelper.isSolidOpaque(l.getBlock(px, py, pz - 1))) {
+                        continue;
+                    }
                     l.setBlock(px, py, pz, magma);
                     placed++;
                 }

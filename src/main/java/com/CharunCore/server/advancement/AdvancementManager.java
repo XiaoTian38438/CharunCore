@@ -110,9 +110,16 @@ public final class AdvancementManager {
 
     /** 合成物品。itemName 为合成产物名 (来自 itemIdToName)。 */
     public static void onCraftItem(NetworkHandler nh, String itemName) {
+        onCraftItem(nh, itemName, null);
+    }
+
+    /** 合成物品（含配方 id）。 */
+    public static void onCraftItem(NetworkHandler nh, String itemName, String recipeId) {
         if (itemName == null) return;
         fire(nh, AdvancementTrigger.CRAFT_ITEM, def -> itemMatches(def, itemName));
-        fireEvent(nh, "recipe_crafted", AdvancementCriterion.Ctx.item(itemName, 1));
+        String rid = recipeId != null ? recipeId : itemName;
+        fireEvent(nh, "recipe_crafted", AdvancementCriterion.Ctx.itemAndRecipe(itemName, 1, rid));
+        fireEvent(nh, "crafter_recipe_crafted", AdvancementCriterion.Ctx.recipe(rid));
     }
 
     /** 附魔物品 (附魔台/铁砧)。itemName 为被附魔物品名。 */
@@ -127,6 +134,124 @@ public final class AdvancementManager {
         if (itemName == null) return;
         fire(nh, AdvancementTrigger.CONSUME_ITEM, def -> itemMatches(def, itemName));
         fireEvent(nh, "consume_item", AdvancementCriterion.Ctx.item(itemName, 1));
+    }
+
+    /** 触发不死图腾。 */
+    public static void onUsedTotem(NetworkHandler nh) {
+        if (nh == null) return;
+        fireEvent(nh, "used_totem", AdvancementCriterion.Ctx.item("totem_of_undying", 1));
+    }
+
+    /** 上床睡觉。 */
+    public static void onSleepInBed(NetworkHandler nh) {
+        if (nh == null) return;
+        fireEvent(nh, "slept_in_bed", AdvancementCriterion.Ctx.none());
+    }
+
+    /** 酿造药水（酿造台产出/取出药水）。 */
+    public static void onBrewedPotion(NetworkHandler nh) {
+        if (nh == null) return;
+        fireEvent(nh, "brewed_potion", AdvancementCriterion.Ctx.none());
+    }
+
+    /** 弩射击。 */
+    public static void onShotCrossbow(NetworkHandler nh) {
+        if (nh == null) return;
+        fireEvent(nh, "shot_crossbow", AdvancementCriterion.Ctx.item("crossbow", 1));
+    }
+
+    /** 与村民交易。 */
+    public static void onVillagerTrade(NetworkHandler nh) {
+        if (nh == null) return;
+        fireEvent(nh, "villager_trade", AdvancementCriterion.Ctx.none());
+    }
+
+    /** 钓鱼收获。 */
+    public static void onFishingCaught(NetworkHandler nh, String itemName) {
+        if (nh == null) return;
+        fireEvent(nh, "fishing_rod_hooked",
+                itemName != null ? AdvancementCriterion.Ctx.item(itemName, 1) : AdvancementCriterion.Ctx.none());
+    }
+
+    /** 召唤实体（铁傀儡/雪傀儡/凋灵/末影龙）。 */
+    public static void onSummonedEntity(NetworkHandler nh, String mobType) {
+        if (nh == null || mobType == null) return;
+        fireEvent(nh, "summoned_entity", AdvancementCriterion.Ctx.entity(mobType));
+    }
+
+    /** 驯服动物。 */
+    public static void onTameAnimal(NetworkHandler nh, String mobType) {
+        if (nh == null || mobType == null) return;
+        fireEvent(nh, "tame_animal", AdvancementCriterion.Ctx.entity(mobType));
+    }
+
+    /** 繁殖动物。 */
+    public static void onBredAnimals(NetworkHandler nh, String mobType) {
+        if (nh == null || mobType == null) return;
+        fireEvent(nh, "bred_animals", AdvancementCriterion.Ctx.entity(mobType));
+    }
+
+    /** 状态效果变化（狂乱的鸡尾酒 / 为什么会变成这样呢）。 */
+    public static void onEffectsChanged(NetworkHandler nh, java.util.Set<String> activeEffects) {
+        if (nh == null) return;
+        fireEvent(nh, "effects_changed", AdvancementCriterion.Ctx.effects(activeEffects));
+    }
+
+    /** 装桶。 */
+    public static void onFilledBucket(NetworkHandler nh, String bucketItem) {
+        if (nh == null || bucketItem == null) return;
+        fireEvent(nh, "filled_bucket", AdvancementCriterion.Ctx.item(bucketItem, 1));
+    }
+
+    /** 对指定方块使用物品。 */
+    public static void onItemUsedOnBlock(NetworkHandler nh, String blockName, String itemName) {
+        if (nh == null || blockName == null) return;
+        String biome = null;
+        if (nh.data != null) {
+            int bx = (int) Math.floor(nh.data.x), by = (int) Math.floor(nh.data.y), bz = (int) Math.floor(nh.data.z);
+            com.CharunCore.server.world.chunk.Chunk chunk =
+                com.CharunCore.server.world.WorldManager.getChunkCached(nh.currentDim, bx >> 4, bz >> 4);
+            if (chunk != null) biome = normalizeBiomeName(chunk.getBiome(bx & 15, by, bz & 15));
+        }
+        fireEvent(nh, "item_used_on_block",
+            new AdvancementCriterion.Ctx(itemName, itemName != null ? 1 : 0, null, null, null,
+                biome, null, null, null, blockName, null, 0, null));
+    }
+
+    /** 进入特定方块（水、细雪、传送门等）。 */
+    public static void onEnterBlock(NetworkHandler nh, String blockName) {
+        if (nh == null || blockName == null) return;
+        fireEvent(nh, "enter_block", AdvancementCriterion.Ctx.block(blockName));
+    }
+
+    /** 建造并激活信标。 */
+    public static void onConstructBeacon(NetworkHandler nh, int level) {
+        if (nh == null || level <= 0) return;
+        fireEvent(nh, "construct_beacon", AdvancementCriterion.Ctx.beacon(level));
+    }
+
+    /** 开启带战利品表箱子/容器。 */
+    public static void onContainerLoot(NetworkHandler nh, String lootTable) {
+        if (nh == null || lootTable == null) return;
+        fireEvent(nh, "player_generates_container_loot", AdvancementCriterion.Ctx.loot(lootTable));
+    }
+
+    /** 命中标靶方块。 */
+    public static void onTargetHit(NetworkHandler nh) {
+        if (nh == null) return;
+        fireEvent(nh, "target_hit", AdvancementCriterion.Ctx.none());
+    }
+
+    /** 治愈僵尸村民。 */
+    public static void onCuredZombieVillager(NetworkHandler nh) {
+        if (nh == null) return;
+        fireEvent(nh, "cured_zombie_villager", AdvancementCriterion.Ctx.none());
+    }
+
+    /** 在幽匿催发体附近击杀生物。 */
+    public static void onKilledNearSculkCatalyst(NetworkHandler nh) {
+        if (nh == null) return;
+        fireEvent(nh, "kill_mob_near_sculk_catalyst", AdvancementCriterion.Ctx.none());
     }
 
     private static boolean itemMatches(AdvancementDef def, String itemName) {
@@ -294,6 +419,12 @@ public final class AdvancementManager {
     public static boolean isDoneForTest(NetworkHandler nh, String rawId) {
         PlayerAdvancementState st = STATES.get(nh.uuid);
         return st != null && st.isDone(normalizeId(rawId));
+    }
+
+    public static boolean criterionDoneForTest(NetworkHandler nh, String rawId, String criterion) {
+        if (nh == null || criterion == null) return false;
+        PlayerAdvancementState st = STATES.get(nh.uuid);
+        return st != null && st.isCriterionDone(normalizeId(rawId), criterion);
     }
 
     /** 已加载的进度总数。 */
@@ -723,6 +854,13 @@ public final class AdvancementManager {
         fireEvent(nh, "location",
             AdvancementCriterion.Ctx.location(biome, structuresAt(nh.currentDim, bx, by, bz),
                 stepBlock, feetItem));
+        int inBlock = com.CharunCore.server.world.WorldManager.getBlockState(nh.currentDim, bx, by, bz);
+        if (inBlock != 0) {
+            String inName = com.CharunCore.server.utils.BlockStateHelper.getName(inBlock);
+            if (inName != null && !"air".equals(inName)) {
+                fireEvent(nh, "enter_block", AdvancementCriterion.Ctx.block(inName));
+            }
+        }
     }
 
     /**

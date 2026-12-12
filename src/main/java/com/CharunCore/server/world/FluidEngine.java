@@ -643,12 +643,16 @@ public class FluidEngine {
                 // Bug28: 下方一律生成下落水(level=8)。曾水源向下复制完整水源(level=0)
                 // -> 倒一桶水垂直复制出整条源柱(可无限取水, 且源柱彼此互为滋养助长振荡)。
                 int downState = BlockStateHelper.withProp(currentState, "level", "8");
-                if (below != downState) {
-                    WorldManager.setBlock(dim, x, y - 1, z, downState);
-                    NetworkHandler.broadcastBlockChange(dim, x, y - 1, z, downState);
+                var fromToDown = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                        new com.CharunCore.server.plugin.event.events.BlockFromToEvent(x, y, z, x, y - 1, z));
+                if (!fromToDown.isCancelled()) {
+                    if (below != downState) {
+                        WorldManager.setBlock(dim, x, y - 1, z, downState);
+                        NetworkHandler.broadcastBlockChange(dim, x, y - 1, z, downState);
+                    }
+                    scheduleFluidTick(dim, x, y - 1, z, downState, flowDelay);
+                    flowedDown = true;
                 }
-                scheduleFluidTick(dim, x, y - 1, z, downState, flowDelay);
-                flowedDown = true;
             }
         }
         if (flowedDown) {
@@ -665,6 +669,9 @@ public class FluidEngine {
             int[][] spreadNeighbors = {{x+1,y,z}, {x-1,y,z}, {x,y,z+1}, {x,y,z-1}};
             for (int[] nb : spreadNeighbors) {
                 if (canDisplace(WorldManager.getBlockState(dim, nb[0], nb[1], nb[2]))) { // B4
+                    var fromToHoriz = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                            new com.CharunCore.server.plugin.event.events.BlockFromToEvent(x, y, z, nb[0], nb[1], nb[2]));
+                    if (fromToHoriz.isCancelled()) continue;
                     // #44: 目标已是该状态则跳过(防振荡期同格反复 set+广播 -> 单块包洪泛)
                     if (WorldManager.getBlockState(dim, nb[0], nb[1], nb[2]) != spreadState) {
                         WorldManager.setBlock(dim, nb[0], nb[1], nb[2], spreadState);

@@ -1751,20 +1751,25 @@ public final class ContainerStore {
             String fuelName = BlockManager.itemIdToName(fuelId);
             int burn = SmeltingSystem.getFuelBurnTime(fuelName);
             if (burn > 0) {
-                f.burnTime = burn;
-                f.burnTotal = burn;
-                f.lit = true;
-                f.slots[3]--;
-                if (f.slots[3] <= 0) {
-                    if ("lava_bucket".equals(fuelName)) {
-                        f.slots[2] = BlockManager.getItemIdByName("bucket");
-                        f.slots[3] = 1;
-                    } else {
-                        f.slots[2] = 0;
-                        f.slots[3] = 0;
+                var burnEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                        new com.CharunCore.server.plugin.event.events.FurnaceBurnEvent(
+                                pos.x(), pos.y(), pos.z(), fuelName, burn));
+                if (!burnEvt.isCancelled() && burnEvt.getBurnTime() > 0) {
+                    f.burnTime = burnEvt.getBurnTime();
+                    f.burnTotal = burnEvt.getBurnTime();
+                    f.lit = true;
+                    f.slots[3]--;
+                    if (f.slots[3] <= 0) {
+                        if ("lava_bucket".equals(fuelName)) {
+                            f.slots[2] = BlockManager.getItemIdByName("bucket");
+                            f.slots[3] = 1;
+                        } else {
+                            f.slots[2] = 0;
+                            f.slots[3] = 0;
+                        }
                     }
+                    changed = true;
                 }
-                changed = true;
             }
         }
 
@@ -1804,21 +1809,34 @@ public final class ContainerStore {
             }
             f.cookTime++;
             if (f.cookTime >= f.cookTotal) {
-                f.cookTime = 0;
-                f.cookTotal = SmeltingSystem.getCookTime(f.type);   // ★ 完成时重算（对齐原版 line 170）
-                if (outputCount <= 0) {
-                    f.slots[4] = resultItemId;
-                    f.slots[5] = 1;
+                String srcName = BlockManager.itemIdToName(inputId);
+                var smeltEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                        new com.CharunCore.server.plugin.event.events.FurnaceSmeltEvent(
+                                pos.x(), pos.y(), pos.z(), srcName, result.resultItem));
+                if (smeltEvt.isCancelled()) {
+                    f.cookTime = Math.max(0, f.cookTotal - 1);
                 } else {
-                    f.slots[5]++;
+                    int outItemId = resultItemId;
+                    if (!result.resultItem.equals(smeltEvt.getResult())) {
+                        int overrideId = BlockManager.getItemIdByName(smeltEvt.getResult());
+                        if (overrideId > 0) outItemId = overrideId;
+                    }
+                    f.cookTime = 0;
+                    f.cookTotal = SmeltingSystem.getCookTime(f.type);   // ★ 完成时重算（对齐原版 line 170）
+                    if (outputCount <= 0) {
+                        f.slots[4] = outItemId;
+                        f.slots[5] = 1;
+                    } else {
+                        f.slots[5]++;
+                    }
+                    f.slots[1]--;
+                    if (f.slots[1] <= 0) {
+                        f.slots[0] = 0;
+                        f.slots[1] = 0;
+                    }
+                    f.xpStore += result.xp;
+                    changed = true;
                 }
-                f.slots[1]--;
-                if (f.slots[1] <= 0) {
-                    f.slots[0] = 0;
-                    f.slots[1] = 0;
-                }
-                f.xpStore += result.xp;
-                changed = true;
             }
         } else if (!f.lit) {
             // ★ 原版：未点火才回退（-2），且被夹在 [0, cookTotal]。
@@ -1896,7 +1914,7 @@ public final class ContainerStore {
         if (b.brewTime > 0) {
             b.brewTime--;
             if (b.brewTime == 0) {
-                doBrew(b, ingName, ingCount);
+                doBrew(pos, b, ingName, ingCount);
             } else if (!canBrewNow || ingId != b.brewIngredientId) {
                 // ③ 原版中途取消：材料被拿走/换掉 ⇒ 进度归零（燃料不退，与原版一致）
                 b.brewTime = 0;
@@ -1913,7 +1931,15 @@ public final class ContainerStore {
     }
 
     /** 酿造完成：消耗 1 个材料，把每个能接受的瓶子换成结果（原版 `doBrew`）。 */
-    private static void doBrew(BrewingData b, String ingName, int ingCount) {
+    private static void doBrew(Pos pos, BrewingData b, String ingName, int ingCount) {
+        var brewEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                new com.CharunCore.server.plugin.event.events.BrewEvent(pos.x(), pos.y(), pos.z()));
+        if (brewEvt.isCancelled()) {
+            b.brewTime = 0;
+            b.brewIngredientId = 0;
+            b.version++;
+            return;
+        }
         b.brewTime = 0;
         b.brewIngredientId = 0;
         if (ingCount > 0) {
@@ -1946,5 +1972,6 @@ public final class ContainerStore {
             b.potionType[s] = eff;
         }
         b.version++;
+        com.CharunCore.server.network.NetworkHandler.notifyBrewingComplete(pos);
     }
 }

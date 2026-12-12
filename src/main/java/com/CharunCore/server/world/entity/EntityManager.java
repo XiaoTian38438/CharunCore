@@ -30,7 +30,8 @@ import org.cloudburstmc.nbt.NbtType;
 public class EntityManager {
     private static final Map<Integer, Entity> entities = new ConcurrentHashMap<>();
     private static final Map<NetworkHandler, Set<Integer>> trackingFor = new ConcurrentHashMap<>();
-    private static int nextId = 1000;
+    private static final java.util.concurrent.atomic.AtomicInteger nextId =
+        new java.util.concurrent.atomic.AtomicInteger(1000);
     private static final Random spawnRng = new Random();
 
     private static final double TRACK_RANGE = 64.0;
@@ -60,13 +61,11 @@ public class EntityManager {
     }
 
     public static int allocateId() {
-        return nextId++;
+        return nextId.getAndIncrement();
     }
 
-    public static synchronized int allocateIdBlock(int count) {
-        int base = nextId;
-        nextId += count;
-        return base;
+    public static int allocateIdBlock(int count) {
+        return nextId.getAndAdd(count);
     }
 
     public static void addEntity(Entity e) {
@@ -121,6 +120,16 @@ public class EntityManager {
             if (isPersistent(e)) return true;
         }
         return false;
+    }
+
+    /** 区块卸载后移除已序列化落盘的持久实体，防止其在未加载区块中坠入虚空或在区块重载时重复生成。 */
+    public static void unloadEntitiesInChunk(DimensionType dim, int cx, int cz) {
+        java.util.List<Integer> toRemove = new java.util.ArrayList<>();
+        for (Entity e : entities.values()) {
+            if (e.dim != dim || !isPersistent(e)) continue;
+            if (chunkOf(e.x) == cx && chunkOf(e.z) == cz) toRemove.add(e.id);
+        }
+        for (int id : toRemove) removeEntity(id);
     }
 
     private static boolean isPersistent(Entity e) {
@@ -312,7 +321,9 @@ public class EntityManager {
                 .build();
         }
         if (e instanceof ItemFrameEntity f) {
-            NbtMapBuilder fb = baseNbt(e, "minecraft:item_frame")
+            String frameTypeId = "glow_item_frame".equals(f.typeName)
+                ? "minecraft:glow_item_frame" : "minecraft:item_frame";
+            NbtMapBuilder fb = baseNbt(e, frameTypeId)
                 .putInt("Facing", f.facing)
                 .putInt("FrameRotation", f.frameRotation)
                 .putBoolean("Fixed", f.fixed);
@@ -503,9 +514,11 @@ public class EntityManager {
                 e = it;
                 break;
             }
-            case "item_frame": {
+            case "item_frame":
+            case "glow_item_frame": {
                 ItemFrameEntity f = new ItemFrameEntity(allocateId(), x, y, z,
                     m.getInt("Facing", 3));
+                if ("glow_item_frame".equals(type)) f.typeName = "glow_item_frame";
                 f.frameRotation = m.getInt("FrameRotation", 0);
                 f.fixed = m.getBoolean("Fixed", false);
                 NbtMap item = m.getCompound("Item");
@@ -1792,6 +1805,7 @@ public class EntityManager {
             Set<Integer> seen = trackingFor.computeIfAbsent(handler, k -> ConcurrentHashMap.newKeySet());
 
             for (Entity e : entities.values()) {
+                if (e.id == handler.eid) continue;
                 // #37 末影龙: 主岛盘旋半径可达 100+ 格, 远超普通实体 64 格跟踪范围。
                 // 曾按统一 TRACK_RANGE=64 -> 玩家进末地后龙不在跟踪内, spawn 包永不发送,
                 // 只见 boss bar 血条看不见龙模型。对龙用大范围跟踪(覆盖整个主岛)。
@@ -1923,6 +1937,10 @@ public class EntityManager {
             e.syncedOnce = true;
             return;
         }
+        if (e instanceof BoatEntity boat && boat.passengerEid == handler.eid && boat.isClientDriven()) {
+            e.syncedOnce = true;
+            return;
+        }
         // Bug24: 矿车走 1.21.2+ 专用 move_minecart(0x35) —— 客户端 NewMinecartBehavior
         // 只按 MinecartStep 列表插值, 对通用增量包(0x33/0x34)不插值, 仅靠每 60 tick 的
         // 0x23 瞬移一次 => "推了没反应/一顿一顿"。每 tick 发 1 个 step(位置+速度+朝向)。
@@ -1932,7 +1950,8 @@ public class EntityManager {
                 pb.writeVarInt(1);
                 pb.writeDouble(e.x); pb.writeDouble(e.y); pb.writeDouble(e.z);
                 pb.writeDouble(e.dxMove); pb.writeDouble(e.dyMove); pb.writeDouble(e.dzMove);
-                pb.writeFloat(e.yaw); pb.writeFloat(0.0f);
+                pb.writeByte((byte) (int) Math.floor(e.yaw * 256.0f / 360.0f));
+                pb.writeByte(0);
                 pb.writeFloat(1.0f);
             });
             e.syncedOnce = true;
@@ -2075,6 +2094,20 @@ public class EntityManager {
                 pb.writeByte(0xFF);
             });
             if (e instanceof MobEntity mob) sendMobEquipment(handler, mob, e.id);
+        } else if (e instanceof BoatEntity boat && boat.passengerEid >= 0) {
+            final int pass = boat.passengerEid;
+            handler.sendPacket(handler.ctx, 0x69, pb -> {
+                pb.writeVarInt(e.id);
+                pb.writeVarInt(1);
+                pb.writeVarInt(pass);
+            });
+        } else if (e instanceof MinecartEntity mc && mc.passengerEid >= 0) {
+            final int pass = mc.passengerEid;
+            handler.sendPacket(handler.ctx, 0x69, pb -> {
+                pb.writeVarInt(e.id);
+                pb.writeVarInt(1);
+                pb.writeVarInt(pass);
+            });
         }
     }
 
@@ -2331,6 +2364,10 @@ public class EntityManager {
             case "trident" -> 135;
             case "bat" -> 10;
             case "blaze" -> 14;
+            case "bogged" -> 16;
+            case "breeze" -> 17;
+            case "breeze_wind_charge" -> 18;
+            case "wind_charge" -> 143;
             case "cave_spider" -> 22;
             case "chicken" -> 26;
             case "cod" -> 27;
@@ -2364,6 +2401,7 @@ public class EntityManager {
             case "husk" -> 67;
             case "iron_golem" -> 70;
             case "item" -> 71;
+            case "glow_item_frame" -> 60;
             case "item_frame" -> 73;
             case "lightning_bolt" -> 77;
             case "llama" -> 78;

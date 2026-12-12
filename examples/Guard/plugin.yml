@@ -1,6 +1,21 @@
 name: Guard
-version: 1.0.0
+version: 1.1.0
 main: com.example.guard.GuardPlugin
-api-version: '1.0'
+api-version: '1.21'
 author: CharunCore
-description: 服务器保护示例插件 (事件取消演示: 防爆/防火烧/区域保护)
+description: 服务器保护示例插件 (事件取消/配置/权限子节点/TabCompleter)
+permissions:
+  guard.admin:
+    description: 管理 Guard 保护设置与绕过保护
+    default: op
+    children:
+      guard.bypass: true
+  guard.bypass:
+    description: 持保护魔杖绕过出生点破坏拦截
+    default: op
+commands:
+  guard:
+    description: 配置 Guard 保护区
+    usage: /<command> <radius|explosions|firespread>
+    permission: guard.admin
+    aliases: [gd]

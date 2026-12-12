@@ -70,6 +70,11 @@ public final class AquaticGenerator {
 
     public void generate(WorldGenLevel level, Chunk chunk, int chunkX, int chunkZ,
                          RandomSource rng, int[] colBiome, int[] topSolidY, boolean withPlants) {
+        generate(level, chunk, chunkX, chunkZ, rng, colBiome, topSolidY, withPlants, true);
+    }
+
+    public void generate(WorldGenLevel level, Chunk chunk, int chunkX, int chunkZ,
+                         RandomSource rng, int[] colBiome, int[] topSolidY, boolean withPlants, boolean withDisks) {
         this.topSolidY = topSolidY;
         int baseX = chunkX * 16;
         int baseZ = chunkZ * 16;
@@ -93,9 +98,12 @@ public final class AquaticGenerator {
             }
         }
 
-        boolean canPlaceDisks = hasWarmOcean || hasColdOcean || hasOcean || hasRiver || hasSwamp || hasBeach;
-        if (canPlaceDisks) {
-            placeDisks(level, baseX, baseZ, rng);
+        // 当 JSON_ORE 开启时，step 6 已执行原版 disk_sand/disk_clay/disk_gravel，此处不再重复生成过量圆盘 (#11)
+        if (withDisks) {
+            boolean canPlaceDisks = hasWarmOcean || hasColdOcean || hasOcean || hasRiver || hasSwamp || hasBeach;
+            if (canPlaceDisks) {
+                placeDisks(level, baseX, baseZ, rng);
+            }
         }
 
         // ★★【2026-10-24】JSON 植被管线（step 9 VEGETAL_DECORATION）已经覆盖

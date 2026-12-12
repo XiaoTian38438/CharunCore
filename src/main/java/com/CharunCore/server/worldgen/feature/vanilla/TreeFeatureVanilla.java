@@ -858,14 +858,16 @@ public final class TreeFeatureVanilla {
         }
     }
 
-    /** `placeLeavesRow` + `MegaPineFoliagePlacer.shouldSkipLocation`（`dx+dz>=7 || dx²+dz²>r²`，无 RNG）。 */
+    /** `placeLeavesRow` + `MegaPineFoliagePlacer.shouldSkipLocation`（doubleTrunk=true 对称折叠 + ax+az>=7）。 */
     private static void megaPineRow(WorldGenLevel l, SP sp, RandomSource rng,
                                     int cx, int cy, int cz, int radius) {
         if (radius < 0) return;
         for (int dx = -radius; dx <= radius + 1; dx++) {     // doubleTrunk=true → pad=1
+            int ax = Math.min(Math.abs(dx), Math.abs(dx - 1));
             for (int dz = -radius; dz <= radius + 1; dz++) {
-                if (dx + dz >= 7) continue;
-                if (dx * dx + dz * dz > radius * radius) continue;
+                int az = Math.min(Math.abs(dz), Math.abs(dz - 1));
+                if (ax + az >= 7) continue;
+                if (ax * ax + az * az > radius * radius) continue;
                 tryLeafVanilla(l, cx + dx, cy, cz + dz, sp.sample(rng));
             }
         }

@@ -220,6 +220,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     public void openPluginInventory(com.CharunCore.server.plugin.api.Inventory inv) {
         if (ctx == null || !ctx.channel().isActive()) return;
         int windowId = nextWindowId();
+        var openEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.InventoryOpenEvent(
+                this, windowId, "plugin_menu"));
+        if (openEvt.isCancelled()) return;
         openPluginMenus.put(windowId, inv);
         inv.registerOpenWindow(windowId, this);
         sendPluginMenuOpen(windowId, inv);
@@ -266,7 +269,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
-    /** 服务端强制关闭插件菜单(0x13 close_container + 状态清理)。 */
+    /** 服务端强制关闭插件菜单(0x11 container_close + 状态清理)。 */
     public void closePluginMenu(com.CharunCore.server.plugin.api.Inventory inv) {
         for (java.util.Map.Entry<Integer, com.CharunCore.server.plugin.api.Inventory> e
                 : openPluginMenus.entrySet()) {
@@ -274,12 +277,215 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 int windowId = e.getKey();
                 openPluginMenus.remove(windowId);
                 if (ctx != null && ctx.channel().isActive()) {
-                    sendPacket(ctx, 0x13, pb -> pb.writeByte(0));
+                    sendPacket(ctx, 0x11, pb -> pb.writeVarInt(windowId));
                 }
                 firePluginMenuClose(windowId, inv);
                 return;
             }
         }
+    }
+
+    /** 关闭玩家当前打开的任意容器或插件界面(下发真实 windowId 的 0x11 container_close + 清理状态)。 */
+    public void closeActiveInventory() {
+        if (!openPluginMenus.isEmpty()) {
+            for (com.CharunCore.server.plugin.api.Inventory inv
+                    : new java.util.ArrayList<>(openPluginMenus.values())) {
+                closePluginMenu(inv);
+            }
+            return;
+        }
+        java.util.LinkedHashSet<Integer> wids = new java.util.LinkedHashSet<>();
+        wids.addAll(openChests.keySet());
+        wids.addAll(openEnderChests.keySet());
+        wids.addAll(openFurnaces.keySet());
+        wids.addAll(openHoppers.keySet());
+        wids.addAll(openDispensers.keySet());
+        wids.addAll(openCraftingGrids.keySet());
+        wids.addAll(openSmithing.keySet());
+        wids.addAll(openEnchanting.keySet());
+        wids.addAll(openAnvil.keySet());
+        wids.addAll(openBrewing.keySet());
+        wids.addAll(openBeacons.keySet());
+        wids.addAll(openCommandBlocks.keySet());
+        wids.addAll(openStonecutters.keySet());
+        wids.addAll(openGrindstones.keySet());
+        wids.addAll(openMerchants.keySet());
+        wids.addAll(openHorses.keySet());
+        if (wids.isEmpty()) {
+            if (ctx != null && ctx.channel().isActive()) {
+                sendPacket(ctx, 0x11, pb -> pb.writeVarInt(0));
+            }
+            return;
+        }
+        for (int wid : wids) {
+            if (ctx != null && ctx.channel().isActive()) {
+                final int fWid = wid;
+                sendPacket(ctx, 0x11, pb -> pb.writeVarInt(fWid));
+            }
+            closeWindowCleanup(wid);
+        }
+    }
+
+    /** 统一关闭容器时的状态清理与物品退回(客户端主动关闭 0x12 与服务端强制 closeActiveInventory 共用)。 */
+    private void closeWindowCleanup(int closedWindowId) {
+        EVENTS.fire(new InventoryCloseEvent(this, closedWindowId));
+        if (closedWindowId == 0) {
+            for (int s = 1; s <= 4; s++) {
+                int gid = data.inventoryIds[s], gcnt = data.inventoryCounts[s];
+                if (gid > 0 && gcnt > 0) {
+                    ItemMeta gm = playerSlotMeta(s);
+                    int got = pickupItemCount(gid, gcnt, gm);
+                    if (got < gcnt) dropItemInFront(gid, gcnt - got, gm);
+                    data.inventoryIds[s] = 0;
+                    data.inventoryCounts[s] = 0;
+                    writePlayerSlotMeta(s, null);
+                }
+            }
+            sendInventoryUpdate();
+        }
+        String[] leftoverGrid = openCraftingGrids.remove(closedWindowId);
+        int[] leftoverCounts = openCraftingCounts.remove(closedWindowId);
+        ItemMeta[] leftoverMetas = openGridMetas.remove(closedWindowId);
+        if (leftoverGrid != null) {
+            for (int gi = 0; gi < 9; gi++) {
+                if (leftoverGrid[gi] != null) {
+                    int lid = BlockManager.getItemIdByName(leftoverGrid[gi]);
+                    int lc = (leftoverCounts != null && leftoverCounts[gi] > 0) ? leftoverCounts[gi] : 1;
+                    if (lid > 0) {
+                        ItemMeta gm = leftoverMetas != null && gi < leftoverMetas.length
+                                && leftoverMetas[gi] != null ? leftoverMetas[gi] : ItemMeta.EMPTY;
+                        int got = pickupItemCount(lid, lc, gm);
+                        if (got < lc) dropItemInFront(lid, lc - got, gm);
+                    }
+                    leftoverGrid[gi] = null;
+                }
+            }
+        }
+        com.CharunCore.server.plugin.api.Inventory closedPlugin = openPluginMenus.remove(closedWindowId);
+        if (closedPlugin != null) firePluginMenuClose(closedWindowId, closedPlugin);
+        ContainerStore.Pos closedChest = openChests.remove(closedWindowId);
+        if (closedChest != null) {
+            ContainerStore.decrementViewers(closedChest);
+            persistChest(closedChest);
+            sendChestBlockEvent(closedChest, false);
+            java.util.Set<NetworkHandler> obs = chestObservers.get(closedChest);
+            if (obs != null) { obs.remove(this); if (obs.isEmpty()) chestObservers.remove(closedChest); }
+        }
+        ContainerStore.Pos closedPartner = openChestPartners.remove(closedWindowId);
+        if (closedPartner != null) {
+            ContainerStore.decrementViewers(closedPartner);
+            persistChest(closedPartner);
+            sendChestBlockEvent(closedPartner, false);
+            java.util.Set<NetworkHandler> pobs = chestObservers.get(closedPartner);
+            if (pobs != null) { pobs.remove(this); if (pobs.isEmpty()) chestObservers.remove(closedPartner); }
+        }
+        openEnderChests.remove(closedWindowId);
+        openFurnaces.remove(closedWindowId);
+        openHoppers.remove(closedWindowId);
+        ContainerStore.Pos closedDispenser = openDispensers.remove(closedWindowId);
+        if (closedDispenser != null) ContainerStore.persistDispenser(closedDispenser);
+        ContainerStore.Pos closedSmithing = openSmithing.remove(closedWindowId);
+        if (closedSmithing != null) {
+            ContainerStore.SmithingData sd = ContainerStore.peekSmithing(closedSmithing);
+            if (sd != null) {
+                for (int i = 0; i < 3; i++) {
+                    returnSlotToPlayer(sd.slots[i * 2], sd.slots[i * 2 + 1], contMeta(sd.meta, i));
+                    sd.slots[i * 2] = 0;
+                    sd.slots[i * 2 + 1] = 0;
+                }
+                sd.version++;
+                ContainerStore.removeSmithing(closedSmithing);
+            }
+        }
+        ContainerStore.Pos closedEnch = openEnchanting.remove(closedWindowId);
+        if (closedEnch != null) {
+            ContainerStore.EnchantingData ed = ContainerStore.peekEnchanting(closedEnch);
+            if (ed != null) {
+                returnSlotToPlayer(ed.slots[0], ed.slots[1], contMeta(ed.meta, 0));
+                returnSlotToPlayer(ed.slots[2], ed.slots[3], contMeta(ed.meta, 1));
+                ed.slots[0] = 0; ed.slots[1] = 0; ed.slots[2] = 0; ed.slots[3] = 0;
+                ed.version++;
+                ContainerStore.removeEnchanting(closedEnch);
+            }
+        }
+        ContainerStore.Pos closedAnvil = openAnvil.remove(closedWindowId);
+        if (closedAnvil != null) {
+            ContainerStore.AnvilData ad = ContainerStore.anvil(closedAnvil);
+            for (int i = 0; i < 2; i++) {
+                int itId = ad.slots[i * 2], cnt = ad.slots[i * 2 + 1];
+                if (itId > 0 && cnt > 0) {
+                    ItemMeta am = i == 0
+                            ? ItemMeta.of(ad.leftEnchants, ad.leftPotion, ad.leftName, ad.leftDamage, -1, -1)
+                            : ItemMeta.of(ad.rightEnchants, ad.rightPotion, ad.rightName, ad.rightDamage, -1, -1);
+                    String[] pg = i == 0 ? ad.leftPages : ad.rightPages;
+                    String bt = i == 0 ? ad.leftBookTitle : ad.rightBookTitle;
+                    String ba = i == 0 ? ad.leftBookAuthor : ad.rightBookAuthor;
+                    if (pg != null || bt != null) {
+                        am = am.withBook(pg == null ? null : java.util.Arrays.asList(pg), bt, ba);
+                    }
+                    int got = pickupItemCount(itId, cnt, am);
+                    if (got < cnt) dropItemInFront(itId, cnt - got, am);
+                    ad.slots[i * 2] = 0;
+                    ad.slots[i * 2 + 1] = 0;
+                }
+            }
+            ad.slots[4] = 0; ad.slots[5] = 0;
+            ad.leftEnchants.clear(); ad.rightEnchants.clear();
+            ad.leftDamage = 0; ad.rightDamage = 0; ad.outDamage = 0;
+            ad.leftPotion = null; ad.rightPotion = null; ad.outPotion = null;
+            ad.leftName = null; ad.rightName = null; ad.rename = "";
+            ad.version++;
+            ContainerStore.removeAnvil(closedAnvil);
+        }
+        openBrewing.remove(closedWindowId);
+        ContainerStore.Pos closedBeacon = openBeacons.remove(closedWindowId);
+        if (closedBeacon != null) {
+            ContainerStore.BeaconData bd = ContainerStore.beacon(closedBeacon);
+            if (bd.paymentSlot[0] > 0 && bd.paymentSlot[1] > 0) {
+                giveItem(bd.paymentSlot[0], bd.paymentSlot[1]);
+                bd.paymentSlot[0] = 0; bd.paymentSlot[1] = 0;
+                bd.payment = false;
+            }
+            bd.version++;
+        }
+        if (beaconWindowId == closedWindowId) beaconWindowId = -1;
+        openCommandBlocks.remove(closedWindowId);
+        if (commandBlockWindowId == closedWindowId) commandBlockWindowId = -1;
+        ContainerStore.Pos closedStonecutter = openStonecutters.remove(closedWindowId);
+        if (closedStonecutter != null) {
+            ContainerStore.StonecutterData sd = ContainerStore.peekStonecutter(closedStonecutter);
+            if (sd != null) {
+                returnSlotToPlayer(sd.slots[0], sd.slots[1], contMeta(sd.meta, 0));
+                sd.slots[0] = 0; sd.slots[1] = 0;
+                sd.version++;
+                ContainerStore.removeStonecutter(closedStonecutter);
+            }
+        }
+        ContainerStore.Pos closedGrindstone = openGrindstones.remove(closedWindowId);
+        if (closedGrindstone != null) {
+            ContainerStore.GrindstoneData gd = ContainerStore.peekGrindstone(closedGrindstone);
+            if (gd != null) {
+                returnSlotToPlayer(gd.slots[0], gd.slots[1], contMeta(gd.meta, 0));
+                returnSlotToPlayer(gd.slots[2], gd.slots[3], contMeta(gd.meta, 1));
+                gd.slots[0] = 0; gd.slots[1] = 0; gd.slots[2] = 0; gd.slots[3] = 0;
+                gd.version++;
+                ContainerStore.removeGrindstone(closedGrindstone);
+            }
+        }
+        openMerchants.remove(closedWindowId);
+        openHorses.remove(closedWindowId);
+        if (merchantWindowId == closedWindowId) merchantWindowId = -1;
+        containerSyncVersion.remove(closedWindowId);
+        if (carriedItemCount > 0) {
+            ItemMeta cm = carriedSnapshot();
+            int got = pickupItemCount(carriedItemId, carriedItemCount, cm.enchants(), cm.potion(),
+                    cm.customName(), cm.damage(), cm.trimMaterial(), cm.trimPattern());
+            if (got < carriedItemCount) dropItemInFront(carriedItemId, carriedItemCount - got, cm);
+            carriedItemId = 0;
+            carriedItemCount = 0;
+            clearCarriedMeta();
+        }
+        sendInventoryUpdate();
     }
 
     private void firePluginMenuClose(int windowId, com.CharunCore.server.plugin.api.Inventory inv) {
@@ -316,6 +522,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             for (int ps = 9; ps < 45; ps++) {
                 writePlayerSlotInline(pb, ps);
             }
+            writeCarriedSlot(pb);
         });
     }
 
@@ -403,54 +610,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private void writePluginItemMeta(com.CharunCore.server.network.protocol.PacketBuffer pb,
                                      int id, int count,
                                      com.CharunCore.server.plugin.api.ItemMeta meta) {
-        if (count <= 0 || id <= 0) { pb.writeVarInt(0); return; }
-        boolean hasName = meta != null && meta.hasDisplayName();
-        boolean hasLore = meta != null && meta.hasLore();
-        boolean hasEnch = meta != null && meta.hasEnchants();
-        boolean hasDamage = meta != null && meta.getDamage() > 0;
-        boolean hasUnbreak = meta != null && meta.isUnbreakable();
-        boolean hasGlint = meta != null && meta.getGlintOverride() != null;
-        int nSet = (hasName ? 1 : 0) + (hasLore ? 1 : 0) + (hasEnch ? 1 : 0)
-                + (hasDamage ? 1 : 0) + (hasUnbreak ? 1 : 0) + (hasGlint ? 1 : 0);
-        pb.writeVarInt(count);
-        pb.writeVarInt(id);
-        pb.writeVarInt(nSet);
-        pb.writeVarInt(0);
-        if (hasDamage) {
-            pb.writeVarInt(3);
-            pb.writeVarInt(meta.getDamage());
-        }
-        if (hasUnbreak) {
-            pb.writeVarInt(4);
-            pb.writeAnonymousNbt(org.cloudburstmc.nbt.NbtMap.builder().build());
-        }
-        if (hasName) {
-            pb.writeVarInt(6);
-            pb.writeAnonymousNbt(org.cloudburstmc.nbt.NbtMap.builder()
-                    .putString("text", meta.getDisplayName()).build());
-        }
-        if (hasLore) {
-            java.util.List<String> lore = meta.getLore();
-            pb.writeVarInt(11);
-            pb.writeVarInt(lore.size());
-            for (String line : lore) {
-                pb.writeAnonymousNbt(org.cloudburstmc.nbt.NbtMap.builder()
-                        .putString("text", line).build());
-            }
-        }
-        if (hasEnch) {
-            pb.writeVarInt(13);
-            pb.writeVarInt(meta.getEnchants().size());
-            for (java.util.Map.Entry<String, Integer> e : meta.getEnchants().entrySet()) {
-                int enchId = com.CharunCore.server.utils.BlockManager.getEnchantId(e.getKey());
-                pb.writeVarInt(Math.max(0, enchId));
-                pb.writeVarInt(e.getValue());
-            }
-        }
-        if (hasGlint) {
-            pb.writeVarInt(20);
-            pb.writeBoolean(meta.getGlintOverride());
-        }
+        writeStackWithMeta(pb, id, count, toInternalMeta(meta));
     }
 
     /** 村民交易会话状态。容器槽布局：0,1=结果 2,3=输入1 4,5=输入2。 */
@@ -576,8 +736,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     /** 死亡事件决定的 keepInventory 结果(默认跟随 gamerule)。 */
     private boolean deathKeepInventory = false;
 
-    // Atomic counter prevents duplicate entity IDs during concurrent logins
-    private static final java.util.concurrent.atomic.AtomicInteger nextEid = new java.util.concurrent.atomic.AtomicInteger(2000);
+    /** 被同 UUID 后继连接踢下线时置 true，防止旧连接异步 channelInactive 覆盖新存档或误删 players 映射。 */
+    private volatile boolean replaced = false;
+    private long lastBoatPlaceAtMs = 0L;
     private long lastAttackTime = 0L;
     public long lastDamageTime = 0L;
     public String lastDamageType = null;
@@ -798,19 +959,38 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         if (this.uuid != null) {
-            // 1. 保存最终位置
-            if (data != null) { data.x = x; data.y = y; data.z = z; }
-            savePlayerData();
-            // 末影箱立即落盘并释放内存(不必等 100 tick 周期刷新)
-            ContainerStore.saveEnderChestOnLogout(this.uuid);
+            // 清理骑乘状态(矿车/船/生物), 避免断线后载具乘客锁定
+            if (this.riddenEntity != null) {
+                Entity veh = this.riddenEntity;
+                this.riddenEntity = null;
+                if (veh instanceof MinecartEntity rc) {
+                    rc.passengerEid = -1;
+                    rc.throttle = 0;
+                    rc.speed = 0.0;
+                    broadcastSetPassengers(rc.id, new int[0]);
+                } else if (veh instanceof BoatEntity boat) {
+                    boat.dismount();
+                    broadcastSetPassengers(boat.id, new int[0]);
+                } else if (veh instanceof MobEntity mob) {
+                    mob.passengerEid = -1;
+                    broadcastSetPassengers(mob.id, new int[0]);
+                }
+            }
+
+            // 1. 仅未被同 UUID 后继连接替换时才保存位置与数据，防止旧连接覆盖新状态
+            if (!this.replaced) {
+                if (data != null) { data.x = x; data.y = y; data.z = z; }
+                savePlayerData();
+                // 末影箱立即落盘并释放内存(不必等 100 tick 周期刷新)
+                ContainerStore.saveEnderChestOnLogout(this.uuid);
+            }
             // 成就系统：清理内存态 (P12)
             AdvancementManager.onLogout(this.uuid);
 
-            // 2. 先从 players Map 中移除自己（用原子操作防止并发修改）
-            NetworkHandler removed = players.remove(this.uuid);
-            if (removed == null) {
-                // Already removed by another thread — skip
-                super.channelInactive(ctx);
+            // 2. 精确按 (uuid, this) 移除，绝不误删同一 UUID 的新连接
+            boolean removedSelf = players.remove(this.uuid, this);
+            if (!removedSelf) {
+                if (ctx != null) super.channelInactive(ctx);
                 return;
             }
             System.out.println("[网络] 玩家 " + username + " 退出，在线: " + players.size());
@@ -823,14 +1003,6 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (fishingBobberEid >= 0) {
                 EntityManager.removeEntity(fishingBobberEid);
                 fishingBobberEid = -1;
-            }
-
-            // 清理骑乘状态(若有), 避免矿车残留乘客引用
-            if (this.riddenEntity instanceof MinecartEntity rc) {
-                rc.passengerEid = -1;
-                rc.throttle = 0;
-                rc.speed = 0.0;
-                this.riddenEntity = null;
             }
 
             // 清理共享容器观察者, 避免泄漏
@@ -856,7 +1028,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 h.sendPacket(h.ctx, 0x4b, pb -> { pb.writeVarInt(1); pb.writeVarInt(this.eid); });
             }
         }
-        super.channelInactive(ctx);
+        if (ctx != null) super.channelInactive(ctx);
     }
 
     // =========================================================================
@@ -915,8 +1087,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             } else if (ServerConfig.uuidFix) {
                 MojangProfileService.lookup(username).thenAccept(opt -> ctx.executor().execute(() -> {
                     if (state != ConnectionState.LOGIN) return;
-                    if (opt.isPresent()) {
-                        MojangProfileService.ResolvedProfile profile = opt.get();
+                    java.util.Optional<MojangProfileService.ResolvedProfile> chosen =
+                        opt.isPresent() ? opt : MojangProfileService.cachedProfile(username);
+                    if (chosen.isPresent()) {
+                        MojangProfileService.ResolvedProfile profile = chosen.get();
                         this.uuid = profile.uuid();
                         this.username = profile.name();
                         this.profileProperties = profile.properties();
@@ -993,11 +1167,23 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             sendLoginDisconnect(ctx, "你不在服务器白名单中");
             return;
         }
+        java.net.InetAddress inetAddr = ctx.channel().remoteAddress() instanceof java.net.InetSocketAddress isa
+                ? isa.getAddress() : null;
+        var preLogin = EVENTS.fire(new com.CharunCore.server.plugin.event.events.AsyncPlayerPreLoginEvent(
+                username, inetAddr, uuid));
+        if (preLogin.getLoginResult() != com.CharunCore.server.plugin.event.events.AsyncPlayerPreLoginEvent.Result.ALLOWED) {
+            sendLoginDisconnect(ctx, preLogin.getKickMessage().isEmpty() ? "连接被插件拒绝" : preLogin.getKickMessage());
+            return;
+        }
         NetworkHandler existing = players.get(uuid);
-        if (existing != null && existing != this
-                && existing.ctx != null && existing.ctx.channel().isActive()) {
+        if (existing != null && existing != this) {
             System.out.println("[登录] " + username + " 重复登录, 踢出旧连接");
-            existing.ctx.close();
+            existing.replaced = true;
+            try { existing.dismount(); } catch (Throwable ignored) {}
+            try { existing.savePlayerData(); } catch (Throwable ignored) {}
+            if (existing.ctx != null && existing.ctx.channel().isActive()) {
+                existing.ctx.close();
+            }
         }
         int threshold = ServerConfig.compressionThreshold;
         if (threshold >= 0) {
@@ -1111,6 +1297,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         else if (id == 0x0B) { // Client Command (客户端请求操作)
             int action = in.readVarInt();
+            if (action == 1) { // 1 = Request Stats
+                StatisticsManager.sendStatsPacket(this);
+            }
             if (action == 0 && this.isDead) { // 0 = Perform Respawn
                 this.isDead = false;
                 this.health = 20.0f;
@@ -1348,6 +1537,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             double vcz = in.getBuffer().readDouble();
             float vyaw = in.getBuffer().readFloat();
             float vpitch = in.getBuffer().readFloat();
+            boolean vGround = in.getBuffer().readableBytes() > 0 && in.getBuffer().readBoolean();
             if (this.riddenEntity instanceof MinecartEntity cart) {
                 // Bug24 三轮: 1.21.2+ 矿车为 NewMinecartBehavior = 服务端权威, 客户端矿车
                 // 位置/插值完全由专用 move_minecart(0x35) 驱动, 不消费 vehicle_move 上报位置。
@@ -1357,6 +1547,21 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 if (Double.isFinite(vcx) && Double.isFinite(vcy) && Double.isFinite(vcz)
                         && Float.isFinite(vyaw) && Float.isFinite(vpitch)) {
                     cart.lastInputYaw = vyaw;
+                }
+            } else if (this.riddenEntity instanceof BoatEntity boat) {
+                // 原版船由驾驶者客户端控制物理并将坐标通过 vehicle_move 上报服务端。
+                if (validPlayerPos(vcx, vcy, vcz) && Float.isFinite(vyaw) && Float.isFinite(vpitch)) {
+                    double dx = vcx - boat.x, dy = vcy - boat.y, dz = vcz - boat.z;
+                    if (dx * dx + dy * dy + dz * dz <= 100.0) {
+                        boat.x = vcx;
+                        boat.y = vcy;
+                        boat.z = vcz;
+                        boat.yaw = vyaw;
+                        boat.pitch = vpitch;
+                        boat.onGround = vGround;
+                        boat.markClientDriven();
+                        this.syncPassengerPosition(vcx, vcy + 0.5, vcz);
+                    }
                 }
             }
         }
@@ -1452,17 +1657,17 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
         else if (id == 0x15) { // custom_payload：Identifier 通道 + 余下负载
             // 原版 `aby`(ServerboundCustomPayloadPacket) = Identifier + 原始字节。
-            // `minecraft:brand` 的负载是一个 String（客户端品牌），记下来供 F3/日志用。
             String channel = in.readString();
-            if ("minecraft:brand".equals(channel) && in.getBuffer().readableBytes() > 0) {
+            int rem = in.getBuffer().readableBytes();
+            byte[] payload = new byte[Math.max(0, rem)];
+            if (rem > 0) in.getBuffer().readBytes(payload);
+            if ("minecraft:brand".equals(channel) && payload.length > 0) {
                 try {
-                    this.clientBrand = in.readString();
-                } catch (Throwable ignored) {
-                    in.getBuffer().skipBytes(in.getBuffer().readableBytes());
-                }
-            } else if (in.getBuffer().readableBytes() > 0) {
-                in.getBuffer().skipBytes(in.getBuffer().readableBytes());
+                    io.netty.buffer.ByteBuf tmp = io.netty.buffer.Unpooled.wrappedBuffer(payload);
+                    this.clientBrand = new com.CharunCore.server.network.protocol.PacketBuffer(tmp).readString();
+                } catch (Throwable ignored) {}
             }
+            Server.get().getMessenger().dispatchIncoming(this, channel, payload);
         }
         else if (id == 0x02) { // bundle_item_selected：varint 槽位
             in.readVarInt();
@@ -1567,7 +1772,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             int targetEid = in.readVarInt();
             int type = in.readVarInt();
             if (type == 2) { in.getBuffer().skipBytes(12); }
-            if (type == 0 || type == 2) { in.readVarInt(); }
+            int interactHand = (type == 0 || type == 2) ? in.readVarInt() : 0;
             // 原版 `Player.isSecondaryUseActive()`（潜行右键）；原先读掉就丢，
             // 导致"拴绳解开不了""坐骑箱子打不开"（二者都靠这个标志）。
             boolean secondary = in.getBuffer().readBoolean();
@@ -1587,13 +1792,27 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     boat.breakBoat();
                     return;
                 }
-                // 物品展示框: 原版一下左键即连同内含物品一起打掉。
-                // 此前 attackMob 只接受 LivingEntity -> 展示框完全无法交互,
-                // 末地船鞘翅(挂在展示框上)拿不到。
+                // 物品展示框: 原版左键先弹出框内物品(保留空框), 空框左键才打掉框本身
                 if (atkT instanceof ItemFrameEntity frame) {
-                    frame.dropWithFrame();
-                    sendSoundAt("minecraft:entity.item_frame.break",
-                        frame.x, frame.y, frame.z, 1.0f, 1.0f);
+                    if (frame.fixed) return;
+                    if (frame.itemId > 0) {
+                        if (gameMode != 1) {
+                            EntityManager.spawnItemDrop(frame.x, frame.y, frame.z,
+                                frame.itemId, frame.itemCount, frame.itemMeta());
+                        }
+                        frame.frameRotation = 0;
+                        frame.setItem(0, 0);
+                        sendSoundAt("minecraft:entity.item_frame.remove_item",
+                            frame.x, frame.y, frame.z, 1.0f, 1.0f);
+                    } else {
+                        if (gameMode == 1) {
+                            frame.remove();
+                        } else {
+                            frame.dropWithFrame();
+                        }
+                        sendSoundAt("minecraft:entity.item_frame.break",
+                            frame.x, frame.y, frame.z, 1.0f, 1.0f);
+                    }
                     return;
                 }
 
@@ -1721,38 +1940,33 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     if (this.riddenEntity == null) tryMountBoat(boat);
                     return;
                 }
-                // 右键展示框: 同类物品→旋转; 异类/空框→放入并把原有物品掉出; 空手→取出原有物品。
-                // 固定框(fixed, 地图房用)不可改动 —— 原版规则。
+                // 右键展示框(忽略 type=2 INTERACT_AT 防双触发):
+                // 框内已有物品 → 任意手(含空手)旋转 +1(原版 ItemFrame.interact);
+                // 空框 + 手持物品 → 放入 1 个。固定框(fixed)不可改动。
                 if (t instanceof ItemFrameEntity frame) {
-                    int fSlot = 36 + heldItemSlot;
-                    int fHeld = data.inventoryIds[fSlot];
+                    if (type == 2) return;
                     if (frame.fixed) return;
-                    if (fHeld <= 0) {
-                        // 空手: 取出框内物品(原版为掉落) —— 组件随掉落物保留,
-                        // 否则框里的附魔书/成书取出来就褪成白板书
-                        if (frame.itemId > 0) {
-                            EntityManager.spawnItemDrop(frame.x, frame.y, frame.z,
-                                frame.itemId, frame.itemCount, frame.itemMeta());
-                            frame.setItem(0, 0);
-                        }
-                        return;
-                    }
-                    if (frame.itemId > 0 && frame.itemId == fHeld) {
+                    if (frame.itemId > 0) {
+                        if (interactHand != 0) return;
                         frame.frameRotation = (frame.frameRotation + 1) % 8;
                         frame.syncItemMetadata();
+                        sendSoundAt("minecraft:entity.item_frame.rotate_item",
+                            frame.x, frame.y, frame.z, 1.0f, 1.0f);
                         return;
                     }
-                    if (frame.itemId > 0) {
-                        EntityManager.spawnItemDrop(frame.x, frame.y, frame.z,
-                            frame.itemId, frame.itemCount, frame.itemMeta());
-                    }
+                    int fSlot = interactHand == 1 ? 45 : (36 + heldItemSlot);
+                    int fHeld = data.inventoryIds[fSlot];
+                    if (fHeld <= 0) return;
                     // 放入: 组件从手持槽快照(附魔/改名/书页随物品进框)
                     frame.setItem(fHeld, 1, playerSlotMeta(fSlot));
+                    sendSoundAt("minecraft:entity.item_frame.add_item",
+                        frame.x, frame.y, frame.z, 1.0f, 1.0f);
                     if (gameMode == 0 || gameMode == 2) {
                         data.inventoryCounts[fSlot]--;
                         if (data.inventoryCounts[fSlot] <= 0) {
                             data.inventoryIds[fSlot] = 0;
                             data.inventoryCounts[fSlot] = 0;
+                            writePlayerSlotMeta(fSlot, null);
                         }
                         sendSlotUpdate(0, fSlot);
                     }
@@ -2010,16 +2224,31 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
             else if (status == 6) { // SWAP_ITEM_WITH_OFFHAND
                 int main = 36 + heldItemSlot;
-                int tmpId = data.inventoryIds[main];
-                int tmpCt = data.inventoryCounts[main];
-                ItemMeta tmpMeta = playerSlotMeta(main);
-                ItemMeta offMeta = playerSlotMeta(45);
-                data.inventoryIds[main] = data.inventoryIds[45];
-                data.inventoryCounts[main] = data.inventoryCounts[45];
-                writePlayerSlotMeta(main, offMeta);
-                data.inventoryIds[45] = tmpId;
-                data.inventoryCounts[45] = tmpCt;
-                writePlayerSlotMeta(45, tmpMeta);
+                var curMain = com.CharunCore.server.plugin.api.ItemStackBuilder.fromPlayerSlot(data, main);
+                var curOff = com.CharunCore.server.plugin.api.ItemStackBuilder.fromPlayerSlot(data, 45);
+                var swapEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerSwapHandItemsEvent(
+                        this, curMain, curOff));
+                if (swapEvt.isCancelled()) {
+                    sendInventoryUpdate();
+                    return;
+                }
+                if (swapEvt.getMainHandItem() != curMain || swapEvt.getOffHandItem() != curOff) {
+                    com.CharunCore.server.plugin.api.ItemStackBuilder.writeToPlayerSlot(
+                            data, main, swapEvt.getOffHandItem() != null ? swapEvt.getOffHandItem() : new com.CharunCore.server.plugin.api.ItemStack(0, 0));
+                    com.CharunCore.server.plugin.api.ItemStackBuilder.writeToPlayerSlot(
+                            data, 45, swapEvt.getMainHandItem() != null ? swapEvt.getMainHandItem() : new com.CharunCore.server.plugin.api.ItemStack(0, 0));
+                } else {
+                    int tmpId = data.inventoryIds[main];
+                    int tmpCt = data.inventoryCounts[main];
+                    ItemMeta tmpMeta = playerSlotMeta(main);
+                    ItemMeta offMeta = playerSlotMeta(45);
+                    data.inventoryIds[main] = data.inventoryIds[45];
+                    data.inventoryCounts[main] = data.inventoryCounts[45];
+                    writePlayerSlotMeta(main, offMeta);
+                    data.inventoryIds[45] = tmpId;
+                    data.inventoryCounts[45] = tmpCt;
+                    writePlayerSlotMeta(45, tmpMeta);
+                }
                 sendInventoryUpdate();
             }
             // status=1 = 取消挖掘 → 清理挖掘计时
@@ -2222,6 +2451,14 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             // 水桶：点击任何位置放置水源
             if ("water_bucket".equals(heldName)) {
                 int[] fp = faceOffset(pos, face);
+                var bucketEmptyEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerBucketEmptyEvent(
+                        this, fp[0], fp[1], fp[2], "water_bucket"));
+                if (bucketEmptyEvt.isCancelled()) {
+                    broadcastBlockChange(this.currentDim, fp[0], fp[1], fp[2],
+                            WorldManager.getBlockState(this.currentDim, fp[0], fp[1], fp[2]));
+                    sendSlotUpdate(0, useSlot);
+                    return;
+                }
                 // ultraWarm 维度(下界)不能放置水: 水会立刻蒸发并冒烟。
                 // 曾完全没有检查 -> 下界可以随意造水池/浇灭岩浆, DimensionType.ultraWarm 形同虚设。
                 if (this.currentDim.ultraWarm) {
@@ -2254,9 +2491,17 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 String clickedName = BlockStateHelper.getName(targetStateId);
                 if ("water".equals(clickedName)
                         && "0".equals(BlockStateHelper.getProp(targetStateId, "level"))) {
+                    var fillEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerBucketFillEvent(
+                            this, pos[0], pos[1], pos[2], "water_bucket"));
+                    if (fillEvt.isCancelled()) {
+                        broadcastBlockChange(this.currentDim, pos[0], pos[1], pos[2], targetStateId);
+                        sendSlotUpdate(0, useSlot);
+                        return;
+                    }
                     WorldManager.setBlock(this.currentDim,pos[0], pos[1], pos[2], 0);
                     broadcastBlockChange(this.currentDim, pos[0], pos[1], pos[2], 0);
                     int wbId = BlockManager.getItemIdByName("water_bucket");
+                    AdvancementManager.onFilledBucket(this, "water_bucket");
                     if (gameMode == 0) {
                         int slotW = useSlot;
                         data.inventoryIds[slotW] = wbId;
@@ -2268,9 +2513,17 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 }
                 if ("lava".equals(clickedName)
                         && "0".equals(BlockStateHelper.getProp(targetStateId, "level"))) {
+                    var fillEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerBucketFillEvent(
+                            this, pos[0], pos[1], pos[2], "lava_bucket"));
+                    if (fillEvt.isCancelled()) {
+                        broadcastBlockChange(this.currentDim, pos[0], pos[1], pos[2], targetStateId);
+                        sendSlotUpdate(0, useSlot);
+                        return;
+                    }
                     WorldManager.setBlock(this.currentDim,pos[0], pos[1], pos[2], 0);
                     broadcastBlockChange(this.currentDim, pos[0], pos[1], pos[2], 0);
                     int lbId = BlockManager.getItemIdByName("lava_bucket");
+                    AdvancementManager.onFilledBucket(this, "lava_bucket");
                     if (gameMode == 0) {
                         int slotL = useSlot;
                         data.inventoryIds[slotL] = lbId;
@@ -2285,6 +2538,14 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             // lava bucket
             if ("lava_bucket".equals(heldName)) {
                 int[] fp = faceOffset(pos, face);
+                var bucketEmptyEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerBucketEmptyEvent(
+                        this, fp[0], fp[1], fp[2], "lava_bucket"));
+                if (bucketEmptyEvt.isCancelled()) {
+                    broadcastBlockChange(this.currentDim, fp[0], fp[1], fp[2],
+                            WorldManager.getBlockState(this.currentDim, fp[0], fp[1], fp[2]));
+                    sendSlotUpdate(0, useSlot);
+                    return;
+                }
                 int lavaState = BlockStateHelper.getDefault("lava");
                 WorldManager.setBlock(this.currentDim,fp[0], fp[1], fp[2], lavaState);
                 broadcastBlockChange(this.currentDim, fp[0], fp[1], fp[2], lavaState);
@@ -2301,11 +2562,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
 
             // ── 船：在水面或地面上生成船实体 ─────────────────
-            if (heldName != null && heldName.endsWith("_boat")) {
+            if (isBoatItem(heldName)) {
                 int[] fp = faceOffset(pos, face);
                 double bx = fp[0] + 0.5;
                 double bz = fp[2] + 0.5;
-                double by = fp[1] + 1.0;
+                double by = fp[1];
                 int wState = WorldManager.getBlockState(this.currentDim, fp[0], fp[1], fp[2]);
                 String wName = BlockStateHelper.getName(wState);
                 if ("water".equals(wName)) {
@@ -2315,24 +2576,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                         if (!"water".equals(BlockStateHelper.getName(above))) break;
                         wy++;
                     }
-                    by = wy + 0.05;
+                    by = wy + 0.875;
                 }
-                // ★【#62】真船实体（原来只放了个裸 Entity：没浮力/没划桨/不能骑）
-                BoatEntity boat =
-                    new BoatEntity(
-                        EntityManager.allocateId(), heldName, bx, by, bz);
-                boat.dim = this.currentDim;
-                boat.yaw = this.yaw;
-                EntityManager.addEntity(boat);
-                if (gameMode == 0) {
-                    int slot = useSlot;
-                    data.inventoryCounts[slot]--;
-                    if (data.inventoryCounts[slot] <= 0) {
-                        data.inventoryIds[slot] = 0;
-                        data.inventoryCounts[slot] = 0;
-                    }
-                    sendSlotUpdate(0, slot);
-                }
+                spawnPlacedBoat(heldName, bx, by, bz, useSlot, true);
                 return;
             }
 
@@ -2416,6 +2662,29 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                         mobName, fp[0] + 0.5, fp[1] + 1.0, fp[2] + 0.5);
                 mob.dim = this.currentDim;
                 EntityManager.addEntity(mob);
+                if (gameMode == 0) {
+                    int slot = useSlot;
+                    data.inventoryCounts[slot]--;
+                    if (data.inventoryCounts[slot] <= 0) {
+                        data.inventoryIds[slot] = 0;
+                        data.inventoryCounts[slot] = 0;
+                    }
+                    sendSlotUpdate(0, slot);
+                }
+                return;
+            }
+
+            // ── 物品展示框(普通/荧光)：放置在点击面上 ─────────────────────
+            if (heldName != null && (heldName.equals("item_frame") || heldName.equals("glow_item_frame"))) {
+                int[] fp = faceOffset(pos, face);
+                ItemFrameEntity frame = new ItemFrameEntity(
+                    EntityManager.allocateId(),
+                    fp[0] + 0.5, fp[1] + 0.5, fp[2] + 0.5, face);
+                frame.dim = this.currentDim;
+                frame.typeName = heldName;
+                EntityManager.addEntity(frame);
+                sendSoundAt("minecraft:entity.item_frame.place",
+                    frame.x, frame.y, frame.z, 1.0f, 1.0f);
                 if (gameMode == 0) {
                     int slot = useSlot;
                     data.inventoryCounts[slot]--;
@@ -2689,6 +2958,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             // 成就系统：放置方块事件 (P12)
             AdvancementManager.onBlockPlace(this, blockName);
             StatisticsManager.add(this, "used", blockName, 1);
+            if (!blockName.endsWith("_wool") && !blockName.endsWith("_carpet")) {
+                com.CharunCore.server.world.TrialAndSculkSystem.emitVibration(
+                        this.currentDim, pp[0] + 0.5, pp[1], pp[2] + 0.5, 13, this);
+            }
             // 关键修复: setBlock 后红石引擎可能已更新该方块状态(红石粉自动连线/充能、红石灯点亮等),
             // 必须重读实际状态再广播。原用放置前的 placeStateId 广播 -> 客户端显示未连接/未激活的旧状态,
             // 直到重进游戏才正确(用户报"新放红石粉不连线/红石灯不亮, 重进就好"的根因)。
@@ -2727,6 +3000,12 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 // 生存与创造一致（创造不额外扣物品，互换本身就正确）。
                 // 非盔甲返回 false，自然落到下面的其它物品分支。
                 if (equipArmorFromHand(slot)) return;
+
+                // 对着水面右键放船（客户端对流体发 use_item 0x40，不发 use_item_on）
+                if (isBoatItem(itemName)) {
+                    tryPlaceBoatFromLook(itemName, slot);
+                    return;
+                }
 
                 if ("ender_eye".equals(itemName) || "eye_of_ender".equals(itemName)) {
                     throwEyeOfEnder();
@@ -2780,6 +3059,30 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     if (gameMode == 0) {
                         data.inventoryCounts[slot]--;
                         if (data.inventoryCounts[slot] <= 0) data.inventoryIds[slot] = 0;
+                        sendSlotUpdate(0, slot);
+                    }
+                    return;
+                }
+                if ("wind_charge".equals(itemName)) {
+                    throwWindCharge();
+                    if (gameMode == 0) {
+                        data.inventoryCounts[slot]--;
+                        if (data.inventoryCounts[slot] <= 0) data.inventoryIds[slot] = 0;
+                        sendSlotUpdate(0, slot);
+                    }
+                    return;
+                }
+                if ("egg".equals(itemName)) {
+                    var eggEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerEggThrowEvent(this));
+                    if (!eggEvt.isCancelled()) {
+                        if (java.util.concurrent.ThreadLocalRandom.current().nextInt(8) == 0) {
+                            MobEntity chick = new MobEntity(EntityManager.allocateId(), "chicken", this.x, this.y + 0.5, this.z);
+                            chick.dim = this.currentDim;
+                            chick.baby = true;
+                            EntityManager.addEntity(chick);
+                        }
+                        if (gameMode == 0) consumeOneInSlot(slot);
+                    } else {
                         sendSlotUpdate(0, slot);
                     }
                     return;
@@ -3050,6 +3353,38 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     this, windowId, slotNum, clickTypeId, buttonNum));
             if (invClickEvent.isCancelled()) return;
 
+            var pluginInv = openPluginMenus.get(windowId);
+            if (pluginInv != null) {
+                var ct = switch (clickTypeId) {
+                    case 1 -> com.CharunCore.server.plugin.api.InventoryClickContext.ClickType.QUICK_MOVE;
+                    case 2 -> com.CharunCore.server.plugin.api.InventoryClickContext.ClickType.SWAP;
+                    case 3 -> com.CharunCore.server.plugin.api.InventoryClickContext.ClickType.CLONE;
+                    case 4 -> com.CharunCore.server.plugin.api.InventoryClickContext.ClickType.THROW;
+                    case 5 -> com.CharunCore.server.plugin.api.InventoryClickContext.ClickType.QUICK_CRAFT;
+                    case 6 -> com.CharunCore.server.plugin.api.InventoryClickContext.ClickType.DOUBLE_CLICK;
+                    default -> buttonNum == 1
+                            ? com.CharunCore.server.plugin.api.InventoryClickContext.ClickType.PICKUP_HALF
+                            : com.CharunCore.server.plugin.api.InventoryClickContext.ClickType.PICKUP;
+                };
+                com.CharunCore.server.plugin.api.InventoryClickContext pc =
+                        new com.CharunCore.server.plugin.api.InventoryClickContext(
+                                this, pluginInv, slotNum, buttonNum, ct);
+                pluginInv.dispatchClick(pc);
+                if (!openPluginMenus.containsKey(windowId)) {
+                    sendCarriedItem();
+                    return;
+                }
+                if (pc.isCancelled()) {
+                    sendPluginMenuContent(windowId, pluginInv);
+                    sendCarriedItem();
+                    return;
+                }
+                if (pc.isHandled()) {
+                    sendPluginMenuContent(windowId, pluginInv);
+                    return;
+                }
+            }
+
             switch (clickTypeId) {
                 case 0 -> handleContainerClick(windowId, slotNum, buttonNum);
                 case 1 -> handleShiftClick(windowId, slotNum);
@@ -3065,185 +3400,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         // ── CLOSE WINDOW ─────────────────────────────────────────────────────
         else if (id == 0x12) { // close_window (serverbound)
             int closedWindowId = in.getBuffer().readByte();
-            EVENTS.fire(new InventoryCloseEvent(this, closedWindowId));
-            // Bug43 修复: 关闭玩家背包时, 2x2 合成格(窗口0槽1-4)里的物品必须退回背包。
-            // 这些槽不参与 .dat 持久化(原版语义: 关闭即返还), 曾直接遗留在数组里,
-            // 重进游戏后物品"消失"(实际是存进永不读回的槽位)。
-            if (closedWindowId == 0) {
-                for (int s = 1; s <= 4; s++) {
-                    int gid = data.inventoryIds[s], gcnt = data.inventoryCounts[s];
-                    if (gid > 0 && gcnt > 0) {
-                        ItemMeta gm = playerSlotMeta(s);
-                        // ★ 传 ItemMeta 本体: 7 参重载会丢 lore/unbreakable/glint/书页
-                        int got = pickupItemCount(gid, gcnt, gm);
-                        if (got < gcnt) dropItemInFront(gid, gcnt - got, gm);
-                        data.inventoryIds[s] = 0;
-                        data.inventoryCounts[s] = 0;
-                        writePlayerSlotMeta(s, null);
-                    }
-                }
-                sendInventoryUpdate();
-            }
-            String[] leftoverGrid = openCraftingGrids.remove(closedWindowId);
-            int[] leftoverCounts = openCraftingCounts.remove(closedWindowId);
-            ItemMeta[] leftoverMetas = openGridMetas.remove(closedWindowId);
-            if (leftoverGrid != null) {
-                for (int gi = 0; gi < 9; gi++) {
-                    if (leftoverGrid[gi] != null) {
-                        int lid = BlockManager.getItemIdByName(leftoverGrid[gi]);
-                        int lc = (leftoverCounts != null && leftoverCounts[gi] > 0) ? leftoverCounts[gi] : 1;
-                        if (lid > 0) {
-                            // Bug4/33: 网格原料的组件(放入附魔/改名物品)退回时不丢
-                            ItemMeta gm = leftoverMetas != null && gi < leftoverMetas.length
-                                    && leftoverMetas[gi] != null ? leftoverMetas[gi] : ItemMeta.EMPTY;
-                            // ★ 传 ItemMeta 本体(书页/lore/发光不丢)
-                            int got = pickupItemCount(lid, lc, gm);
-                            if (got < lc) dropItemInFront(lid, lc - got, gm);
-                        }
-                        leftoverGrid[gi] = null;
-                    }
-                }
-            }
-            com.CharunCore.server.plugin.api.Inventory closedPlugin = openPluginMenus.remove(closedWindowId);
-            if (closedPlugin != null) firePluginMenuClose(closedWindowId, closedPlugin);
-            ContainerStore.Pos closedChest = openChests.remove(closedWindowId);
-            if (closedChest != null) {
-                ContainerStore.decrementViewers(closedChest); // P9-B2 陷阱箱查看者计数
-                persistChest(closedChest);
-                // 关闭箱盖动画: block_event action=1 param=0 (open=false)
-                sendChestBlockEvent(closedChest, false);
-                java.util.Set<NetworkHandler> obs = chestObservers.get(closedChest);
-                if (obs != null) { obs.remove(this); if (obs.isEmpty()) chestObservers.remove(closedChest); }
-            }
-            // Bug51: 大箱子另一半同步关闭
-            ContainerStore.Pos closedPartner = openChestPartners.remove(closedWindowId);
-            if (closedPartner != null) {
-                ContainerStore.decrementViewers(closedPartner);
-                persistChest(closedPartner);
-                sendChestBlockEvent(closedPartner, false);
-                java.util.Set<NetworkHandler> pobs = chestObservers.get(closedPartner);
-                if (pobs != null) { pobs.remove(this); if (pobs.isEmpty()) chestObservers.remove(closedPartner); }
-            }
-            openEnderChests.remove(closedWindowId);
-            openFurnaces.remove(closedWindowId);
-            openHoppers.remove(closedWindowId);
-            ContainerStore.Pos closedDispenser = openDispensers.remove(closedWindowId);
-            if (closedDispenser != null) ContainerStore.persistDispenser(closedDispenser);
-            // #50: 锻造台关闭退回三输入槽(模板/底材/附加), 结果槽不退(原版 SmithingMenu.removed)。
-            ContainerStore.Pos closedSmithing = openSmithing.remove(closedWindowId);
-            if (closedSmithing != null) {
-                ContainerStore.SmithingData sd = ContainerStore.peekSmithing(closedSmithing);
-                if (sd != null) {
-                    for (int i = 0; i < 3; i++) {
-                        returnSlotToPlayer(sd.slots[i * 2], sd.slots[i * 2 + 1], contMeta(sd.meta, i));
-                        sd.slots[i * 2] = 0;
-                        sd.slots[i * 2 + 1] = 0;
-                    }
-                    sd.version++;
-                    ContainerStore.removeSmithing(closedSmithing);
-                }
-            }
-            // #50: 附魔台关闭退回物品+青金石(原版 EnchantmentMenu.removed)。
-            ContainerStore.Pos closedEnch = openEnchanting.remove(closedWindowId);
-            if (closedEnch != null) {
-                ContainerStore.EnchantingData ed = ContainerStore.peekEnchanting(closedEnch);
-                if (ed != null) {
-                    returnSlotToPlayer(ed.slots[0], ed.slots[1], contMeta(ed.meta, 0));
-                    returnSlotToPlayer(ed.slots[2], ed.slots[3], contMeta(ed.meta, 1));
-                    ed.slots[0] = 0; ed.slots[1] = 0; ed.slots[2] = 0; ed.slots[3] = 0;
-                    ed.version++;
-                    ContainerStore.removeEnchanting(closedEnch);
-                }
-            }
-            // #7: 关闭铁砧菜单时, 把仍留在铁砧里的输入物品退回玩家背包(原版 AnvilMenu.removed)。
-            // #4 修复: 只退回两个输入槽(0/1); 派生输出槽(2)不是玩家真正放入的物品, 曾一并退回
-            // -> 两根铁剑放进去后再按 esc, 背包里多出第三根(输出)铁剑。
-            ContainerStore.Pos closedAnvil = openAnvil.remove(closedWindowId);
-            if (closedAnvil != null) {
-                ContainerStore.AnvilData ad = ContainerStore.anvil(closedAnvil);
-                for (int i = 0; i < 2; i++) {
-                    int itId = ad.slots[i * 2], cnt = ad.slots[i * 2 + 1];
-                    if (itId > 0 && cnt > 0) {
-                        // 注意: 此时窗口已从 openAnvil 移除, 直接读 AnvilData 字段
-                        ItemMeta am = i == 0
-                                ? ItemMeta.of(ad.leftEnchants, ad.leftPotion, ad.leftName, ad.leftDamage, -1, -1)
-                                : ItemMeta.of(ad.rightEnchants, ad.rightPotion, ad.rightName, ad.rightDamage, -1, -1);
-                        // 关窗退回时书页不能丢(与 readSlotMeta 铁砧分支同一语义)
-                        String[] pg = i == 0 ? ad.leftPages : ad.rightPages;
-                        String bt = i == 0 ? ad.leftBookTitle : ad.rightBookTitle;
-                        String ba = i == 0 ? ad.leftBookAuthor : ad.rightBookAuthor;
-                        if (pg != null || bt != null) {
-                            am = am.withBook(pg == null ? null : java.util.Arrays.asList(pg), bt, ba);
-                        }
-                        int got = pickupItemCount(itId, cnt, am);
-                        if (got < cnt) dropItemInFront(itId, cnt - got, am);
-                        ad.slots[i * 2] = 0;
-                        ad.slots[i * 2 + 1] = 0;
-                    }
-                }
-                ad.slots[4] = 0; ad.slots[5] = 0;
-                ad.leftEnchants.clear(); ad.rightEnchants.clear();
-                ad.leftDamage = 0; ad.rightDamage = 0; ad.outDamage = 0;
-                ad.leftPotion = null; ad.rightPotion = null; ad.outPotion = null;
-                ad.leftName = null; ad.rightName = null; ad.rename = "";
-                ad.version++;
-                ContainerStore.removeAnvil(closedAnvil);
-            }
-            openBrewing.remove(closedWindowId);
-            // #15 信标: 关闭时若支付物槽还有物品, 退回背包(原版 BeaconMenu.removed drop)。
-            ContainerStore.Pos closedBeacon = openBeacons.remove(closedWindowId);
-            if (closedBeacon != null) {
-                ContainerStore.BeaconData bd = ContainerStore.beacon(closedBeacon);
-                if (bd.paymentSlot[0] > 0 && bd.paymentSlot[1] > 0) {
-                    giveItem(bd.paymentSlot[0], bd.paymentSlot[1]);
-                    bd.paymentSlot[0] = 0; bd.paymentSlot[1] = 0;
-                    bd.payment = false;
-                }
-                bd.version++;
-            }
-            if (beaconWindowId == closedWindowId) beaconWindowId = -1;
-            // #29 命令方块
-            openCommandBlocks.remove(closedWindowId);
-            if (commandBlockWindowId == closedWindowId) commandBlockWindowId = -1;
-            // #50: 切石机/砂轮关闭退回输入槽(原版 StonecutterMenu/GrindstoneMenu.removed)。
-            ContainerStore.Pos closedStonecutter = openStonecutters.remove(closedWindowId);
-            if (closedStonecutter != null) {
-                ContainerStore.StonecutterData sd = ContainerStore.peekStonecutter(closedStonecutter);
-                if (sd != null) {
-                    returnSlotToPlayer(sd.slots[0], sd.slots[1], contMeta(sd.meta, 0));
-                    sd.slots[0] = 0; sd.slots[1] = 0;
-                    sd.version++;
-                    ContainerStore.removeStonecutter(closedStonecutter);
-                }
-            }
-            ContainerStore.Pos closedGrindstone = openGrindstones.remove(closedWindowId);
-            if (closedGrindstone != null) {
-                ContainerStore.GrindstoneData gd = ContainerStore.peekGrindstone(closedGrindstone);
-                if (gd != null) {
-                    returnSlotToPlayer(gd.slots[0], gd.slots[1], contMeta(gd.meta, 0));
-                    returnSlotToPlayer(gd.slots[2], gd.slots[3], contMeta(gd.meta, 1));
-                    gd.slots[0] = 0; gd.slots[1] = 0; gd.slots[2] = 0; gd.slots[3] = 0;
-                    gd.version++;
-                    ContainerStore.removeGrindstone(closedGrindstone);
-                }
-            }
-            openMerchants.remove(closedWindowId);
-            openHorses.remove(closedWindowId);
-            if (merchantWindowId == closedWindowId) merchantWindowId = -1;
-            containerSyncVersion.remove(closedWindowId);
-            if (carriedItemCount > 0) {
-                // Bug4/33: 光标物品(可能带附魔/改名/耐久)退回背包时携带组件
-                ItemMeta cm = carriedSnapshot();
-                int got = pickupItemCount(carriedItemId, carriedItemCount, cm.enchants(), cm.potion(),
-                        cm.customName(), cm.damage(), cm.trimMaterial(), cm.trimPattern());
-                if (got < carriedItemCount) dropItemInFront(carriedItemId, carriedItemCount - got, cm);
-                carriedItemId = 0;
-                carriedItemCount = 0;
-                clearCarriedMeta();
-            }
-            // 关闭任意容器后, 主动把主背包(windowId 0)整体重发给客户端,
-            // 避免熔炉/箱子交互后客户端背包视图停留在被污染的旧快照(物品看似消失/回退)。
-            sendInventoryUpdate();
+            closeWindowCleanup(closedWindowId);
         }
 
         // ── PLACE RECIPE (配方书点击填充) ─────────────────────────────────────
@@ -3388,7 +3545,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             double adz = living.z - this.z;
             if (adx * adx + ady * ady + adz * adz > 3.5 * 3.5) return;
             // 创造/旁观左键实体不造成伤害(原版 Creative/Spectator 穿透实体) —— 修复 P2-3
-            if (this.gameMode == 3 || this.gameMode == 1) return;
+            if (this.gameMode == 3) return;
             // 原版: 打不到自己驯服的宠物
             if (living instanceof MobEntity pm && pm.tamed
                     && this.uuid.equals(pm.owner)) return;
@@ -4921,11 +5078,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 if (Permissions.knows(cmd) && Permissions.requiredLevel(cmd) > lvl) continue;
                 result.add("/" + cmd);
             }
-            for (String pluginCmd : Server.get().getPluginManager()
-                    .getCommands().keySet()) {
-                if (pluginCmd.startsWith(prefix)) {
-                    result.add("/" + pluginCmd);
-                }
+            var pm = Server.get().getPluginManager();
+            var playerWrap = new com.CharunCore.server.plugin.api.Player(this);
+            for (String s : pm.dispatchTabComplete(playerWrap, text)) {
+                if (!result.contains(s)) result.add(s);
             }
             return result;
         }
@@ -4935,16 +5091,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         // 插件命令 Tab 补全
         var pluginCommand = Server.get().getPluginManager().getCommand(cmd);
         if (pluginCommand != null) {
-            try {
-                String[] args = new String[parts.length - 1];
-                System.arraycopy(parts, 1, args, 0, args.length);
-                for (String suggestion : pluginCommand.getExecutor()
-                        .onTabComplete(new com.CharunCore.server.plugin.api.Player(this), cmd, args)) {
-                    if (suggestion != null && suggestion.startsWith(partial)) {
-                        result.add(suggestion);
-                    }
-                }
-            } catch (Exception ignored) {}
+            result.addAll(Server.get().getPluginManager().dispatchTabComplete(
+                    new com.CharunCore.server.plugin.api.Player(this), text));
             return result;
         }
 
@@ -5600,8 +5748,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             // 马/驴/骡未驯服时骑上去有 1/3 概率驯服成功，否则被甩下
             if (!mob.tamed && ("horse".equals(n) || "donkey".equals(n) || "mule".equals(n))) {
                 if (java.util.concurrent.ThreadLocalRandom.current().nextInt(3) != 0) return;
+                var tameEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.EntityTameEvent(mob, this));
+                if (tameEvt.isCancelled()) return;
                 mob.tamed = true;
                 mob.owner = this.uuid;
+                AdvancementManager.onTameAnimal(this, n);
                 sendFeedback("已驯服 " + n + "！", "green");
             }
             if (mob.passengerEid >= 0) return;                 // 已有乘客
@@ -5615,6 +5766,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     sendSlotUpdate(0, held);
                 }
             }
+            var rideEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.VehicleEnterEvent(this, mob));
+            if (rideEvt.isCancelled()) return;
             this.riddenEntity = mob;
             mob.passengerEid = this.eid;
             broadcastSetPassengers(mob.id, new int[]{ this.eid });
@@ -5640,6 +5793,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         // ── ⑥ 剪：羊毛 / 哞菇蘑菇 / 雪傀儡南瓜头 ─────────────────────────
         if ("shears".equals(heldName) && "sheep".equals(n) && !mob.sheared) {
+            var shearEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerShearEntityEvent(this, mob));
+            if (shearEvt.isCancelled()) return;
             mob.sheared = true;
             int wool = BlockManager.getItemIdByName("white_wool");
             if (wool > 0) {
@@ -5654,6 +5809,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             return;
         }
         if ("shears".equals(heldName) && "mooshroom".equals(n)) {
+            var shearEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerShearEntityEvent(this, mob));
+            if (shearEvt.isCancelled()) return;
             int rm = BlockManager.getItemIdByName("red_mushroom");
             if (rm > 0) {
                 com.CharunCore.server.world.entity.EntityManager.addEntity(
@@ -5665,6 +5822,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             return;
         }
         if ("shears".equals(heldName) && "snow_golem".equals(n)) {
+            var shearEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerShearEntityEvent(this, mob));
+            if (shearEvt.isCancelled()) return;
             int cp = BlockManager.getItemIdByName("carved_pumpkin");
             if (cp > 0) {
                 com.CharunCore.server.world.entity.EntityManager.addEntity(
@@ -5753,10 +5912,13 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     if (data.inventoryCounts[pSlot] <= 0) data.inventoryIds[pSlot] = 0;
                     sendSlotUpdate(0, pSlot);
                     if (java.util.concurrent.ThreadLocalRandom.current().nextInt(3) == 0) {
+                        var tameEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.EntityTameEvent(mob, this));
+                        if (tameEvt.isCancelled()) return;
                         mob.tamed = true;
                         mob.owner = this.uuid;
                         mob.sitting = true;
                         mob.persistRequired = true;   // 驯养宠物永不 despawn
+                        AdvancementManager.onTameAnimal(this, mob.entityName);
                         sendSoundAt("minecraft:entity.cat.purr",
                             mob.x, mob.y, mob.z, 1.0f, 1.0f);
                         sendFeedback("你驯服了这只" + ("wolf".equals(n) ? "狼" : "猫"), "green");
@@ -5786,6 +5948,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
     /** 玩家骑上矿车：发送 set_passengers(0x69) 给所有玩家(含自己)。 */
     private void tryMount(MinecartEntity cart) {
+        var evt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.VehicleEnterEvent(this, cart));
+        if (evt.isCancelled()) return;
         this.riddenEntity = cart;
         cart.passengerEid = this.eid;
         cart.speed = 0.0;
@@ -5794,18 +5958,88 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         broadcastSetPassengers(cart.id, new int[]{ this.eid });
     }
 
+    private static boolean isBoatItem(String name) {
+        return name != null && (name.endsWith("_boat") || name.endsWith("_raft"));
+    }
+
+    private void tryPlaceBoatFromLook(String itemName, int slot) {
+        if (System.currentTimeMillis() - lastBoatPlaceAtMs < 150L) return;
+        double eyeY = this.y + (this.isSneaking ? 1.27 : 1.62);
+        double yawRad = Math.toRadians(this.yaw);
+        double pitchRad = Math.toRadians(this.pitch);
+        double dx = -Math.sin(yawRad) * Math.cos(pitchRad);
+        double dy = -Math.sin(pitchRad);
+        double dz =  Math.cos(yawRad) * Math.cos(pitchRad);
+        for (double dist = 0.5; dist <= 5.0; dist += 0.1) {
+            int bx = (int) Math.floor(this.x + dx * dist);
+            int by = (int) Math.floor(eyeY + dy * dist);
+            int bz = (int) Math.floor(this.z + dz * dist);
+            int st = WorldManager.getBlockState(this.currentDim, bx, by, bz);
+            String bName = BlockStateHelper.getName(st);
+            if ("water".equals(bName)) {
+                int wy = by;
+                while (wy < 319) {
+                    int above = WorldManager.getBlockState(this.currentDim, bx, wy + 1, bz);
+                    if (!"water".equals(BlockStateHelper.getName(above))) break;
+                    wy++;
+                }
+                spawnPlacedBoat(itemName, bx + 0.5, wy + 0.875, bz + 0.5, slot, false);
+                return;
+            }
+            if (!"air".equals(bName) && !"cave_air".equals(bName) && !"void_air".equals(bName)) {
+                int prevY = (int) Math.floor(eyeY + dy * (dist - 0.1));
+                int placeY = Math.max(by + 1, prevY);
+                spawnPlacedBoat(itemName, bx + 0.5, placeY, bz + 0.5, slot, false);
+                return;
+            }
+        }
+    }
+
+    private void spawnPlacedBoat(String itemName, double bx, double by, double bz, int slot, boolean fromUseItemOn) {
+        if (fromUseItemOn) lastBoatPlaceAtMs = System.currentTimeMillis();
+        BoatEntity boat = new BoatEntity(EntityManager.allocateId(), itemName, bx, by, bz);
+        boat.dim = this.currentDim;
+        boat.yaw = this.yaw;
+        EntityManager.addEntity(boat);
+        if (gameMode == 0 && slot >= 0 && slot < data.inventoryCounts.length) {
+            data.inventoryCounts[slot]--;
+            if (data.inventoryCounts[slot] <= 0) {
+                data.inventoryIds[slot] = 0;
+                data.inventoryCounts[slot] = 0;
+            }
+            sendSlotUpdate(0, slot);
+        }
+    }
+
+    /** 同步乘客玩家位置与免摔落伤害。 */
+    public void syncPassengerPosition(double px, double py, double pz) {
+        this.x = px;
+        this.y = py;
+        this.z = pz;
+        this.lastX = px;
+        this.lastY = py;
+        this.lastZ = pz;
+        this.fallDistance = 0.0f;
+    }
+
     /** ★【#62】玩家上船：与矿车同一套 set_passengers(0x69)。 */
     private void tryMountBoat(BoatEntity boat) {
+        if (boat == null || boat.dead || boat.passengerEid >= 0) return;
+        var evt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.VehicleEnterEvent(this, boat));
+        if (evt.isCancelled()) return;
         this.riddenEntity = boat;
         boat.mount(this.eid);
         broadcastSetPassengers(boat.id, new int[]{ this.eid });
     }
 
-    /** 玩家下车：发送空乘客列表并将玩家传送到矿车上方。 */
+    /** 玩家下车：发送空乘客列表并将玩家传送到载具上方。 */
     private void dismount() {
         if (this.riddenEntity == null) return;
         Entity veh = this.riddenEntity;
+        var exitEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.VehicleExitEvent(this, veh));
+        if (exitEvt.isCancelled()) return;
         this.riddenEntity = null;
+        this.fallDistance = 0.0f;
         double up = 1.0;
         if (veh instanceof MinecartEntity cart) {
             cart.passengerEid = -1;
@@ -5873,6 +6107,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
         if (vehicle instanceof MobEntity mob) {
             if (mob.passengerEid >= 0) return false;
+            var evt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.VehicleEnterEvent(this, mob));
+            if (evt.isCancelled()) return false;
             this.riddenEntity = mob;
             mob.passengerEid = this.eid;
             broadcastSetPassengers(mob.id, new int[]{ this.eid });
@@ -6296,9 +6532,28 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
     /** 动作栏 (0x55 set_action_bar_text)。 */
     public void sendActionBar(String message) {
+        if (ctx == null || message == null) return;
         org.cloudburstmc.nbt.NbtMap comp = org.cloudburstmc.nbt.NbtMap.builder()
                 .putString("text", message).build();
         sendPacket(ctx, 0x55, pb -> pb.writeAnonymousNbt(comp));
+    }
+
+    /** 向同维度在线玩家广播动作栏提示 (#5)。 */
+    public void broadcastActionBar(String message) {
+        if (message == null) return;
+        for (NetworkHandler p : players.values()) {
+            if (p != null && p.currentDim == this.currentDim) p.sendActionBar(message);
+        }
+    }
+
+    /** 酿造完成通知打开界面的玩家触发 brewed_potion 进度。 */
+    public static void notifyBrewingComplete(ContainerStore.Pos pos) {
+        if (pos == null) return;
+        for (NetworkHandler p : players.values()) {
+            if (p != null && p.openBrewing.containsValue(pos)) {
+                AdvancementManager.onBrewedPotion(p);
+            }
+        }
     }
 
     private static final java.util.Map<String, Integer> PARTICLE_IDS = new java.util.HashMap<>();
@@ -6642,7 +6897,6 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
         if (hasUnbreak) {
             pb.writeVarInt(4);
-            pb.writeAnonymousNbt(org.cloudburstmc.nbt.NbtMap.builder().build());
         }
         if (hasName) {
             pb.writeVarInt(6);
@@ -7079,22 +7333,29 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         });
     }
 
-    /** 向同一 Pos 容器的其他观察者广播共享槽位(0-26)更新(多人同箱实时同步)。 */
+    /** 向同一 Pos 容器的其他观察者广播共享槽位更新(多人同箱/大箱双半块实时同步)。 */
     private void broadcastChestSlot(ContainerStore.Pos pos, int slot, int itemId, int itemCount) {
         java.util.Set<NetworkHandler> obs = chestObservers.get(pos);
         if (obs == null) return;
         for (NetworkHandler h : obs) {
             if (h == this || h.ctx == null) continue;
             int hw = -1;
+            int sendSlot = slot;
             for (java.util.Map.Entry<Integer, ContainerStore.Pos> e : h.openChests.entrySet()) {
                 if (e.getValue().equals(pos)) { hw = e.getKey(); break; }
             }
+            if (hw < 0) {
+                for (java.util.Map.Entry<Integer, ContainerStore.Pos> e : h.openChestPartners.entrySet()) {
+                    if (e.getValue().equals(pos)) { hw = e.getKey(); sendSlot = 27 + slot; break; }
+                }
+            }
             if (hw < 0) continue;
             final int fhw = hw;
+            final int fslot = sendSlot;
             h.sendPacket(h.ctx, 0x14, pb -> {
                 pb.writeVarInt(fhw);
                 pb.writeVarInt(0);
-                pb.writeShort(slot);
+                pb.writeShort(fslot);
                 writeChestSlot(pb, ContainerStore.chest(pos), slot);
             });
         }
@@ -7110,6 +7371,11 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             boolean isHopper = false;
             for (java.util.Map.Entry<Integer, ContainerStore.Pos> e : h.openChests.entrySet()) {
                 if (e.getValue().equals(pos)) { hw = e.getKey(); break; }
+            }
+            if (hw < 0) {
+                for (java.util.Map.Entry<Integer, ContainerStore.Pos> e : h.openChestPartners.entrySet()) {
+                    if (e.getValue().equals(pos)) { hw = e.getKey(); break; }
+                }
             }
             if (hw < 0) {
                 for (java.util.Map.Entry<Integer, ContainerStore.Pos> e : h.openHoppers.entrySet()) {
@@ -7131,11 +7397,18 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     h.writeCarriedSlot(pb);
                 });
             } else {
-                ContainerStore.ChestData cd = ContainerStore.chest(pos);
-                int[] contents = h.getChestContents(fhw);
+                ContainerStore.Pos firstPos = h.openChests.get(fhw);
+                ContainerStore.Pos secondPos = h.openChestPartners.get(fhw);
+                if (firstPos == null) continue;
+                ContainerStore.ChestData cd = ContainerStore.chest(firstPos);
+                ContainerStore.ChestData pd = secondPos != null ? ContainerStore.chest(secondPos) : null;
+                int totalSlots = (pd != null ? 54 : 27) + 36;
                 h.sendPacket(h.ctx, 0x12, pb -> {
-                    pb.writeVarInt(fhw); pb.writeVarInt(0); pb.writeVarInt(27 + 36);
+                    pb.writeVarInt(fhw); pb.writeVarInt(0); pb.writeVarInt(totalSlots);
                     for (int i = 0; i < 27; i++) h.writeChestSlot(pb, cd, i);
+                    if (pd != null) {
+                        for (int i = 0; i < 27; i++) h.writeChestSlot(pb, pd, i);
+                    }
                     for (int ps = 9; ps <= 44; ps++) h.writePlayerSlot(pb, ps);
                     h.writeCarriedSlot(pb);
                 });
@@ -9161,25 +9434,6 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private void handleContainerClick(int windowId, int slot, int button) {
         if (slot < 0) return;
 
-        var pluginInv0 = openPluginMenus.get(windowId);
-        if (pluginInv0 != null) {
-            com.CharunCore.server.plugin.api.InventoryClickContext pc =
-                    new com.CharunCore.server.plugin.api.InventoryClickContext(
-                            this, pluginInv0, slot, button,
-                            button == 1 ? com.CharunCore.server.plugin.api.InventoryClickContext.ClickType.PICKUP_HALF
-                                    : com.CharunCore.server.plugin.api.InventoryClickContext.ClickType.PICKUP);
-            pluginInv0.dispatchClick(pc);
-            if (pc.isCancelled()) {
-                sendPluginMenuContent(windowId, pluginInv0);
-                sendCarriedItem();
-                return;
-            }
-            if (pc.isHandled()) {
-                sendPluginMenuContent(windowId, pluginInv0);
-                return;
-            }
-        }
-
         if (openCraftingGrids.containsKey(windowId) && slot == 0) {
             handleCraftingResultClick(windowId, button);
             return;
@@ -9234,18 +9488,18 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     carriedItemCount = 0;
                     sendSlotUpdate(windowId, slot);
                     sendCarriedItem();
-                } else if (slotItem[0] == carriedItemId) {
-                    // Bug4/33: 任一方携带组件即不可并堆(原版带组件物品堆叠上限为 1)
-                    boolean mergeable = readSlotMeta(windowId, slot).isEmpty()
-                            && carriedSnapshot().isEmpty();
+                } else if (slotItem[0] == carriedItemId && getMaxStackSize(carriedItemId) > 1
+                        && java.util.Objects.equals(readSlotMeta(windowId, slot), carriedSnapshot())) {
                     int max = getMaxStackSize(carriedItemId);
                     int canPlace = Math.min(max - slotItem[1], carriedItemCount);
-                    if (mergeable && canPlace > 0) {
-                        setSlotItemFull(windowId, slot, carriedItemId, slotItem[1] + canPlace, ItemMeta.EMPTY);
+                    if (canPlace > 0) {
+                        ItemMeta cm = carriedSnapshot();
+                        setSlotItemFull(windowId, slot, carriedItemId, slotItem[1] + canPlace, cm);
                         carriedItemCount -= canPlace;
                         if (carriedItemCount <= 0) {
                             carriedItemId = 0;
                             carriedItemCount = 0;
+                            clearCarriedMeta();
                         }
                         sendSlotUpdate(windowId, slot);
                         sendCarriedItem();
@@ -9265,47 +9519,55 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (carriedItemCount <= 0) {
                 if (slotItem[1] > 0) {
                     int half = (slotItem[1] + 1) / 2;
-                    carriedItemId = slotItem[0];
-                    carriedItemCount = half;
                     int remaining = slotItem[1] - half;
                     ItemMeta srcMeta = readSlotMeta(windowId, slot);
+                    carriedItemId = slotItem[0];
+                    carriedItemCount = half;
+                    loadCarriedFrom(srcMeta);
                     if (remaining <= 0) {
-                        loadCarriedFrom(srcMeta); // 整组拿走: 组件随光标
                         setSlotItem(windowId, slot, 0, 0);
                     } else {
-                        loadCarriedFrom(null);   // 只可能发生在普通可堆叠物品上
-                        setSlotItem(windowId, slot, slotItem[0], remaining);
+                        setSlotItemFull(windowId, slot, slotItem[0], remaining, srcMeta);
                     }
                     sendSlotUpdate(windowId, slot);
                     sendCarriedItem();
                 }
             } else {
+                ItemMeta cm = carriedSnapshot();
                 if (slotItem[1] <= 0) {
-                    ItemMeta cm = carriedSnapshot();
-                    setSlotItemFull(windowId, slot, carriedItemId, 1,
-                            carriedItemCount == 1 ? cm : ItemMeta.EMPTY);
-                    if (carriedItemCount == 1) { clearCarriedMeta(); carriedItemId = 0; }
+                    setSlotItemFull(windowId, slot, carriedItemId, 1, cm);
                     carriedItemCount--;
                     if (carriedItemCount <= 0) {
                         carriedItemId = 0;
                         carriedItemCount = 0;
+                        clearCarriedMeta();
                     }
                     sendSlotUpdate(windowId, slot);
                     sendCarriedItem();
-                } else if (slotItem[0] == carriedItemId
-                        && readSlotMeta(windowId, slot).isEmpty()
-                        && carriedSnapshot().isEmpty()) {
+                } else if (slotItem[0] == carriedItemId && getMaxStackSize(carriedItemId) > 1
+                        && java.util.Objects.equals(readSlotMeta(windowId, slot), cm)) {
                     int max = getMaxStackSize(carriedItemId);
                     if (slotItem[1] < max) {
-                        setSlotItemFull(windowId, slot, carriedItemId, slotItem[1] + 1, ItemMeta.EMPTY);
+                        setSlotItemFull(windowId, slot, carriedItemId, slotItem[1] + 1, cm);
                         carriedItemCount--;
                         if (carriedItemCount <= 0) {
                             carriedItemId = 0;
                             carriedItemCount = 0;
+                            clearCarriedMeta();
                         }
                         sendSlotUpdate(windowId, slot);
                         sendCarriedItem();
                     }
+                } else {
+                    // 原版(dhi.java:461-464): 光标与目标槽为不同物品或不可并堆时, 右键同样执行整堆交换
+                    ItemMeta targetMeta = readSlotMeta(windowId, slot);
+                    int curId = carriedItemId, curCnt = carriedItemCount;
+                    setSlotItemFull(windowId, slot, curId, curCnt, cm);
+                    loadCarriedFrom(targetMeta);
+                    carriedItemId = slotItem[0];
+                    carriedItemCount = slotItem[1];
+                    sendSlotUpdate(windowId, slot);
+                    sendCarriedItem();
                 }
             }
         }
@@ -9534,29 +9796,50 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     }
 
     /** 双击收集: 把窗口内同类物品收到光标(不越堆叠上限)。 */
+    private int windowTotalSlotLimit(int windowId) {
+        if (windowId == 0) return 46;
+        if (openChestPartners.containsKey(windowId)) return 90;
+        if (openChests.containsKey(windowId) || openEnderChests.containsKey(windowId)) return 63;
+        if (openCraftingGrids.containsKey(windowId)) return 46;
+        int proc = processorContainerCount(windowId);
+        if (proc > 0) return proc + 36;
+        if (openFurnaces.containsKey(windowId)) return 39;
+        if (openHoppers.containsKey(windowId)) return 41;
+        if (openDispensers.containsKey(windowId)) return 45;
+        return 64;
+    }
+
+    private boolean isDragForbiddenSlot(int windowId, int s) {
+        if (s < 0) return true;
+        if (s == 0 && (windowId == 0 || openCraftingGrids.containsKey(windowId))) return true;
+        if (openAnvil.containsKey(windowId) && s == 2) return true;
+        if (openSmithing.containsKey(windowId) && s == 3) return true;
+        if (openStonecutters.containsKey(windowId) && s == 1) return true;
+        if (openGrindstones.containsKey(windowId) && s == 2) return true;
+        if (openMerchants.containsKey(windowId) && s == 2) return true;
+        return false;
+    }
+
     private void handleDoubleClickCollect(int windowId) {
         if (carriedItemCount <= 0 || carriedItemId <= 0) return;
         int max = getMaxStackSize(carriedItemId);
-        int limit = windowId == 0 ? 46 : 64;
+        if (max <= 1) return;
+        ItemMeta cm = carriedSnapshot();
+        int limit = windowTotalSlotLimit(windowId);
         for (int i = 0; i < limit && carriedItemCount < max; i++) {
-            // #7 修复: 处理器结果槽不收(双击收集会绕过 takeProcessorResult 无限刷物品)。
-            if (openAnvil.containsKey(windowId) && i == 2) continue;
-            if (openSmithing.containsKey(windowId) && i == 3) continue;
-            if (openStonecutters.containsKey(windowId) && i == 1) continue;
-            if (openGrindstones.containsKey(windowId) && i == 2) continue;
-            if (i == 0 && (windowId == 0 || openCraftingGrids.containsKey(windowId))) continue; // 结果槽不收
-            if (i == 2 && openMerchants.containsKey(windowId)) continue;   // 商人结果槽在 2
+            if (isDragForbiddenSlot(windowId, i)) continue;
             int[] si;
             try {
                 si = getSlotItem(windowId, i);
             } catch (Exception e) {
                 continue;
             }
-            if (si[1] > 0 && si[0] == carriedItemId && readSlotMeta(windowId, i).isEmpty()) {
+            if (si[1] > 0 && si[0] == carriedItemId && java.util.Objects.equals(readSlotMeta(windowId, i), cm)) {
                 int can = Math.min(max - carriedItemCount, si[1]);
                 carriedItemCount += can;
                 int remain = si[1] - can;
-                setSlotItem(windowId, i, remain > 0 ? si[0] : 0, remain);
+                if (remain > 0) setSlotItemFull(windowId, i, si[0], remain, cm);
+                else setSlotItem(windowId, i, 0, 0);
                 sendSlotUpdate(windowId, i);
             }
         }
@@ -9564,56 +9847,75 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     }
 
     /** 拖拽合成(QUICK_CRAFT): 收集经过的槽, 结束时分配光标物品。 */
-    private final java.util.Set<Integer> dragSlots = new java.util.HashSet<>();
+    private final java.util.Set<Integer> dragSlots = new java.util.LinkedHashSet<>();
     private void handleDragClick(int windowId, int slot, int button) {
         // button: 0=左开始 1=左添加 2=左结束 4=右开始 5=右添加 6=右结束
-        //         8=中开始 9=中添加 10=中结束 (创造模式单件分发)
+        //         8=中开始 9=中添加 10=中结束 (创造模式满组铺放)
         if (button == 0 || button == 4 || button == 8) {
             dragSlots.clear();
         } else if (button == 1 || button == 5 || button == 9) {
-            if (slot >= 0) dragSlots.add(slot);
+            if (slot >= 0 && !isDragForbiddenSlot(windowId, slot)) dragSlots.add(slot);
         } else if (button == 2 || button == 6 || button == 10) {
             if (carriedItemCount <= 0) { dragSlots.clear(); return; }
             int total = dragSlots.size();
             if (total == 0) { dragSlots.clear(); return; }
-            // Bug4/33: 光标物品的组件只随第一格放置(带组件物品堆叠为 1, 实际只会放一格)
+            // 原版 AbstractContainerMenu (dhi.java:377-382): 仅滑过 1 格的左右拖拽等同单击
+            if (total == 1 && (button == 2 || button == 6)) {
+                int singleSlot = dragSlots.iterator().next();
+                dragSlots.clear();
+                handleContainerClick(windowId, singleSlot, button == 2 ? 0 : 1);
+                return;
+            }
             ItemMeta dragMeta = carriedSnapshot();
-            boolean metaLeft = !dragMeta.isEmpty();
-            if (button == 2) {
-                // Bug36: 原版左拖均分后余数从第一格起逐格 +1(原整除丢弃余数)
-                int per = carriedItemCount / total;
-                int extra = carriedItemCount % total;
+            int max = getMaxStackSize(carriedItemId);
+            if (button == 10) {
+                // 创造模式中键拖拽(dragType=2): 每个格补满到 maxStackSize, 光标不消耗
+                if (gameMode == 1) {
+                    for (int s : dragSlots) {
+                        int[] si = getSlotItem(windowId, s);
+                        if (si[1] <= 0 || (si[0] == carriedItemId && max > 1
+                                && java.util.Objects.equals(readSlotMeta(windowId, s), dragMeta))) {
+                            setSlotItemFull(windowId, s, carriedItemId, max, dragMeta);
+                            sendSlotUpdate(windowId, s);
+                        }
+                    }
+                }
+            } else if (button == 2) {
+                // 原版左拖均分(dhi.java:388-398): 每格拿 per, 不足按顺序填, 组件随每个放入物品复制
+                int per = Math.max(1, carriedItemCount / total);
                 int left = carriedItemCount;
                 for (int s : dragSlots) {
                     if (left <= 0) break;
-                    int give = Math.min(per + (extra > 0 ? 1 : 0), left);
-                    if (extra > 0) extra--;
-                    if (give <= 0) continue;
                     int[] si = getSlotItem(windowId, s);
                     if (si[1] <= 0) {
-                        setSlotItemFull(windowId, s, carriedItemId, give, metaLeft ? dragMeta : ItemMeta.EMPTY);
-                        metaLeft = false;
-                        left -= give;
-                        sendSlotUpdate(windowId, s);
-                    } else if (si[0] == carriedItemId && readSlotMeta(windowId, s).isEmpty() && !metaLeft) {
-                        int max = getMaxStackSize(carriedItemId);
-                        int can = Math.min(max - si[1], give);
-                        if (can > 0) { setSlotItemFull(windowId, s, carriedItemId, si[1] + can, ItemMeta.EMPTY); left -= can; sendSlotUpdate(windowId, s); }
+                        int give = Math.min(Math.min(per, max), left);
+                        if (give > 0) {
+                            setSlotItemFull(windowId, s, carriedItemId, give, dragMeta);
+                            left -= give;
+                            sendSlotUpdate(windowId, s);
+                        }
+                    } else if (si[0] == carriedItemId && max > 1
+                            && java.util.Objects.equals(readSlotMeta(windowId, s), dragMeta)) {
+                        int give = Math.min(Math.min(per, max - si[1]), left);
+                        if (give > 0) {
+                            setSlotItemFull(windowId, s, carriedItemId, si[1] + give, dragMeta);
+                            left -= give;
+                            sendSlotUpdate(windowId, s);
+                        }
                     }
                 }
                 carriedItemCount = left;
             } else {
                 for (int s : dragSlots) {
-                    int[] si = getSlotItem(windowId, s);
                     if (carriedItemCount <= 0) break;
+                    int[] si = getSlotItem(windowId, s);
                     if (si[1] <= 0) {
-                        setSlotItemFull(windowId, s, carriedItemId, 1, metaLeft ? dragMeta : ItemMeta.EMPTY);
-                        metaLeft = false;
+                        setSlotItemFull(windowId, s, carriedItemId, 1, dragMeta);
                         carriedItemCount--;
                         sendSlotUpdate(windowId, s);
-                    } else if (si[0] == carriedItemId && si[1] < getMaxStackSize(carriedItemId)
-                            && readSlotMeta(windowId, s).isEmpty() && !metaLeft) {
-                        setSlotItemFull(windowId, s, carriedItemId, si[1] + 1, ItemMeta.EMPTY);
+                    } else if (si[0] == carriedItemId && si[1] < max && max > 1
+                            && java.util.Objects.equals(readSlotMeta(windowId, s), dragMeta)) {
+                        setSlotItemFull(windowId, s, carriedItemId, si[1] + 1, dragMeta);
                         carriedItemCount--;
                         sendSlotUpdate(windowId, s);
                     }
@@ -9698,7 +10000,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             int containerCount;           // 容器槽总数(0..containerCount-1)
             int[] forbidden = null;       // 结果槽不可作为目标
             if (openChests.containsKey(windowId) || openEnderChests.containsKey(windowId)) {
-                containerCount = 27;
+                containerCount = openChestPartners.containsKey(windowId) ? 54 : 27;
             } else if (openCraftingGrids.containsKey(windowId)) {
                 // 工作台布局: 0=结果, 1-9=网格, 10-45=玩家区
                 if (slot >= 1 && slot <= 9) {
@@ -9753,35 +10055,38 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
-    /** Bug4/33: shift 移动核心。优先并入同 id 未满堆(仅双方均无组件), 否则放空槽; 组件随物品走。 */
+    /** shift 移动核心: 优先并入同 id 同组件未满堆(可连续拆分跨多格), 剩余再放空槽。 */
     private void shiftMoveSlots(int windowId, int src, int[] item, ItemMeta srcMeta,
                                 int start, int end, int[] forbiddenTargets) {
-        boolean hasMeta = !srcMeta.isEmpty();
-        if (!hasMeta) {
-            for (int i = start; i <= end; i++) {
+        int remaining = item[1];
+        int max = getMaxStackSize(item[0]);
+        if (max > 1) {
+            for (int i = start; i <= end && remaining > 0; i++) {
                 if (i == src || isForbiddenTarget(forbiddenTargets, i)) continue;
                 int[] t = getSlotItem(windowId, i);
-                if (t[0] == item[0] && t[1] > 0 && t[1] < getMaxStackSize(item[0])
-                        && readSlotMeta(windowId, i).isEmpty()) {
-                    int can = Math.min(getMaxStackSize(item[0]) - t[1], item[1]);
-                    setSlotItemFull(windowId, i, item[0], t[1] + can, ItemMeta.EMPTY);
-                    int remain = item[1] - can;
-                    setSlotItem(windowId, src, remain > 0 ? item[0] : 0, remain);
+                if (t[0] == item[0] && t[1] > 0 && t[1] < max
+                        && java.util.Objects.equals(readSlotMeta(windowId, i), srcMeta)) {
+                    int can = Math.min(max - t[1], remaining);
+                    setSlotItemFull(windowId, i, item[0], t[1] + can, srcMeta);
+                    remaining -= can;
+                    if (remaining > 0) setSlotItemFull(windowId, src, item[0], remaining, srcMeta);
+                    else setSlotItem(windowId, src, 0, 0);
                     sendSlotUpdate(windowId, src);
                     sendSlotUpdate(windowId, i);
-                    return;
                 }
             }
         }
-        for (int i = start; i <= end; i++) {
+        for (int i = start; i <= end && remaining > 0; i++) {
             if (i == src || isForbiddenTarget(forbiddenTargets, i)) continue;
             int[] t = getSlotItem(windowId, i);
             if (t[1] <= 0) {
-                setSlotItemFull(windowId, i, item[0], item[1], srcMeta);
-                setSlotItem(windowId, src, 0, 0);
+                int put = Math.min(max > 0 ? max : remaining, remaining);
+                setSlotItemFull(windowId, i, item[0], put, srcMeta);
+                remaining -= put;
+                if (remaining > 0) setSlotItemFull(windowId, src, item[0], remaining, srcMeta);
+                else setSlotItem(windowId, src, 0, 0);
                 sendSlotUpdate(windowId, src);
                 sendSlotUpdate(windowId, i);
-                return;
             }
         }
     }
@@ -9820,9 +10125,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         int resultItemId = result.resultItemId;
         if (resultItemId <= 0) return;
-        AdvancementManager.onCraftItem(this,
-            BlockManager.itemIdToName(resultItemId));
-        StatisticsManager.add(this, "crafted", BlockManager.itemIdToName(resultItemId), result.resultCount);
+        String craftedName = BlockManager.itemIdToName(resultItemId);
+        AdvancementManager.onCraftItem(this, craftedName, result.key);
+        StatisticsManager.add(this, "crafted", craftedName, result.resultCount);
 
         if (carriedItemCount <= 0) {
             carriedItemId = resultItemId;
@@ -10007,9 +10312,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (result == null) return;
         int resultItemId = result.resultItemId;
         if (resultItemId <= 0) return;
-        AdvancementManager.onCraftItem(this,
-            BlockManager.itemIdToName(resultItemId));
-        StatisticsManager.add(this, "crafted", BlockManager.itemIdToName(resultItemId), result.resultCount);
+        String craftedName = BlockManager.itemIdToName(resultItemId);
+        AdvancementManager.onCraftItem(this, craftedName, result.key);
+        StatisticsManager.add(this, "crafted", craftedName, result.resultCount);
         if (carriedItemCount <= 0) {
             carriedItemId = resultItemId;
             carriedItemCount = result.resultCount;
@@ -10182,12 +10487,12 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
         // 二轮 #2：inventory_changed 的周期检查（原版是事件驱动，这里 20 tick 扫一次背包）
         if (clientTick % 20 == 0) AdvancementManager.tickInventory(this);
-        // 【#96】location 触发器（群系/结构/脚下方块/靴子）：原版 65 个 criterion 靠它，
-        //   旧实现没有触发点 ⇒ adventuring_time / explore_nether / find_* 永远完成不了。
-        if (clientTick % 20 == 0) AdvancementManager.tickLocation(this);
-        // 【#96】location 触发器（群系/结构/脚下方块/靴子）：原版 65 个 criterion 靠它，
-        //   旧实现没有触发点 ⇒ adventuring_time / explore_nether / find_* 永远完成不了。
-        if (clientTick % 20 == 0) AdvancementManager.tickLocation(this);
+        // 【#96】location 触发器（群系/结构/脚下方块/靴子）
+        if (clientTick % 20 == 0) {
+            AdvancementManager.tickLocation(this);
+            StatisticsManager.add(this, "custom", "play_time", 20);
+            StatisticsManager.add(this, "custom", "time_since_rest", 20);
+        }
 
         // Bug44: 每 tick 泵送限量区块(生成在 IO 线程逐个做, 压缩/光照负载摊平),
         // 替代曾一次性倾泻全部视距区块造成的进服初期帧率剧烈波动。
@@ -10221,13 +10526,23 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     this.currentDim == DimensionType.THE_NETHER
                         ? DimensionType.OVERWORLD
                         : DimensionType.THE_NETHER;
-                teleportToDimension(ctx, dest, true);
+                var portalEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerPortalEvent(
+                        this, this.currentDim.key, dest.key));
+                if (!portalEvt.isCancelled()) {
+                    DimensionType resolved = com.CharunCore.server.plugin.Server.get().getWorld(portalEvt.getToDim()).getDimension();
+                    teleportToDimension(ctx, resolved, resolved == DimensionType.THE_NETHER || this.currentDim == DimensionType.THE_NETHER);
+                }
                 return;
             } else if (portalAction == PORTAL_ACTION_END_CREDITS) {
                 EndDragonFight.triggerEndCredits(this);
                 return;
             } else if (portalAction == PORTAL_ACTION_END) {
-                teleportToDimension(ctx, DimensionType.THE_END, false);
+                var portalEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerPortalEvent(
+                        this, this.currentDim.key, DimensionType.THE_END.key));
+                if (!portalEvt.isCancelled()) {
+                    DimensionType resolved = com.CharunCore.server.plugin.Server.get().getWorld(portalEvt.getToDim()).getDimension();
+                    teleportToDimension(ctx, resolved, false);
+                }
                 return;
             }
         }
@@ -10287,6 +10602,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             WorldManager.getBlockState(this.currentDim, (int) x, (int) y, (int) z)));
         if (onGround && horiz > 0.0001) {
             addExhaustion((float) (horiz * (sprinting ? 0.1 : 0.01)));
+            if (!isSneaking && horiz > 0.12 && clientTick % 6 == 0) {
+                com.CharunCore.server.world.TrialAndSculkSystem.emitVibration(
+                        this.currentDim, this.x, this.y, this.z, 1, this);
+            }
         } else if (swimmingNow && horiz > 0.0001) {
             addExhaustion(0.01f);
         }
@@ -10813,7 +11132,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             sendSoundAt("minecraft:item.totem.use", this.x, this.y, this.z, 1.0f, 1.0f);
             broadcastSoundAt(this.currentDim, this.x, this.y, this.z,
                 "minecraft:item.totem.use", 1.0f, 1.0f);
-            AdvancementManager.onConsumeItem(this, "totem_of_undying");
+            AdvancementManager.onUsedTotem(this);
             return;
         }
 
@@ -10848,6 +11167,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (this.health <= 0 && !isDead) {
             isDead = true;
             health = 0;
+            StatisticsManager.add(this, "custom", "deaths", 1);
+            if (source != null) StatisticsManager.add(this, "killed_by", source, 1);
             sendDeathScreen(deathMessageFor(source));
         }
     }
@@ -11239,6 +11560,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         fillMerchantResult(s, villager);
         sendProcessorContent(windowId, s.slots, 3);
         sendTradeList(windowId, villager);
+        AdvancementManager.onVillagerTrade(this);
+        StatisticsManager.add(this, "custom", "traded_with_villager", 1);
         return true;
     }
 
@@ -11427,6 +11750,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         sendSlotUpdate(beaconWindowId, 0);
         // 施放效果到信标周围 30 格内玩家（简化：直接提示，效果施加受架构限制）。
         applyBeaconEffectToPlayers(pos);
+        if (bd.levels > 0) AdvancementManager.onConstructBeacon(this, bd.levels);
     }
 
     /** #15 信标效果施加（架构近似）：主效果 I 级、副效果 II 级，持续 4 秒，范围 30 格。
@@ -12165,6 +12489,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         int[] existing = activeEffects.get(n);
         if (existing != null && !effectShouldReplace(existing, amplifier, durationTicks)) return;
         activeEffects.put(n, new int[]{amplifier, Math.max(1, durationTicks)});
+        AdvancementManager.onEffectsChanged(this, activeEffects.keySet());
         if (n.equals("health_boost") || n.equals("absorption")) {
             recomputeAndSendAttributes();
             sendHealthUpdate();
@@ -12449,6 +12774,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         // 每修 1 点耐久花 2 点经验, 剩余经验才计入等级。曾完全没有实现。
         amount = applyMending(amount);
         if (amount <= 0) return;
+        int oldLevel = data.xpLevel;
         data.xpTotal += amount;
         int needed = xpForLevel(data.xpLevel);
         while (data.xpTotal >= needed) {
@@ -12458,6 +12784,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
         data.xpProgress = (float) data.xpTotal / (float) needed;
         sendExperienceUpdate();
+        if (data.xpLevel != oldLevel) {
+            EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerLevelChangeEvent(
+                    this, oldLevel, data.xpLevel));
+        }
     }
 
     /** 可被经验修补槽位: 主手 + 副手(45) + 4 个护甲槽(原版 LivingEntity.getItemsFoil)。 */
@@ -13000,6 +13330,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             return;
         }
         // 抛竿: 在玩家前方 3 格、视线高度处生成浮标
+        var fishStartEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerFishEvent(this, null));
+        if (fishStartEvt.isCancelled()) return;
         double dx = -Math.sin(Math.toRadians(yaw));
         double dz = Math.cos(Math.toRadians(yaw));
         double bx = x + dx * 3.0;
@@ -13095,10 +13427,14 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                             "gameplay/fishing",
                             java.util.concurrent.ThreadLocalRandom.current().nextLong(), c);
             boolean any = false;
+            String lastCaught = null;
             for (com.CharunCore.server.worldgen.structure2.LootTableLoader.LootEntry e : rolled) {
                 if (e.count <= 0) continue;
                 int id = BlockManager.getItemIdByName(e.itemName);
                 if (id <= 0) continue;
+                var fishCaughtEvt = EVENTS.fire(
+                        new com.CharunCore.server.plugin.event.events.PlayerFishEvent(this, e.itemName));
+                if (fishCaughtEvt.isCancelled()) return;
                 // 【#69】带组件（损坏的靴子/附魔弓/水息药水）
                 java.util.Map<Integer, Integer> ench = null;
                 if (e.enchants != null && !e.enchants.isEmpty()) {
@@ -13109,9 +13445,14 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     }
                 }
                 giveItemWithData(id, e.count, ench, e.potion, e.customName, e.damage);
+                lastCaught = e.itemName;
                 any = true;
             }
-            if (any) sendSoundAt("minecraft:entity.fishing_bobber.splash", x, y + 1.0, z, 0.5f, 1.0f);
+            if (any) {
+                sendSoundAt("minecraft:entity.fishing_bobber.splash", x, y + 1.0, z, 0.5f, 1.0f);
+                AdvancementManager.onFishingCaught(this, lastCaught);
+                StatisticsManager.add(this, "custom", "fish_caught", 1);
+            }
             return;
         }
         // ── 旧实现（`-Dcharun.legacyFishing=true`）──
@@ -14069,6 +14410,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
      * Pose type VarInt ID: 20 (1.21.11 序列化器注册序: BYTE=0..BOOLEAN=8..POSE=20, 服务端 jar 反汇编确认)。
      */
     private void setSneaking(boolean sneak) {
+        var sneakEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerToggleSneakEvent(this, sneak));
+        if (sneakEvt.isCancelled()) return;
         this.isSneaking = sneak;
         for (NetworkHandler other : players.values()) {
             if (other == this || other.ctx == null) continue;
@@ -14612,16 +14955,21 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         }
     }
 
+    /** 插件命令注册/注销后, 向指定玩家重发 Brigadier 命令树以刷新补全。 */
+    public static void refreshCommandsFor(NetworkHandler p) {
+        if (p != null && p.ctx != null && p.ctx.channel().isActive()) {
+            try {
+                p.sendCommandsPacket(p.ctx);
+            } catch (Exception e) {
+                System.err.println("[插件] 重发命令树失败: " + e.getMessage());
+            }
+        }
+    }
+
     /** 插件命令注册/注销后, 向所有在线玩家重发 Brigadier 命令树以刷新补全。 */
     public static void refreshCommandsForAll() {
         for (NetworkHandler p : players.values()) {
-            if (p.ctx != null && p.ctx.channel().isActive()) {
-                try {
-                    p.sendCommandsPacket(p.ctx);
-                } catch (Exception e) {
-                    System.err.println("[插件] 重发命令树失败: " + e.getMessage());
-                }
-            }
+            refreshCommandsFor(p);
         }
     }
 
@@ -14907,9 +15255,23 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         addArgCommand(nodes, rootChildren, "say", new Object[][]{{"message", 20, true, true}});
         addArgCommand(nodes, rootChildren, "me", new Object[][]{{"action", 20, true, true}});
 
-        for (String pluginCmd : Server.get().getPluginManager().getCommands().keySet()) {
-            rootChildren.add(nodes.size() + 1);
-            nodes.add(new Object[]{0x05, new int[]{}, pluginCmd, -1, null});
+        var selfSender = new com.CharunCore.server.plugin.api.Player(this);
+        java.util.Set<String> emittedPluginCmds = new java.util.HashSet<>();
+        for (var pCmd : Server.get().getPluginManager().getCommands().values()) {
+            if (!pCmd.testPermissionSilent(selfSender)) continue;
+            java.util.List<String> names = new java.util.ArrayList<>();
+            names.add(pCmd.getName());
+            for (String al : pCmd.getAliasList()) {
+                if (al != null && !al.isBlank()) names.add(al.toLowerCase());
+            }
+            for (String lit : names) {
+                if (!emittedPluginCmds.add(lit)) continue;
+                addLiteralWithChildren(nodes, rootChildren, lit, true, childNodes -> {
+                    int argsIdx = childNodes.size() + 1;
+                    childNodes.add(new Object[]{(byte) 0x16, new int[]{}, "args", 20, null});
+                    return new int[]{argsIdx};
+                });
+            }
         }
 
         addLiteralWithChildren(nodes, rootChildren, "tp", false, childNodes -> {
@@ -15471,6 +15833,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             }
             sendSlotUpdate(0, slot);
             sendSoundAt("minecraft:entity.item.break", this.x, this.y, this.z, 0.8f, 0.9f);
+            StatisticsManager.add(this, "broken", name, 1);
         } else {
             // 每次耐久变化都同步给客户端, 否则耐久条不动 -> 玩家误以为耐久不消耗。
             sendSlotUpdate(0, slot);
@@ -15731,6 +16094,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (p.currentDim != this.currentDim) continue;
             p.sendSoundAt("minecraft:item.crossbow.shoot", this.x, this.y, this.z, 1.0f, pitchSnd);
         }
+        AdvancementManager.onShotCrossbow(this);
+        StatisticsManager.add(this, "used", "crossbow", 1);
     }
 
     /** 召雷: 向维度内玩家下发 lightning_bolt(add_entity type 77) 并对落点周围生物/玩家造成伤害与点燃。 */
@@ -16039,6 +16404,10 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         // 成就系统：破坏方块事件 (P12)
         AdvancementManager.onBlockBreak(this, preName);
         StatisticsManager.add(this, "mined", preName, 1);
+        if (preName != null && !preName.endsWith("_wool") && !preName.endsWith("_carpet")) {
+            com.CharunCore.server.world.TrialAndSculkSystem.emitVibration(
+                    this.currentDim, x + 0.5, y, z + 0.5, 12, this);
+        }
         if (oldState != 0) {
             broadcastBlockBreakParticles(this.currentDim, x, y, z, oldState);
             // MARK_BLOCK_SOUND
@@ -16151,6 +16520,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (itemId <= 0 || count <= 0) return;
         var dropEvent = EVENTS.fire(new PlayerDropItemEvent(this, itemId, count));
         if (dropEvent.isCancelled()) return;
+        String droppedName = BlockManager.itemIdToName(itemId);
+        if (droppedName != null) StatisticsManager.add(this, "dropped", droppedName, count);
+        StatisticsManager.add(this, "custom", "drop", count);
         double yawRad = Math.toRadians(this.yaw);
         double pitchRad = Math.toRadians(this.pitch);
         ItemEntity drop =
@@ -16320,8 +16692,12 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             if (!centerClear) return;
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
-                    WorldManager.setBlock(this.currentDim,bestCx + dx, y, bestCz + dz, portalId);
-                    broadcastBlockChange(this.currentDim, bestCx + dx, y, bestCz + dz, portalId);
+                    int px = bestCx + dx, pz = bestCz + dz;
+                    WorldManager.setBlock(this.currentDim, px, y, pz, portalId);
+                    broadcastBlockChange(this.currentDim, px, y, pz, portalId);
+                    Chunk pc = WorldManager.getChunk(this.currentDim, px >> 4, pz >> 4);
+                    org.cloudburstmc.nbt.NbtMap pbe = pc != null ? pc.getBlockEntity(px & 15, y, pz & 15) : null;
+                    if (pbe != null) broadcastBlockEntityData(px, y, pz, portalId, pbe);
                 }
             }
         }
@@ -16370,6 +16746,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         g.health = maxHealth;
         EntityManager.addEntity(g);
         sendSoundAt(sound, x + 0.5, y, z + 0.5, 1.0f, 1.0f);
+        AdvancementManager.onSummonedEntity(this, type);
         broadcastSystemMessage("§a" + type.replace('_', ' ') + " 被唤醒了", "green");
     }
 
@@ -16916,7 +17293,8 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             b = org.cloudburstmc.nbt.NbtMap.builder();
             b.putString("id", "minecraft:" + blockName);
         } else if (blockName.equals("sculk_shrieker") || blockName.equals("sculk_catalyst")
-                || blockName.equals("creaking_heart")) {
+                || blockName.equals("creaking_heart")
+                || blockName.equals("end_portal") || blockName.equals("end_gateway")) {
             b = org.cloudburstmc.nbt.NbtMap.builder();
             b.putString("id", "minecraft:" + blockName);
         }
@@ -17103,7 +17481,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         //   且**床头/床尾任一**满足即可（`this.i(pos) || this.i(pos.above())` 那套）。
         //   旧实现用"半径 10 格的球" ⇒ 隔着两堵墙也能躺上去。
         if (!withinBedReach(x, y, z)) {
-            sendFeedback("§c床太远了", "white");
+            sendActionBar("§c床太远了");
             return;
         }
 
@@ -17120,7 +17498,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         data.respawnY = y;
         data.respawnZ = z;
         data.respawnDimension = "minecraft:overworld";
-        if (firstTime) sendFeedback("§7已设置重生点", "white");
+        if (firstTime) sendActionBar("§7已设置重生点");
 
         if ("true".equals(BlockStateHelper.getProp(st, "occupied"))) {
             sendActionBar("这张床已被占用");
@@ -17132,7 +17510,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         long t = Main.dayTime % 24000;
         boolean night = (t >= 12542 && t <= 23459) || Main.isThundering;
         if (!night) {
-            sendFeedback("§c你只能在夜间或雷暴时睡觉", "white");
+            sendActionBar("§c你只能在夜间或雷暴时睡觉");
             return;
         }
 
@@ -17145,7 +17523,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         if (bedEvent.isCancelled()) return;
 
         startSleeping(x, y, z);
-        broadcastSystemMessage(username + " 正在睡觉…", "gray");
+        AdvancementManager.onSleepInBed(this);
+        StatisticsManager.add(this, "custom", "sleep_in_bed", 1);
+        broadcastActionBar(username + " 正在睡觉…");
         checkAllSleeping();
     }
 
@@ -17252,6 +17632,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 + (st.length > 1 ? st[1] : "?"));
         }
         sleeping = false;
+        EVENTS.fire(new com.CharunCore.server.plugin.event.events.PlayerBedLeaveEvent(this));
         if (sleepingPos != null) {
             setBedOccupied(sleepingPos[0], sleepingPos[1], sleepingPos[2], false);
             // 醒来站到床上方（原版是床脚侧面；这里取床中心上方，避免卡进床方块）
@@ -17895,14 +18276,27 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     if (gameMode == 0) replaceHeldWith(heldItemId,
                         BlockManager.getItemIdByName("water_bucket"));
                     else giveItem(BlockManager.getItemIdByName("water_bucket"), 1);
+                    AdvancementManager.onFilledBucket(this, "water_bucket");
                 }
                 return;
             }
             return;
         }
 
-        else if (name.equals("bell")) {
+        int usedHeldId = (heldItemSlot >= 0 && heldItemSlot < 9) ? data.inventoryIds[36 + heldItemSlot] : 0;
+        String usedHeldName = usedHeldId > 0 ? BlockManager.itemIdToName(usedHeldId) : null;
+        if (usedHeldName != null) {
+            AdvancementManager.onItemUsedOnBlock(this, name, usedHeldName);
+        }
+
+        if (name.equals("vault")) {
+            if (com.CharunCore.server.world.TrialAndSculkSystem.interactVault(this, x, y, z, usedHeldName)) {
+                return;
+            }
+        }
+        if (name.equals("bell")) {
             ringBell(x, y, z, stateId);
+            StatisticsManager.add(this, "custom", "bell_ring", 1);
             return;
         } else if (name.endsWith("_bed")) {
             handleBedUse(x, y, z);
@@ -17930,6 +18324,19 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
 
             ContainerStore.Pos chestPos =
                 new ContainerStore.Pos(this.currentDim, x, y, z);
+            if (!isEnder) {
+                Chunk ltChunk = WorldManager.getChunk(this.currentDim, x >> 4, z >> 4);
+                org.cloudburstmc.nbt.NbtMap ltBe = ltChunk != null ? ltChunk.getBlockEntity(x & 15, y, z & 15) : null;
+                if (ltBe != null && ltBe.containsKey("LootTable") && !ltBe.containsKey("Items")) {
+                    String ltId = ltBe.getString("LootTable", "");
+                    if (!ltId.isEmpty()) AdvancementManager.onContainerLoot(this, ltId);
+                }
+            }
+            if (isEnder) StatisticsManager.add(this, "custom", "open_enderchest", 1);
+            else if (name.equals("barrel")) StatisticsManager.add(this, "custom", "open_barrel", 1);
+            else if (name.endsWith("_shulker_box")) StatisticsManager.add(this, "custom", "open_shulker_box", 1);
+            else if (name.equals("trapped_chest")) StatisticsManager.add(this, "custom", "trigger_trapped_chest", 1);
+            else StatisticsManager.add(this, "custom", "open_chest", 1);
             ContainerStore.ChestData chestData = isEnder
                 ? ContainerStore.enderChest(this.uuid)
                 : ContainerStore.chest(chestPos);
@@ -17938,10 +18345,19 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 slotIds[i] = chestData.slots[i * 2];
                 slotCounts[i] = chestData.slots[i * 2 + 1];
             }
-            // Bug51: 大箱子 —— 相邻同类箱作为另一半, 打开 generic_9x6 (0-26 本箱 / 27-53 邻箱)
+            // Bug51: 大箱子按原版顺序固定: type=right 在前(0-26), type=left 在后(27-53), 无论玩家点击哪一半
             ContainerStore.Pos partnerPos = null;
             if (!isEnder) {
                 partnerPos = ContainerStore.findChestPartner(chestPos);
+                if (partnerPos != null) {
+                    String myType = BlockStateHelper.getProp(
+                        WorldManager.getBlockState(this.currentDim, x, y, z), "type");
+                    if ("left".equals(myType)) {
+                        ContainerStore.Pos tmp = chestPos;
+                        chestPos = partnerPos;
+                        partnerPos = tmp;
+                    }
+                }
             }
             ContainerStore.ChestData partnerData = partnerPos != null ? ContainerStore.chest(partnerPos) : null;
             final int[] pSlotIds = new int[27];
@@ -17952,6 +18368,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                     pSlotCounts[i] = partnerData.slots[i * 2 + 1];
                 }
             }
+            var chestOpenEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.InventoryOpenEvent(
+                    this, windowId, name));
+            if (chestOpenEvt.isCancelled()) return;
             if (isEnder) openEnderChests.put(windowId, this.uuid);
             else {
                 openChests.put(windowId, chestPos);
@@ -18072,6 +18491,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             return;
         } else if (name.equals("crafting_table")) {
             int windowId = nextWindowId();
+            var openEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.InventoryOpenEvent(
+                    this, windowId, "crafting_table"));
+            if (openEvt.isCancelled()) return;
             openCraftingGrids.put(windowId, new String[9]);
             openCraftingCounts.put(windowId, new int[9]);
             org.cloudburstmc.nbt.NbtMap title = containerTitle("container.crafting");
@@ -18084,6 +18506,9 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             return;
         } else if (name.equals("furnace") || name.equals("blast_furnace") || name.equals("smoker")) {
             int windowId = nextWindowId();
+            var openEvt = EVENTS.fire(new com.CharunCore.server.plugin.event.events.InventoryOpenEvent(
+                    this, windowId, name));
+            if (openEvt.isCancelled()) return;
             ContainerStore.Pos furnacePos =
                 new ContainerStore.Pos(this.currentDim, x, y, z);
             ContainerStore.FurnaceData furnaceData =
@@ -18197,6 +18622,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
                 new ContainerStore.Pos(this.currentDim, x, y, z);
             ContainerStore.BrewingData bd =
                 ContainerStore.brewing(bp);
+            StatisticsManager.add(this, "custom", "interact_with_brewingstand", 1);
             openBrewing.put(windowId, bp);
             containerSyncVersion.put(windowId, bd.version);
             org.cloudburstmc.nbt.NbtMap btitle = org.cloudburstmc.nbt.NbtMap.builder()
@@ -18225,6 +18651,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
             int windowId = nextWindowId();
             ContainerStore.Pos bp = new ContainerStore.Pos(this.currentDim, x, y, z);
             ContainerStore.BeaconData bd = ContainerStore.beacon(bp);
+            StatisticsManager.add(this, "custom", "interact_with_beacon", 1);
             openBeacons.put(windowId, bp);
             beaconWindowId = windowId;
             org.cloudburstmc.nbt.NbtMap btitle = org.cloudburstmc.nbt.NbtMap.builder().putString("text", "Beacon").build();
@@ -18359,7 +18786,7 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
     private void sendLoginPlay(ChannelHandlerContext ctx) {
         loadPlayerData();
         players.put(this.uuid, this);
-        this.eid = nextEid.incrementAndGet();
+        this.eid = com.CharunCore.server.world.entity.EntityManager.allocateId();
 
         // 0x30 Login (Play) — matches SpawnInfo structure from protocol 774
         sendPacket(ctx, 0x30, pb -> {
@@ -18790,6 +19217,27 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         sendInventoryUpdate();
     }
 
+    /** 玩家投掷风弹 (wind_charge)。 */
+    private void throwWindCharge() {
+        double yawRad = Math.toRadians(this.yaw);
+        double pitchRad = Math.toRadians(this.pitch);
+        double dx = -Math.sin(yawRad) * Math.cos(pitchRad);
+        double dy = -Math.sin(pitchRad);
+        double dz = Math.cos(yawRad) * Math.cos(pitchRad);
+        double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1.0E-6) return;
+        double speed = 1.1;
+        com.CharunCore.server.world.entity.WindChargeEntity wc =
+                new com.CharunCore.server.world.entity.WindChargeEntity(
+                        EntityManager.allocateId(),
+                        this.x, this.y + 1.5, this.z,
+                        dx / len * speed, dy / len * speed, dz / len * speed, false);
+        wc.dim = this.currentDim;
+        wc.playerOwner = this;
+        EntityManager.addEntity(wc);
+        sendSoundAt("minecraft:entity.wind_charge.throw", this.x, this.y + 1.5, this.z, 0.7f, 1.0f);
+    }
+
     /** Bug52: throw splash/lingering potion. */
     private void throwPotion(boolean lingering) {
         double yawRad = Math.toRadians(this.yaw);
@@ -18912,6 +19360,13 @@ public class NetworkHandler extends SimpleChannelInboundHandler<ByteBuf> {
         return Double.isFinite(rx) && Double.isFinite(ry) && Double.isFinite(rz)
             && Math.abs(rx) <= 3.0e7 && Math.abs(rz) <= 3.0e7
             && ry > -4096.0 && ry < 3.2e7;
+    }
+
+    /** 停服时刷盘所有在线玩家档案与统计, 防止最后 30s 内的物品栏/位置丢失。 */
+    public static void saveAllOnlinePlayers() {
+        for (NetworkHandler p : players.values()) {
+            try { p.savePlayerData(); } catch (Throwable ignored) {}
+        }
     }
 
     private void savePlayerData() {

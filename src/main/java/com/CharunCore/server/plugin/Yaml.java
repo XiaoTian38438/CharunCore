@@ -169,12 +169,20 @@ public final class Yaml {
         }
 
         private static Object scalar(String s) {
+            if (s == null || s.isEmpty()) return "";
+            if (s.length() >= 2 && s.startsWith("[") && s.endsWith("]")) {
+                return parseInlineList(s.substring(1, s.length() - 1));
+            }
+            if (s.length() >= 2 && s.startsWith("{") && s.endsWith("}")) {
+                return parseInlineMap(s.substring(1, s.length() - 1));
+            }
             if (s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")))) {
                 return s.substring(1, s.length() - 1);
             }
-            if (s.equals("true") || s.equals("yes")) return Boolean.TRUE;
-            if (s.equals("false") || s.equals("no")) return Boolean.FALSE;
-            if (s.equals("null") || s.equals("~")) return null;
+            String low = s.toLowerCase();
+            if (low.equals("true") || low.equals("yes")) return Boolean.TRUE;
+            if (low.equals("false") || low.equals("no")) return Boolean.FALSE;
+            if (low.equals("null") || low.equals("~")) return null;
             try {
                 return Long.parseLong(s);
             } catch (NumberFormatException ignored) {}
@@ -182,6 +190,61 @@ public final class Yaml {
                 return Double.parseDouble(s);
             } catch (NumberFormatException ignored) {}
             return s;
+        }
+
+        private static List<Object> parseInlineList(String inner) {
+            List<Object> list = new ArrayList<>();
+            if (inner.isBlank()) return list;
+            for (String part : splitTopLevel(inner, ',')) {
+                String t = part.trim();
+                if (!t.isEmpty()) list.add(scalar(t));
+            }
+            return list;
+        }
+
+        private static Map<String, Object> parseInlineMap(String inner) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            if (inner.isBlank()) return map;
+            for (String part : splitTopLevel(inner, ',')) {
+                int colon = -1;
+                boolean inS = false, inD = false;
+                for (int i = 0; i < part.length(); i++) {
+                    char c = part.charAt(i);
+                    if (c == '\'' && !inD) inS = !inS;
+                    else if (c == '"' && !inS) inD = !inD;
+                    else if (c == ':' && !inS && !inD) { colon = i; break; }
+                }
+                if (colon > 0) {
+                    String k = unquote(part.substring(0, colon).trim());
+                    String v = part.substring(colon + 1).trim();
+                    map.put(k, scalar(v));
+                }
+            }
+            return map;
+        }
+
+        private static List<String> splitTopLevel(String s, char delim) {
+            List<String> parts = new ArrayList<>();
+            StringBuilder cur = new StringBuilder();
+            boolean inS = false, inD = false;
+            int depth = 0;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c == '\'' && !inD) inS = !inS;
+                else if (c == '"' && !inS) inD = !inD;
+                else if (!inS && !inD) {
+                    if (c == '[' || c == '{') depth++;
+                    else if (c == ']' || c == '}') depth = Math.max(0, depth - 1);
+                    else if (c == delim && depth == 0) {
+                        parts.add(cur.toString());
+                        cur.setLength(0);
+                        continue;
+                    }
+                }
+                cur.append(c);
+            }
+            parts.add(cur.toString());
+            return parts;
         }
     }
 

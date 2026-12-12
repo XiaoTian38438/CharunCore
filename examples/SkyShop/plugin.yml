@@ -1,0 +1,21 @@
+name: SkyShop
+version: 1.0.0
+main: com.example.skyshop.SkyShopPlugin
+api-version: '1.21'
+author: CharunCore
+depend: [CharunEconomy]
+description: 系统商店示例插件，通过 ServicesManager 跨插件消费 EconomyService
+permissions:
+  skyshop.use:
+    description: 使用商店买卖物品
+    default: true
+commands:
+  shop:
+    description: 打开系统商店或直购物品
+    usage: /<command> [buy <物品>]
+    permission: skyshop.use
+    aliases: [market]
+  sell:
+    description: 出售主手上的全部物品
+    usage: /<command>
+    permission: skyshop.use

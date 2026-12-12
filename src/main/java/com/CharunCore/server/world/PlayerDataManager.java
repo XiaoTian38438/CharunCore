@@ -386,25 +386,37 @@ public final class PlayerDataManager {
         } catch (Exception ignored) {}
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<UUID, Object> SAVE_LOCKS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     public static void save(UUID uuid, PlayerData d) {
         if (d == null || uuid == null) return;
-        File dir = new File("world/playerdata");
-        dir.mkdirs();
-        File dat = new File(dir, uuid + ".dat");
-        File tmp = new File(dir, uuid + ".dat.tmp");
-        try (NBTOutputStream out = new NBTOutputStream(
-                new DataOutputStream(new GZIPOutputStream(new FileOutputStream(tmp))))) {
-            out.writeTag(toNbt(uuid, d));
-        } catch (Exception e) {
-            System.err.println("[玩家数据] 写入 " + uuid + ".dat 失败: " + e.getMessage());
-            tmp.delete();
-            return;
+        synchronized (SAVE_LOCKS.computeIfAbsent(uuid, k -> new Object())) {
+            File dir = new File("world/playerdata");
+            dir.mkdirs();
+            File dat = new File(dir, uuid + ".dat");
+            java.nio.file.Path tmp = null;
+            try {
+                tmp = java.nio.file.Files.createTempFile(dir.toPath(), uuid + ".", ".dat.tmp");
+                try (NBTOutputStream out = new NBTOutputStream(
+                        new DataOutputStream(new GZIPOutputStream(java.nio.file.Files.newOutputStream(tmp))))) {
+                    out.writeTag(toNbt(uuid, d));
+                }
+                try {
+                    java.nio.file.Files.move(tmp, dat.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                    java.nio.file.Files.move(tmp, dat.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (Exception e) {
+                System.err.println("[玩家数据] 写入 " + uuid + ".dat 失败: " + e.getMessage());
+                if (tmp != null) try { java.nio.file.Files.deleteIfExists(tmp); } catch (Exception ignored) {}
+                return;
+            }
+            saveAdvancements(uuid, d);
         }
-        if (dat.exists()) dat.delete();
-        if (!tmp.renameTo(dat)) {
-            System.err.println("[玩家数据] 重命名 " + uuid + ".dat 失败");
-        }
-        saveAdvancements(uuid, d);
     }
 
     private static NbtMap toNbt(UUID uuid, PlayerData d) {
@@ -590,8 +602,8 @@ public final class PlayerDataManager {
                     if (slot < 0 || slot >= 46) continue;
                     String id = item.getString("id", "");
                     String name = id.startsWith("minecraft:") ? id.substring(10) : id;
-                    Integer itemId = ITEM_NAME_TO_ID.get(name);
-                    if (itemId == null) continue;
+                    int itemId = resolveItemId(name);
+                    if (itemId <= 0) continue;
                     int count = item.getInt("count", item.containsKey("Count") ? (int) item.getByte("Count", (byte) 0) : 1);
                     if (count <= 0) count = 1;
                     d.inventoryIds[slot] = itemId;
@@ -624,8 +636,8 @@ public final class PlayerDataManager {
                     if (s < 0 || s >= 27) continue;
                     String id = item.getString("id", "");
                     String name = id.startsWith("minecraft:") ? id.substring(10) : id;
-                    Integer itemId = ITEM_NAME_TO_ID.get(name);
-                    if (itemId == null) continue;
+                    int itemId = resolveItemId(name);
+                    if (itemId <= 0) continue;
                     int count = item.getInt("count", item.containsKey("Count") ? (int) item.getByte("Count", (byte) 0) : 1);
                     if (count <= 0) count = 1;
                     ItemComps c = parseItemComponents(item);
@@ -642,6 +654,14 @@ public final class PlayerDataManager {
             System.err.println("[玩家数据] NBT 解析异常: " + e.getMessage());
             return null;
         }
+    }
+
+    private static int resolveItemId(String name) {
+        if (name == null || name.isEmpty()) return -1;
+        Integer v = ITEM_NAME_TO_ID.get(name);
+        if (v != null && v > 0) return v;
+        int bv = BlockManager.getItemIdByName(name);
+        return bv > 0 ? bv : -1;
     }
 
     private static int nbt_slot(NbtMap item) {

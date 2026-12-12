@@ -1989,11 +1989,10 @@ public final class DensityRouterChunkGenerator {
                 com.CharunCore.server.worldgen.feature.vanilla.BiomeFeatureLists.ORE_STEP);
         }
 
-        // ★★【2026-10-24】第 8 参 = 是否放海带/海草/珊瑚。JSON 植被管线（step 9）已覆盖它们，
-        //   打开时传 false 避免双放（实测双放让 kelp_plant 5684→6186、水 IoU 85.1%→83.9%）。
-        //   沙/黏土/砂砾圆盘（placeDisks）不受影响，两条路径都要。
+        // ★★【2026-10-24 / #11】JSON_ORE 开启时 step 6 已执行 disk_*，不再叠放 placeDisks；
+        //   JSON_VEG 开启时 step 9 已执行海草/海带/珊瑚，不再叠放。
         aquaticGen.generate(level, chunk, chunkX, chunkZ, featureRandom(decorationSeed, 0, 0),
-            colBiome, topSolidY, !JSON_VEG);
+            colBiome, topSolidY, !JSON_VEG, !JSON_ORE);
         springGen.generate(chunk, chunkX, chunkZ, featureRandom(decorationSeed, 1, 0));
 
         // ★【#46 续 11 诊断】step 9（VEGETAL_DECORATION：树/地被/花草）走 JSON 特征管线。

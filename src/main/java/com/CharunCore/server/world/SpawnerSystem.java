@@ -124,6 +124,7 @@ public final class SpawnerSystem {
      */
     public static void registerChunk(DimensionType dim, Chunk chunk, int chunkX, int chunkZ) {
         if (chunk == null) return;
+        TrialAndSculkSystem.registerChunk(dim, chunk, chunkX, chunkZ);
         for (Map.Entry<Long, NbtMap> e : chunk.getBlockEntityMap().entrySet()) {
             long k = e.getKey();
             int rx = (int) (k & 15);
@@ -131,7 +132,7 @@ public final class SpawnerSystem {
             int y = (int) ((k >> 16) - 64);
             int state = chunk.getBlock(rx, y, rz);
             String sn = BlockStateHelper.getName(state);
-            if (!"spawner".equals(sn) && !"trial_spawner".equals(sn)) continue;
+            if (!"spawner".equals(sn)) continue;
             register(dim, chunkX * 16 + rx, y, chunkZ * 16 + rz);
         }
     }

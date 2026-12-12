@@ -7,12 +7,12 @@ import com.CharunCore.server.utils.BlockManager;
 import com.CharunCore.server.world.PlayerData;
 
 /** PlayerData 背包槽位与插件 ItemStack(含 ItemMeta) 互转工具。仅内部使用。 */
-final class ItemStackBuilder {
+public final class ItemStackBuilder {
 
     private ItemStackBuilder() {}
 
     /** 从玩家数据槽位读出带元数据的插件 ItemStack。 */
-    static ItemStack fromPlayerSlot(PlayerData d, int slot) {
+    public static ItemStack fromPlayerSlot(PlayerData d, int slot) {
         int id = d.inventoryIds[slot];
         int count = d.inventoryCounts[slot];
         if (id <= 0 || count <= 0) return new ItemStack(0, 0);
@@ -41,7 +41,7 @@ final class ItemStackBuilder {
     }
 
     /** 把插件 ItemStack 写入玩家数据槽位(覆盖式, 含元数据)。 */
-    static void writeToPlayerSlot(PlayerData d, int slot, ItemStack item) {
+    public static void writeToPlayerSlot(PlayerData d, int slot, ItemStack item) {
         if (item == null || item.isEmpty()) {
             d.inventoryIds[slot] = 0;
             d.inventoryCounts[slot] = 0;

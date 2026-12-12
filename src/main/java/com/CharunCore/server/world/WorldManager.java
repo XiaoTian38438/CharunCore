@@ -84,6 +84,7 @@ public class WorldManager {
 
     static {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try { saveAllLoadedChunks(); } catch (Throwable ignored) {}
             try { ioExecutor.shutdown(); ioExecutor.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             System.out.println("[WorldManager] 优雅关闭: 所有待保存区块已刷盘");
@@ -493,6 +494,36 @@ public class WorldManager {
                 }
             }
         }
+        // 确保区块重载后所有需要方块实体的方块(床/箱/告示牌/旗帜/头颅/末地传送门/折跃门等)都有完整 BE
+        if (nbt.containsKey("sections")) {
+            for (int secIdx = 0; secIdx < 24; secIdx++) {
+                Chunk.Section sec = chunk.getSections()[secIdx];
+                if (sec == null || sec.getNonAirCount() == 0) continue;
+                int[] rawBlocks = sec.getBlocks();
+                boolean anyBe = false;
+                for (int st : rawBlocks) {
+                    if (st == 0) continue;
+                    String bname = BlockStateHelper.getName(st);
+                    if (isBedLike(bname)) {
+                        if (!LEGACY_BED_BE) { anyBe = true; break; }
+                    } else if (defaultBeIdForBlock(bname) != null) {
+                        anyBe = true; break;
+                    }
+                }
+                if (!anyBe) continue;
+                int baseY = dim.minY + (secIdx << 4);
+                for (int i = 0; i < 4096; i++) {
+                    int st = rawBlocks[i];
+                    if (st == 0) continue;
+                    String bname = BlockStateHelper.getName(st);
+                    if (isBedLike(bname) && LEGACY_BED_BE) continue;
+                    int rx = i & 15, ry = baseY + ((i >> 8) & 15), rz = (i >> 4) & 15;
+                    if (chunk.getBlockEntity(rx, ry, rz) == null) {
+                        ensureDefaultBlockEntity(chunk, (x << 4) + rx, ry, (z << 4) + rz, 0, st);
+                    }
+                }
+            }
+        }
         return chunk;
     }
 
@@ -532,10 +563,13 @@ public class WorldManager {
             org.cloudburstmc.nbt.NbtMap mcaNbt = AnvilManager.loadChunkNbt(new java.io.File(dim.getRegionDir()), x, z);
             if (mcaNbt != null) {
                 Chunk loaded = convertNbtToChunk(x, z, mcaNbt, dim);
-                if (loaded != null) { loaded.dim = dim; store.put(key, loaded); 
+                if (loaded != null) { loaded.dim = dim; store.put(key, loaded);
+                    SpawnerSystem.registerChunk(dim, loaded, x, z);
+                    com.CharunCore.server.world.entity.EntityManager.restoreEntitiesFromNbt(dim, mcaNbt);
+                    getGenerator(dim).markFeaturesDone(key);
                     RedstoneEngine.onChunkLoaded(dim, x, z); // #34 加载后重评估红石
                     ContainerStore.onChunkLoaded(dim, x, z); // #8 区块加载即登记酿造台
-                    return; 
+                    return;
                 }
             }
             Chunk newChunk = getGenerator(dim).generateBaseOnly(x, z);
@@ -575,6 +609,7 @@ public class WorldManager {
         long key = ((long) chunkX << 32) | (chunkZ & 0xFFFFFFFFL);
         dirtyDimChunks.computeIfAbsent(dim,
             d -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(key);
+        ensureDefaultBlockEntity(chunk, x, y, z, oldState, stateId);
         // B1: 方块变化后, 让相邻水/岩浆重新蔓延 + 红石通知 (按维度调度)
         FluidEngine.neighborChanged(dim, x, y, z);
         // #49: 放置方块覆盖流体时, 清除该格流体并让周围流动流体重新评估。
@@ -584,6 +619,18 @@ public class WorldManager {
         }
         RedstoneEngine.onBlockChanged(dim, x, y, z);
         LightEngine.onBlockChanged(dim, x, y, z, oldState, stateId);
+        if (oldState != stateId) {
+            var physList = com.CharunCore.server.plugin.event.EventManager.INSTANCE.snapshot()
+                    .get(com.CharunCore.server.plugin.event.events.BlockPhysicsEvent.class);
+            if (physList != null && !physList.isEmpty()) {
+                var physEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                        new com.CharunCore.server.plugin.event.events.BlockPhysicsEvent(x, y, z, stateId));
+                if (physEvt.isCancelled()) {
+                    chunk.setBlock(x & 15, y, z & 15, oldState);
+                    return;
+                }
+            }
+        }
         // 【生电 F1】同维度版: 容器方块增删同步 ContainerStore 登记表
         onContainerBlockChanged(dim, x, y, z, oldName2,
                 BlockStateHelper.getName(stateId), stateId);
@@ -606,6 +653,25 @@ public class WorldManager {
             // ---- 卸载远离所有玩家的区块（防止 OOM）----
             unloadDistantChunks();
         }, 30, 30, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    /** 停服/关闭钩子全量刷盘: 脏区块 + 含持久实体的已加载区块, 防止退出前 30s 内的破坏与掉落物回滚。 */
+    public static void saveAllLoadedChunks() {
+        flushDirtyChunks();
+        for (var dimEntry : dimChunks.entrySet()) {
+            DimensionType dim = dimEntry.getKey();
+            Map<Long, Chunk> store = dimEntry.getValue();
+            if (store == null || store.isEmpty()) continue;
+            for (var ce : store.entrySet()) {
+                long key = ce.getKey();
+                int cx = (int) (key >> 32), cz = (int) (long) (key & 0xFFFFFFFFL);
+                if (com.CharunCore.server.world.entity.EntityManager.hasPersistentEntitiesInChunk(dim, cx, cz)) {
+                    try { saveChunkToDisk(ce.getValue(), dim); } catch (Exception e) {
+                        System.err.println("[Anvil] 停服实体区块保存失败 (" + cx + "," + cz + "): " + e.getMessage());
+                    }
+                }
+            }
+        }
     }
 
     /** /save-all: 立即把所有脏区块落盘, 返回写盘的区块数。 */
@@ -709,11 +775,19 @@ public class WorldManager {
                 boolean dirty = dirtyInDim != null && dirtyInDim.remove(key);
                 Chunk c = store.get(key);
                 if (c == null) continue;
+                int ucx = (int) (long) (key >> 32), ucz = (int) (long) (key & 0xFFFFFFFFL);
                 boolean hasEntities = com.CharunCore.server.world.entity.EntityManager
-                    .hasPersistentEntitiesInChunk(dim, (int) (long) (key >> 32),
-                        (int) (long) (key & 0xFFFFFFFFL));
-                if (!dirty && !hasEntities) continue;
-                try { saveChunkToDisk(c, dim); } catch (Exception ignored) {}
+                    .hasPersistentEntitiesInChunk(dim, ucx, ucz);
+                if (dirty || hasEntities) {
+                    try { saveChunkToDisk(c, dim); } catch (Exception e) {
+                        System.err.println("[Anvil] 卸载保存失败 (" + ucx + "," + ucz + "): " + e.getMessage());
+                    }
+                }
+                if (hasEntities) {
+                    com.CharunCore.server.world.entity.EntityManager.unloadEntitiesInChunk(dim, ucx, ucz);
+                }
+                com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                        new com.CharunCore.server.plugin.event.events.ChunkUnloadEvent(ucx, ucz, dim.key));
             }
 
             // 从主存储中移除
@@ -892,18 +966,16 @@ public class WorldManager {
         }
         // 水/岩浆接触火 -> 熄灭相邻火方块(原版行为, 水桶泼火/水流灭火)。
         String placedName = BlockStateHelper.getName(stateId);
+        if ("trial_spawner".equals(placedName) || "sculk_sensor".equals(placedName)
+                || "calibrated_sculk_sensor".equals(placedName) || "sculk_shrieker".equals(placedName)
+                || "sculk_catalyst".equals(placedName)) {
+            TrialAndSculkSystem.onBlockPlaced(dim, x, y, z, placedName);
+        }
         String oldName = BlockStateHelper.getName(oldState);
         if (stateId == 0 && oldState != 0) {
             targetChunk.removeBlockEntity(x & 15, y, z & 15);
-        } else if (!LEGACY_BED_BE && isBedLike(placedName)) {
-            if (targetChunk.getBlockEntity(x & 15, y, z & 15) == null) {
-                targetChunk.putBlockEntityRaw(x & 15, y, z & 15, NbtMap.builder()
-                    .putString("id", "minecraft:bed")
-                    .putInt("x", x).putInt("y", y).putInt("z", z)
-                    .build());
-            }
-        } else if (isBedLike(oldName) && !isBedLike(placedName)) {
-            targetChunk.removeBlockEntity(x & 15, y, z & 15);
+        } else {
+            ensureDefaultBlockEntity(targetChunk, x, y, z, oldState, stateId);
         }
         if ("water".equals(placedName) || "lava".equals(placedName)) {
             int[][] nbs = {{x+1,y,z},{x-1,y,z},{x,y+1,z},{x,y-1,z},{x,y,z+1},{x,y,z-1}};
@@ -932,6 +1004,18 @@ public class WorldManager {
         }
         RedstoneEngine.onBlockChanged(dim, x, y, z);
         LightEngine.onBlockChanged(dim, x, y, z, oldState, stateId);
+        if (oldState != stateId) {
+            var physList = com.CharunCore.server.plugin.event.EventManager.INSTANCE.snapshot()
+                    .get(com.CharunCore.server.plugin.event.events.BlockPhysicsEvent.class);
+            if (physList != null && !physList.isEmpty()) {
+                var physEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                        new com.CharunCore.server.plugin.event.events.BlockPhysicsEvent(x, y, z, stateId));
+                if (physEvt.isCancelled()) {
+                    targetChunk.setBlock(x & 15, y, z & 15, oldState);
+                    return;
+                }
+            }
+        }
         // 【生电 F3】床是村民的 POI(HOME): 增删后必须让 VillageSystem 的床索引失效,
         // 否则刚搭好床的刷铁塔/繁殖机仍按旧索引判定"没有空床", 村民不睡 -> 不产铁傀儡。
         if (isBedLike(oldName) || isBedLike(placedName)) {
@@ -983,6 +1067,73 @@ public class WorldManager {
 
     private static boolean isBedLike(String n) {
         return n != null && n.endsWith("_bed");
+    }
+
+    /** 将方块名映射为原版方块实体注册 id(无需 BE 的方块返回 null)。 */
+    public static String defaultBeIdForBlock(String n) {
+        if (n == null || n.isEmpty()) return null;
+        if (n.endsWith("_bed")) return "minecraft:bed";
+        if (n.endsWith("_hanging_sign") || n.endsWith("_wall_hanging_sign")) return "minecraft:hanging_sign";
+        if (n.endsWith("_sign") || n.endsWith("_wall_sign") || n.equals("sign")) return "minecraft:sign";
+        if (n.endsWith("_banner") || n.endsWith("_wall_banner")) return "minecraft:banner";
+        if (n.endsWith("_skull") || n.endsWith("_wall_skull")
+                || n.endsWith("_head") || n.endsWith("_wall_head")) return "minecraft:skull";
+        if (n.endsWith("_shulker_box")) return "minecraft:shulker_box";
+        return switch (n) {
+            case "chest", "trapped_chest", "ender_chest", "barrel",
+                 "furnace", "blast_furnace", "smoker", "hopper",
+                 "brewing_stand", "dispenser", "dropper", "jukebox",
+                 "enchanting_table", "beacon", "end_portal", "end_gateway",
+                 "lectern", "bell", "comparator", "daylight_detector",
+                 "conduit", "decorated_pot", "chiseled_bookshelf",
+                 "crafter", "trial_spawner", "vault", "sculk_sensor",
+                 "calibrated_sculk_sensor", "sculk_shrieker",
+                 "sculk_catalyst", "creaking_heart", "command_block" -> "minecraft:" + n;
+            case "spawner", "mob_spawner" -> "minecraft:mob_spawner";
+            case "campfire", "soul_campfire" -> "minecraft:campfire";
+            case "beehive", "bee_nest" -> "minecraft:beehive";
+            case "suspicious_sand", "suspicious_gravel" -> "minecraft:brushable_block";
+            default -> null;
+        };
+    }
+
+    /** 确保方块实体方块的 BE 存在(并在替换成不同 BE 类或非 BE 方块时清理旧 BE), 防止区块重载后变透明。 */
+    private static void ensureDefaultBlockEntity(Chunk chunk, int x, int y, int z, int oldState, int newState) {
+        if (chunk == null) return;
+        int rx = x & 15, rz = z & 15;
+        String newName = newState == 0 ? null : BlockStateHelper.getName(newState);
+        String oldName = oldState == 0 ? null : BlockStateHelper.getName(oldState);
+        if (isBedLike(newName) && LEGACY_BED_BE) {
+            if (isBedLike(oldName)) chunk.removeBlockEntity(rx, y, rz);
+            return;
+        }
+        String newBeId = defaultBeIdForBlock(newName);
+        String oldBeId = defaultBeIdForBlock(oldName);
+        if (newBeId == null) {
+            if (oldBeId != null) chunk.removeBlockEntity(rx, y, rz);
+            return;
+        }
+        if (oldBeId != null && !oldBeId.equals(newBeId)) {
+            chunk.removeBlockEntity(rx, y, rz);
+        }
+        if (chunk.getBlockEntity(rx, y, rz) != null) return;
+        org.cloudburstmc.nbt.NbtMapBuilder b = NbtMap.builder()
+            .putString("id", newBeId)
+            .putInt("x", x).putInt("y", y).putInt("z", z);
+        if ("minecraft:sign".equals(newBeId) || "minecraft:hanging_sign".equals(newBeId)) {
+            for (String side : new String[]{"front_text", "back_text"}) {
+                b.put(side, NbtMap.builder()
+                    .putList("messages", NbtType.STRING, java.util.List.of("", "", "", ""))
+                    .putString("color", "black")
+                    .putBoolean("has_glowing_text", false)
+                    .build());
+            }
+        } else if ("minecraft:chest".equals(newBeId) || "minecraft:trapped_chest".equals(newBeId)
+                || "minecraft:barrel".equals(newBeId) || "minecraft:shulker_box".equals(newBeId)
+                || "minecraft:dispenser".equals(newBeId) || "minecraft:dropper".equals(newBeId)) {
+            b.putList("Items", NbtType.COMPOUND, java.util.List.of());
+        }
+        chunk.putBlockEntityRaw(rx, y, rz, b.build());
     }
 
     /**

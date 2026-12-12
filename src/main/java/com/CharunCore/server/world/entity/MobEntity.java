@@ -15,6 +15,7 @@ public class MobEntity extends LivingEntity {
     private static final Random aiRng = new Random();
     private int aiTimer = 0;
     private int attackCooldown = 0;
+    private int sonicBoomCooldown = 0;
     /**
      * 生物状态效果: 名称 → {amplifier, 剩余刻数}。此前生物完全没有效果容器,
      * 药水溅射只对玩家生效 -> 毒箭/虚弱药水/瞬间伤害对怪物无效, 生电 Potion 塔也做不了。
@@ -833,7 +834,8 @@ public class MobEntity extends LivingEntity {
                  "witch", "slime", "blaze", "ghast", "magma_cube", "phantom",
                  "pillager", "vindicator", "ravager", "husk", "drowned", "stray",
                  "wither_skeleton", "zombie_villager", "silverfish", "endermite",
-                 "hoglin", "zoglin", "piglin_brute", "shulker" -> true;
+                 "hoglin", "zoglin", "piglin_brute", "shulker",
+                 "breeze", "bogged", "warden" -> true;
             default -> false;
         };
     }
@@ -1220,6 +1222,7 @@ public class MobEntity extends LivingEntity {
 
         if (deathTime > 0) return;
         if (attackCooldown > 0) attackCooldown--;
+        if (sonicBoomCooldown > 0) sonicBoomCooldown--;
         tickMobEffects();
         tickSpeciesBehaviour();
         if (cureTimer > 0) {
@@ -1321,7 +1324,8 @@ public class MobEntity extends LivingEntity {
             //   避免每 tick 目标都变导致 A* 反复重算。
             double fx = Math.floor((x + dx / dist * 8.0) / 4.0) * 4.0 + 2.0;
             double fz = Math.floor((z + dz / dist * 8.0) / 4.0) * 4.0 + 2.0;
-            if (!navFollowTarget(fx, y, fz, 0.25)) {
+            double fy = resolveSurfaceY(fx, y, fz);
+            if (!navFollowTarget(fx, fy, fz, 0.25)) {
                 vx = (dx / dist) * 0.25;
                 vz = (dz / dist) * 0.25;
                 this.yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
@@ -1381,10 +1385,17 @@ public class MobEntity extends LivingEntity {
                 attackCooldown = switch (entityName) {
                     case "ghast" -> 100;    // 约 5 秒一发
                     case "blaze" -> 100;    // 三连火球齐射后约 5 秒
-                    case "witch" -> 60;
+                    case "witch", "bogged" -> 60;
+                    case "breeze" -> 45;
                     default -> 40;
                 };
+                if ("breeze".equals(entityName) && onGround) {
+                    vy = 0.52; onGround = false; // 旋风人伴随弹跳位移
+                }
                 aiTimer = 5;
+            } else if ("warden".equals(entityName) && dist > 2.5 && dist <= 15.0 && sonicBoomCooldown <= 0) {
+                fireSonicBoom(nearestPlayer);
+                sonicBoomCooldown = 80;
             } else if (dist < 1.8 && Math.abs(nearestPlayer.y - y) < 2.5 && attackCooldown <= 0) {
                 EntityManager.broadcastEntityAttack(this);
                 float damage = getAttackDamage();
@@ -1430,8 +1441,14 @@ public class MobEntity extends LivingEntity {
                 //   一旦前方被挡就退化成"直线 homing" ⇒ 贴墙原地转圈、永远绕不过墙角
                 //   （实机"打不到目标时不另寻路而是原地转圈"）。
                 double mvx = dx / dist, mvz = dz / dist;
-                boolean navOk = navFollowTarget(nearestPlayer.x, nearestPlayer.y,
-                        nearestPlayer.z, speed);
+                double navTxGoal = nearestPlayer.x, navTyGoal = nearestPlayer.y, navTzGoal = nearestPlayer.z;
+                // 若目标超出单次 A* 搜索窗 (>24 格)，沿方向步进投射到 20 格处真实地表接力寻路 (#4)
+                if (dist > 24.0) {
+                    navTxGoal = x + mvx * 20.0;
+                    navTzGoal = z + mvz * 20.0;
+                    navTyGoal = resolveSurfaceY(navTxGoal, y, navTzGoal);
+                }
+                boolean navOk = navFollowTarget(navTxGoal, navTyGoal, navTzGoal, speed);
                 if (navOk) {
                     mvx = vx; mvz = vz;          // navFollowTarget 已设好 vx/vz/yaw
                 } else {
@@ -1495,7 +1512,8 @@ public class MobEntity extends LivingEntity {
             // 【#159】村民恐慌也绕障（量化逃跑点，避免每 tick 重算）
             double px = Math.floor((x + dx / dist * 7.0) / 4.0) * 4.0 + 2.0;
             double pz = Math.floor((z + dz / dist * 7.0) / 4.0) * 4.0 + 2.0;
-            if (!navFollowTarget(px, y, pz, 0.22)) {
+            double py = resolveSurfaceY(px, y, pz);
+            if (!navFollowTarget(px, py, pz, 0.22)) {
                 vx = (dx / dist) * 0.22;
                 vz = (dz / dist) * 0.22;
                 this.yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
@@ -1510,7 +1528,8 @@ public class MobEntity extends LivingEntity {
             if (dist < 0.001) dist = 0.001;
             double px = Math.floor((x + dx / dist * 8.0) / 4.0) * 4.0 + 2.0;
             double pz = Math.floor((z + dz / dist * 8.0) / 4.0) * 4.0 + 2.0;
-            if (!navFollowTarget(px, y, pz, 0.25)) {
+            double py = resolveSurfaceY(px, y, pz);
+            if (!navFollowTarget(px, py, pz, 0.25)) {
                 vx = (dx / dist) * 0.25;
                 vz = (dz / dist) * 0.25;
                 this.yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
@@ -1522,77 +1541,96 @@ public class MobEntity extends LivingEntity {
             // 本引擎 AI 直接覆写 vx/vz, 若这里再写一次速度, 每刻叠加的水流推力会被清零
             // —— 表现就是"水流冲不动怪", 刷怪塔的水道冲怪/掉落物汇流全部失效。
         } else if (hasMoveTarget) {
-            // 定点移动(村民夜间回床): 走 A* 绕障, 纯直线会被床/台阶卡死
+            // 定点移动(村民夜间回床/拴绳): 使用统一 A* 寻路 + 真实地表解析
             double dx = moveTargetX - x, dz = moveTargetZ - z;
             double dist = Math.sqrt(dx * dx + dz * dz);
             if (dist < 0.9) {
                 hasMoveTarget = false;
             } else {
-                if (--moveTargetPathTimer <= 0) {
-                    moveTargetPathTimer = 10;
-                    moveTargetStep = Pathfinder.step(dim, x, y, z, moveTargetX, y, moveTargetZ);
-                }
-                double mvx, mvz;
-                int up = 0;
-                if (moveTargetStep != null) {
-                    mvx = moveTargetStep[0]; mvz = moveTargetStep[2]; up = moveTargetStep[1];
-                } else {
-                    mvx = dx / dist; mvz = dz / dist;
-                }
-                double mlen = Math.sqrt(mvx * mvx + mvz * mvz);
-                if (mlen < 0.001) { mvx = dx / dist; mvz = dz / dist; mlen = 1.0; }
-                vx = (mvx / mlen) * 0.16;
-                vz = (mvz / mlen) * 0.16;
-                this.yaw = (float) Math.toDegrees(Math.atan2(-mvx, mvz));
-                this.yaw = ((this.yaw % 360) + 360) % 360;
-                if (up > 0 && onGround && jumpCooldown <= 0) {
-                    vy = JUMP_VELOCITY; onGround = false; jumpCooldown = 10;
-                } else {
-                    tryJumpObstacle();
+                double ty = resolveSurfaceY(moveTargetX, y, moveTargetZ);
+                if (!navFollowTarget(moveTargetX, ty, moveTargetZ, 0.16)) {
+                    if (--moveTargetPathTimer <= 0) {
+                        moveTargetPathTimer = 10;
+                        moveTargetStep = Pathfinder.step(dim, x, y, z, moveTargetX, y, moveTargetZ);
+                    }
+                    double mvx = moveTargetStep != null ? moveTargetStep[0] : dx / dist;
+                    double mvz = moveTargetStep != null ? moveTargetStep[2] : dz / dist;
+                    int up = moveTargetStep != null ? moveTargetStep[1] : 0;
+                    double mlen = Math.sqrt(mvx * mvx + mvz * mvz);
+                    if (mlen < 0.001) { mvx = dx / dist; mvz = dz / dist; mlen = 1.0; }
+                    vx = (mvx / mlen) * 0.16;
+                    vz = (mvz / mlen) * 0.16;
+                    this.yaw = (float) Math.toDegrees(Math.atan2(-mvx, mvz));
+                    this.yaw = ((this.yaw % 360) + 360) % 360;
+                    if (up > 0 && onGround && jumpCooldown <= 0) {
+                        vy = JUMP_VELOCITY; onGround = false; jumpCooldown = 10;
+                    } else {
+                        tryJumpObstacle();
+                    }
                 }
             }
         } else {
             if (fleeTimer > 0) fleeTimer--;
             aiTimer--;
             if (aiTimer <= 0) {
-                // #41: 被动生物更活跃地游荡(原版每 5-20 tick 随机转向走动)。
-                // ★★★【#159】原版 `RandomStrollGoal` 是"选一个可达点然后**走过去**"，
-                //   旧实现是"选一个**方向**然后直线走" ⇒ 撞墙就换方向 ⇒ 实机"原地转圈"。
-                aiTimer = 20 + aiRng.nextInt(40);
-                wanderMoving = aiRng.nextInt(4) != 0;
+                // 【#4 / #10】按生物介质选择游荡点：水生游向水域，飞行游向空域，陆地采样真实地形表面
+                boolean aquatic = isAquaticMob();
+                aiTimer = aquatic ? (15 + aiRng.nextInt(30)) : (20 + aiRng.nextInt(45));
+                wanderMoving = aquatic ? (aiRng.nextInt(10) != 0) : (aiRng.nextInt(4) != 0);
                 if (wanderMoving) {
-                    double ang = aiRng.nextFloat() * Math.PI * 2;
-                    double r = 4.0 + aiRng.nextInt(7);
-                    navWanderTargetX = x + Math.cos(ang) * r;
-                    navWanderTargetZ = z + Math.sin(ang) * r;
-                    // 飞行生物要"上下起伏地飞"（原版 `FlyingRandomStrollGoal`），
-                    // 地面生物目标高度就是当前 y。
-                    navWanderTargetY = isFlyingMob()
-                        ? y + (aiRng.nextInt(7) - 3)
-                        : y;
-                    navWanderHasTarget = true;
-                    navClear();
+                    Pathfinder.Mode mode = isFlyingMob() ? Pathfinder.Mode.FLY
+                            : (isAquaticMob() ? Pathfinder.Mode.SWIM : Pathfinder.Mode.WALK);
+                    double[] picked = Pathfinder.pickWanderTarget(dim, x, y, z, mode,
+                            mobClearance(), canOpenDoors(), isFreezeImmune(),
+                            java.util.concurrent.ThreadLocalRandom.current());
+                    if (picked != null) {
+                        navWanderTargetX = picked[0];
+                        navWanderTargetY = picked[1];
+                        navWanderTargetZ = picked[2];
+                        navWanderHasTarget = true;
+                        navClear();
+                    } else {
+                        // 无可用目标时不彻底放弃：退回局部微移方向
+                        double ang = aiRng.nextFloat() * Math.PI * 2;
+                        double r = 3.0 + aiRng.nextInt(4);
+                        navWanderTargetX = x + Math.cos(ang) * r;
+                        navWanderTargetZ = z + Math.sin(ang) * r;
+                        navWanderTargetY = isFlyingMob() ? y + (aiRng.nextInt(5) - 2) : y;
+                        navWanderHasTarget = true;
+                        navClear();
+                    }
+                } else {
+                    // 短暂待机时随机小幅环顾，表现生动不僵直 (#10)
+                    this.yaw = (this.yaw + (aiRng.nextFloat() - 0.5f) * 90f + 360f) % 360f;
                 }
             }
             if (wanderMoving && navWanderHasTarget) {
                 double speed = isPassive() ? 0.10 : 0.12;
                 if (!navFollowTarget(navWanderTargetX, navWanderTargetY,
                         navWanderTargetZ, speed)) {
-                    // 到不了（或已到达）⇒ 原地待机，**不要原地转圈**
                     vx = 0; vz = 0;
                     navWanderHasTarget = false;
-                    aiTimer = Math.min(aiTimer, 10);
+                    aiTimer = Math.min(aiTimer, 8);
                 }
             } else {
                 vx = 0; vz = 0;
             }
         }
 
+        // 陆地生物落水主动上浮游动（原版 FloatGoal），水生生物在水中由目标高度驱动游动
+        if (deathTime == 0 && !isFlyingMob() && isInFluid("water")) {
+            if (isAquaticMob()) {
+                if (!navWanderHasTarget) vy = Math.max(-0.04, Math.min(0.04, vy));
+            } else if (vy < 0.08) {
+                vy = 0.08;
+            }
+        }
+
         // B4: 记录期望速度供下 tick 卡墙检测
         wantedVx = vx; wantedVz = vz;
 
-        // B3: 趋利避害 —— 前方是岩浆/火/仙人掌或深崖时转向绕开, 各方向都危险则停下
-        if (deathTime == 0 && (vx != 0 || vz != 0) && !isFlyingMob()) {
+        // B3: 趋利避害 —— 前方是危险/深崖时绕开（已身处危险中则允许逃出；水生/飞行生物除外）
+        if (deathTime == 0 && (vx != 0 || vz != 0) && !isFlyingMob() && !isAquaticMob()) {
             steerAroundHazard();
         }
 
@@ -1600,7 +1638,11 @@ public class MobEntity extends LivingEntity {
             long t = Main.dayTime;
             boolean day = t < 12000 || t > 23500;
             if (day && EntityManager.hasSkyAccess(this)) {
-                fireTicks = Math.max(fireTicks, 100);
+                var combustEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                        new com.CharunCore.server.plugin.event.events.EntityCombustEvent(this, 100));
+                if (!combustEvt.isCancelled() && combustEvt.getDuration() > 0) {
+                    fireTicks = Math.max(fireTicks, combustEvt.getDuration());
+                }
             }
         }
 
@@ -1638,11 +1680,23 @@ public class MobEntity extends LivingEntity {
                         if (o.loveTimer <= 0 || o.breedCooldown > 0) continue;
                         double dx = o.x - x, dy = o.y - y, dz = o.z - z;
                         if (dx * dx + dy * dy + dz * dz > 4.0) continue; // 2 格内配对
+                        com.CharunCore.server.network.NetworkHandler feeder = findNearestPlayer(16.0);
+                        var breedEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                                new com.CharunCore.server.plugin.event.events.EntityBreedEvent(null, this, o, feeder));
+                        if (breedEvt.isCancelled()) {
+                            this.loveTimer = 0;
+                            o.loveTimer = 0;
+                            break;
+                        }
                         EntityManager.spawnBaby(this, o);
                         this.breedCooldown = BREED_CD;
                         o.breedCooldown = BREED_CD;
                         this.loveTimer = 0;
                         o.loveTimer = 0;
+                        if (feeder != null) {
+                            com.CharunCore.server.advancement.AdvancementManager.onBredAnimals(feeder, this.entityName);
+                            com.CharunCore.server.world.StatisticsManager.add(feeder, "custom", "animals_bred", 1);
+                        }
                         break;
                     }
                 }
@@ -1653,15 +1707,15 @@ public class MobEntity extends LivingEntity {
     private boolean isRanged() {
         return switch (entityName) {
             case "skeleton", "stray", "wither_skeleton", "witch", "drowned",
-                 "ghast", "blaze", "pillager", "shulker" -> true;
+                 "ghast", "blaze", "pillager", "shulker", "breeze", "bogged" -> true;
             default -> false;
         };
     }
 
-    /** 会主动拉开/维持射程的远程生物(恶魂、烈焰人是悬停/近战混合型, 不后退)。 */
+    /** 会主动拉开/维持射程的远程生物(恶魂、烈焰人、旋风人不无脑后退)。 */
     private boolean keepsDistance() {
         return switch (entityName) {
-            case "skeleton", "stray", "wither_skeleton", "witch", "drowned", "pillager" -> true;
+            case "skeleton", "stray", "wither_skeleton", "witch", "drowned", "pillager", "bogged" -> true;
             default -> false;
         };
     }
@@ -1803,8 +1857,24 @@ public class MobEntity extends LivingEntity {
         v.persistRequired = this.persistRequired;
         EntityManager.addEntity(v);
         EntityManager.broadcastSoundAt(this, "minecraft:entity.zombie_villager.cure", 1.0f, 1.0f);
+        com.CharunCore.server.network.NetworkHandler curer = findNearestPlayer(24.0);
+        if (curer != null) {
+            com.CharunCore.server.advancement.AdvancementManager.onCuredZombieVillager(curer);
+        }
         // 治疗成功不掉战利品也不掉经验(与原版一致), 因此直接 remove 而不走 onDeath
         remove();
+    }
+
+    private NetworkHandler findNearestPlayer(double maxDist) {
+        NetworkHandler best = null;
+        double bestSq = maxDist * maxDist;
+        for (NetworkHandler p : NetworkHandler.players.values()) {
+            if (p == null || p.currentDim != this.dim) continue;
+            double dx = p.x - this.x, dy = p.y - this.y, dz = p.z - this.z;
+            double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= bestSq) { bestSq = d2; best = p; }
+        }
+        return best;
     }
 
     /** 原版: 僵尸类击杀村民时按难度"感染"成僵尸村民(简单 0% / 普通 50% / 困难 100%),
@@ -1914,6 +1984,17 @@ public class MobEntity extends LivingEntity {
             return;
         }
 
+        if ("breeze".equals(entityName)) {
+            double bSpeed = 0.85;
+            WindChargeEntity wc = new WindChargeEntity(
+                EntityManager.allocateId(), x, y + 1.1, z,
+                dx / len * bSpeed, dy / len * bSpeed, dz / len * bSpeed, true);
+            wc.dim = dim;
+            wc.mobOwner = this;
+            EntityManager.addEntity(wc);
+            EntityManager.broadcastSoundAt(this, "minecraft:entity.breeze.shoot", 1.0f, 1.0f);
+            return;
+        }
         // 潜影贝: 发射 shulker_bullet, 命中施加漂浮而不扣血
         if ("shulker".equals(entityName)) {
             double bSpeed = 0.6;
@@ -1957,16 +2038,45 @@ public class MobEntity extends LivingEntity {
             arrow.riderEffect = "slowness";
             arrow.riderAmplifier = 3;
             arrow.riderTicks = 160;
+        } else if ("bogged".equals(entityName)) {
+            // 沼骸箭自带中毒 I 4 秒(原版 Bogged)
+            arrow.riderEffect = "poison";
+            arrow.riderAmplifier = 0;
+            arrow.riderTicks = 80;
         }
         EntityManager.addEntity(arrow);
     }
 
-    /** B3: 趋利避害 —— 前瞻位置(约 4 tick 位移)有危险时先试左右 ±60° 绕行, 都危险则原地停下。 */
+    /** 监守者声波攻击（无视护甲与附魔减伤，附带高击退与音爆粒子/音效）。 */
+    private void fireSonicBoom(NetworkHandler target) {
+        if (target == null || target.isDead) return;
+        EntityManager.broadcastSoundAt(this, "minecraft:entity.warden.sonic_boom", 3.0f, 1.0f);
+        double dx = target.x - x, dy = (target.y + 1.0) - (y + 1.6), dz = target.z - z;
+        double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        int steps = Math.max(2, (int) Math.ceil(d));
+        for (int i = 1; i < steps; i++) {
+            double t = (double) i / steps;
+            double px = x + dx * t, py = (y + 1.6) + dy * t, pz = z + dz * t;
+            for (NetworkHandler p : NetworkHandler.players.values()) {
+                if (p.ctx != null && p.currentDim == dim) {
+                    p.sendParticle("minecraft:sonic_boom", px, py, pz, 1, 0, 0, 0, 0);
+                }
+            }
+        }
+        target.damagePlayer(10.0f * difficultyDamageMultiplier(), "sonic_boom", x, z);
+        if (d > 0.001) {
+            target.knockback((dx / d) * 1.25, (dz / d) * 1.25, 0.5);
+        }
+    }
+
+    /** B3: 趋利避害 —— 前瞻位置(约 4 tick 位移)有危险时先试左右 ±60° 绕行, 都危险则原地停下（已在危险内时允许逃离）。 */
     private void steerAroundHazard() {
         double speed = Math.sqrt(vx * vx + vz * vz);
         if (speed < 0.001) return;
         double nx = x + vx * 4, nz = z + vz * 4;
         if (!isHazardAt(nx, y, nz)) return;
+        // 如果当前位置本身正处于危险中，不锁死移动，只在左右找更安全的方向
+        boolean currentlyInDanger = Pathfinder.isFatalHazard(dim, (int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z), isFreezeImmune());
         double baseYaw = Math.atan2(-vx, vz);
         for (int sign : new int[]{1, -1, 2, -2}) {
             double ty = baseYaw + sign * Math.toRadians(60);
@@ -1978,20 +2088,16 @@ public class MobEntity extends LivingEntity {
                 return;
             }
         }
-        vx = 0; vz = 0;
+        if (!currentlyInDanger) { vx = 0; vz = 0; }
     }
 
-    /** 前瞻格为岩浆/火/仙人掌, 或脚下 5 格内无地(深崖)时视为危险。飞行生物不调用。 */
+    /** 前瞻格为岩浆/火/仙人掌/甜浆果/岩浆块, 或脚下 5 格内无地(深崖)时视为危险。飞行/水生生物不调用。 */
     private boolean isHazardAt(double wx, double wy, double wz) {
         int bx = (int) Math.floor(wx), bz = (int) Math.floor(wz);
         int by = (int) Math.floor(wy);
-        for (int dy = -1; dy <= 0; dy++) {
-            int s = com.CharunCore.server.world.WorldManager.getBlockStateCached(dim, bx, by + dy, bz);
-            if (s == 0) continue;
-            String n = com.CharunCore.server.utils.BlockStateHelper.getName(s);
-            if ("lava".equals(n) || "fire".equals(n) || n.endsWith("_fire") || "cactus".equals(n)
-                    || "powder_snow".equals(n)) return true;
-        }
+        if (Pathfinder.isFatalHazard(dim, bx, by, bz, isFreezeImmune())) return true;
+        int below = com.CharunCore.server.world.WorldManager.getBlockStateCached(dim, bx, by - 1, bz);
+        if (below != 0 && "magma_block".equals(com.CharunCore.server.utils.BlockStateHelper.getName(below))) return true;
         boolean ground = false;
         for (int dy = 0; dy >= -4 && !ground; dy--) {
             int s = com.CharunCore.server.world.WorldManager.getBlockStateCached(dim, bx, by - 1 + dy, bz);
@@ -2005,7 +2111,41 @@ public class MobEntity extends LivingEntity {
         return entityName.equals("ghast") || entityName.equals("blaze")
                 || entityName.equals("phantom") || entityName.equals("bat")
                 || entityName.equals("allay") || entityName.equals("bee")
-                || entityName.equals("parrot") || entityName.equals("vex");
+                || entityName.equals("parrot") || entityName.equals("vex")
+                || entityName.equals("breeze");
+    }
+
+    /** 纯水生游泳生物。 */
+    private boolean isAquaticMob() {
+        return switch (entityName) {
+            case "cod", "salmon", "pufferfish", "tropical_fish",
+                 "squid", "glow_squid", "dolphin", "axolotl",
+                 "turtle", "guardian", "elder_guardian", "tadpole" -> true;
+            default -> false;
+        };
+    }
+
+    private int mobClearance() {
+        return Math.max(1, (int) Math.ceil(this.height));
+    }
+
+    private boolean canOpenDoors() {
+        return switch (entityName) {
+            case "villager", "wandering_trader", "vindicator", "pillager",
+                 "evoker", "piglin", "piglin_brute" -> true;
+            case "zombie", "zombie_villager", "husk" -> Main.difficulty >= 3;
+            default -> false;
+        };
+    }
+
+    private boolean isFreezeImmune() {
+        return "stray".equals(entityName) || "polar_bear".equals(entityName) || "snow_golem".equals(entityName);
+    }
+
+    private double resolveSurfaceY(double tx, double refY, double tz) {
+        int found = Pathfinder.findWalkableSurfaceY(dim, (int) Math.floor(tx), (int) Math.floor(refY),
+                (int) Math.floor(tz), mobClearance(), canOpenDoors(), isFreezeImmune());
+        return found != Integer.MIN_VALUE ? found : refY;
     }
 
     /** 前方 1 格障碍且上方有空间时起跳; 返回是否真正起跳(调用方据此决定换向)。 */
@@ -2053,7 +2193,10 @@ public class MobEntity extends LivingEntity {
             this.yaw = (float) Math.toDegrees(Math.atan2(-cdx, cdz));
             this.yaw = ((this.yaw % 360) + 360) % 360;
             if (isFlyingMob()) flightVertical(ty + 0.5);
-            else tryJumpObstacle();
+            else if (isAquaticMob() && isInFluid("water")) {
+                double dyW = (ty + 0.3) - y;
+                vy = Math.max(-0.10, Math.min(0.10, dyW * 0.08));
+            } else tryJumpObstacle();
             return true;
         }
         // ★★★【#177】飞行生物**不跑地面 A***：它们能直接飞越障碍，
@@ -2117,15 +2260,22 @@ public class MobEntity extends LivingEntity {
         vz = (dz / d) * speed;
         this.yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
         this.yaw = ((this.yaw % 360) + 360) % 360;
-        // 飞行生物直接朝 waypoint 高度滑过去
+        // 飞行生物直接朝 waypoint 高度滑过去；水生生物按水深调整竖直速度
         if (isFlyingMob()) {
             flightVertical(wy + 0.5);
-        } else if (wy - y > 0.55 && onGround && jumpCooldown <= 0) {
-            vy = JUMP_VELOCITY;
-            onGround = false;
-            jumpCooldown = 8;
+        } else if (isAquaticMob() && isInFluid("water")) {
+            double dyW = (wy + 0.3) - y;
+            vy = Math.max(-0.10, Math.min(0.10, dyW * 0.08));
         } else {
-            tryJumpObstacle();
+            // 若路径下一格是可打开的关闭木门，自动推开
+            if (canOpenDoors()) tryOpenDoorAt((int) Math.floor(wx), (int) Math.floor(wy), (int) Math.floor(wz));
+            if (wy - y > 0.55 && onGround && jumpCooldown <= 0) {
+                vy = JUMP_VELOCITY;
+                onGround = false;
+                jumpCooldown = 8;
+            } else {
+                tryJumpObstacle();
+            }
         }
         // 卡住检测：给了速度但位置几乎不动 ⇒ 强制重算
         double moved = Math.abs(x - navLastX) + Math.abs(z - navLastZ);
@@ -2151,28 +2301,26 @@ public class MobEntity extends LivingEntity {
         navTx = navTy = navTz = Integer.MIN_VALUE;
     }
 
-    /** 站点是否可站立（脚下方块实心、自身与头顶可通行）。 */
-    private boolean navCanStand(int bx, int by, int bz) {
-        if (by <= -64 || by >= 319) return false;
-        if (isSolidAt(bx + 0.5, by + 0.05, bz + 0.5)) return false;       // 脚部
-        if (isSolidAt(bx + 0.5, by + 1.05, bz + 0.5)) return false;       // 头部
-        int below = com.CharunCore.server.world.WorldManager.getBlockState(
-            dim, bx, by - 1, bz);
-        return com.CharunCore.server.utils.BlockStateHelper.isSolidOpaque(below);
+    private void tryOpenDoorAt(int bx, int by, int bz) {
+        int st = com.CharunCore.server.world.WorldManager.getBlockStateCached(dim, bx, by, bz);
+        if (st == 0) return;
+        String n = com.CharunCore.server.utils.BlockStateHelper.getName(st);
+        if (n != null && n.endsWith("_door") && !"iron_door".equals(n)
+                && "false".equals(com.CharunCore.server.utils.BlockStateHelper.getProp(st, "open"))) {
+            int openSt = com.CharunCore.server.utils.BlockStateHelper.withProp(st, "open", "true");
+            com.CharunCore.server.world.WorldManager.setBlock(dim, bx, by, bz, openSt);
+            com.CharunCore.server.network.NetworkHandler.broadcastBlockChange(dim, bx, by, bz, openSt);
+        }
     }
 
-    /** 危险方块（岩浆/火/仙人掌/甜浆果）—— 寻路时绕开。 */
+    /** 站点是否可站立（委托 Pathfinder.canStandAt，支持半砖/楼梯/耕地/草径等全部地表）。 */
+    private boolean navCanStand(int bx, int by, int bz) {
+        return Pathfinder.canStandAt(dim, bx, by, bz, mobClearance(), canOpenDoors());
+    }
+
+    /** 危险方块（岩浆/火/仙人掌/甜浆果/岩浆块等）—— 寻路时绕开。 */
     private boolean navHazard(int bx, int by, int bz) {
-        for (int dy = -1; dy <= 0; dy++) {
-            int st = com.CharunCore.server.world.WorldManager.getBlockState(dim, bx, by + dy, bz);
-            String n = com.CharunCore.server.utils.BlockStateHelper.getName(st);
-            if (n == null) continue;
-            if (n.startsWith("minecraft:")) n = n.substring(10);
-            if (n.equals("lava") || n.equals("fire") || n.equals("soul_fire")
-                || n.equals("cactus") || n.equals("magma_block")
-                || n.equals("sweet_berry_bush") || n.equals("powder_snow")) return true;
-        }
-        return false;
+        return Pathfinder.isFatalHazard(dim, bx, by, bz, isFreezeImmune());
     }
 
     private static long navKey(int x, int y, int z) {
@@ -2194,11 +2342,16 @@ public class MobEntity extends LivingEntity {
     }
 
     /**
-     * A*：4 邻接 + 上下台阶（最多跳 1 格、下落 3 格）。
-     *
-     * @return 扁平化路径（xyz 三元组，含起点）；无解返回 null
+     * 3D A* + 路径拉直平滑寻路：委托 {@link Pathfinder#findPath}；
+     * 保留 {@code -Dcharun.navPackLegacy=true} 红测行为以验证负坐标符号扩展。
      */
     private int[] navCompute(int sx, int sy, int sz, int gx, int gy, int gz) {
+        if (!NAV_PACK_LEGACY) {
+            Pathfinder.NavOpts opts = isAquaticMob()
+                    ? Pathfinder.NavOpts.swim(mobClearance())
+                    : Pathfinder.NavOpts.walk(mobClearance(), canOpenDoors(), isFreezeImmune(), false);
+            return Pathfinder.findPath(dim, sx, sy, sz, gx, gy, gz, opts);
+        }
         if (Math.abs(gx - sx) > NAV_RANGE || Math.abs(gz - sz) > NAV_RANGE) return null;
         if (Math.abs(gy - sy) > 8) return null;
         java.util.HashMap<Long, Double> g = new java.util.HashMap<>();
@@ -2221,13 +2374,11 @@ public class MobEntity extends LivingEntity {
             double cg = g.getOrDefault(cur, Double.MAX_VALUE);
             for (int[] dir : DIRS) {
                 int nx = cx + dir[0], nz = cz + dir[1];
-                // 依次尝试：平走、上一格、下 1~3 格
                 int[] tryYs = {cy, cy + 1, cy - 1, cy - 2, cy - 3};
                 for (int ti = 0; ti < tryYs.length; ti++) {
                     int ny = tryYs[ti];
                     if (!navCanStand(nx, ny, nz)) continue;
                     if (navHazard(nx, ny, nz)) continue;
-                    // 上一格需要头顶通畅（两格空间）
                     if (ti == 1 && isSolidAt(cx + 0.5, cy + 2.05, cz + 0.5)) continue;
                     double step = 1.0 + (ti == 1 ? 0.6 : ti >= 2 ? 0.25 * (ti - 1) : 0.0);
                     long nk = navKey(nx, ny, nz);
@@ -2238,20 +2389,12 @@ public class MobEntity extends LivingEntity {
                     double f = ng + navH(nx, ny, nz, gx, gy, gz);
                     open.add(new long[]{nk, Double.doubleToLongBits(f)});
                     if (nk == goal) { found = true; }
-                    break;                        // 同一方向只取第一个可行高度
+                    break;
                 }
             }
             if (found) break;
         }
-        if (!g.containsKey(goal)) {
-            if (Boolean.getBoolean("charun.navDebug")) {
-                System.out.println("[navDebug] FAIL s=(" + sx + "," + sy + "," + sz + ") g=(" + gx + ","
-                    + gy + "," + gz + ") expanded=" + expanded + " open=" + open.size()
-                    + " visited=" + g.size() + " canStand(goal)=" + navCanStand(gx, gy, gz)
-                    + " hazard(goal)=" + navHazard(gx, gy, gz));
-            }
-            return null;
-        }
+        if (!g.containsKey(goal)) return null;
         java.util.ArrayList<Integer> rev = new java.util.ArrayList<>();
         long cur = goal;
         int guard = 0;
@@ -2305,6 +2448,7 @@ public class MobEntity extends LivingEntity {
         dropLoot();
         splitSlime();
         convertVillagerIfZombieKilled();
+        com.CharunCore.server.world.TrialAndSculkSystem.onMobDeathNearCatalyst(this, lastAttacker);
         // P4-2/P4-4: 由 lastAttacker 决定经验来源, 改为生成可拾取经验球(不再是死代码, 也不会双重发放)。
         // lastAttacker 在 NetworkHandler.attackMob / ArrowEntity 命中时写入。
         NetworkHandler killer = lastAttacker;

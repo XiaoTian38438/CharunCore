@@ -72,6 +72,19 @@ public final class Player implements CommandSender {
         return h.opLevel();
     }
 
+    public void setOp(boolean op) {
+        if (op) com.CharunCore.server.command.OpList.addOp(h.uuid, h.username, 4);
+        else com.CharunCore.server.command.OpList.removeOp(h.username);
+        if (h.ctx != null && h.ctx.channel().isActive()) {
+            int lvl = Math.max(0, Math.min(4, h.opLevel()));
+            h.sendPacket(h.ctx, 0x22, pb -> {
+                pb.writeInt(h.eid);
+                pb.writeByte((byte) (24 + lvl));
+            });
+        }
+        NetworkHandler.refreshCommandsFor(h);
+    }
+
     public void kick(String reason) {
         h.sendFeedback("§c你已被踢出: " + reason, "red");
         if (h.ctx != null) h.ctx.close();
@@ -88,6 +101,34 @@ public final class Player implements CommandSender {
 
     public DimensionType getWorld() {
         return h.currentDim;
+    }
+
+    public World getBukkitWorld() {
+        return World.of(h.currentDim);
+    }
+
+    public Location getLocation() {
+        return new Location(World.of(h.currentDim), h.x, h.y, h.z, h.yaw, h.pitch);
+    }
+
+    public Location getEyeLocation() {
+        double eye = h.isSneaking ? 1.27 : 1.62;
+        return new Location(World.of(h.currentDim), h.x, h.y + eye, h.z, h.yaw, h.pitch);
+    }
+
+    public Vector getDirection() {
+        return getLocation().getDirection();
+    }
+
+    public void teleport(Location loc) {
+        if (loc == null) return;
+        DimensionType targetDim = loc.getDimension();
+        if (h.currentDim != targetDim) {
+            h.teleportToDimension(h.ctx, targetDim, false);
+        }
+        h.yaw = loc.getYaw();
+        h.pitch = loc.getPitch();
+        NetworkHandler.teleportPlayer(h, loc.getX(), loc.getY(), loc.getZ());
     }
 
     public void teleport(double x, double y, double z) {
@@ -232,7 +273,7 @@ public final class Player implements CommandSender {
     public void setHeldItemSlot(int slot) {
         if (slot >= 0 && slot <= 8 && h.ctx != null) {
             h.heldItemSlot = (short) slot;
-            h.sendPacket(h.ctx, 0x67, pb -> pb.writeByte((byte) slot));
+            h.sendPacket(h.ctx, 0x67, pb -> pb.writeVarInt(slot));
         }
     }
 
@@ -249,6 +290,19 @@ public final class Player implements CommandSender {
         if (h.data == null || item == null) return;
         ItemStackBuilder.writeToPlayerSlot(h.data, slot, item);
         h.sendSlotUpdate(0, slot);
+    }
+
+    public ItemStack getItemInOffHand() {
+        if (h.data == null || h.data.inventoryIds[45] <= 0 || h.data.inventoryCounts[45] <= 0) {
+            return new ItemStack(0, 0);
+        }
+        return ItemStackBuilder.fromPlayerSlot(h.data, 45);
+    }
+
+    public void setItemInOffHand(ItemStack item) {
+        if (h.data == null || item == null) return;
+        ItemStackBuilder.writeToPlayerSlot(h.data, 45, item);
+        h.sendSlotUpdate(0, 45);
     }
 
     /** 玩家背包槽(0-8 快捷栏, 9-35 主背包, 36-39 靴/腿/胸/头, 40 副手)。 */
@@ -313,16 +367,22 @@ public final class Player implements CommandSender {
 
     /** 关闭当前打开的任何窗口(含插件界面)。 */
     public void closeInventory() {
-        if (h.ctx != null) h.sendPacket(h.ctx, 0x13, pb -> pb.writeByte(0));
+        h.closeActiveInventory();
     }
 
     // ── 持久数据 ────────────────────────────────────────────────
 
     /** 插件持久数据容器(随玩家数据落盘)。 */
     public PersistentDataContainer getPersistentDataContainer() {
+        if (h.data == null) h.data = new PlayerData();
         PlayerData d = h.data;
         if (d.pluginData == null) d.pluginData = new java.util.HashMap<>();
         return new PersistentDataContainer(d.pluginData);
+    }
+
+    /** 发送插件消息包 (Play 0x18 custom_payload)。 */
+    public void sendPluginMessage(com.CharunCore.server.plugin.Plugin source, String channel, byte[] message) {
+        com.CharunCore.server.plugin.Server.get().getMessenger().sendPluginMessage(source, this, channel, message);
     }
 
     // ── 表现 ──────────────────────────────────────────────────

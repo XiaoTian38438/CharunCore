@@ -72,3 +72,6 @@ vcd.log
 tmp_*.py
 tmp_is/
 tmp_mc/
+
+### 示例插件构建产物 ###
+examples/out/

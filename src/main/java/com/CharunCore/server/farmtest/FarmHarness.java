@@ -12,6 +12,7 @@ import com.CharunCore.server.world.FluidEngine;
 import com.CharunCore.server.world.RandomTickEngine;
 import com.CharunCore.server.world.RedstoneEngine;
 import com.CharunCore.server.world.SpawnerSystem;
+import com.CharunCore.server.world.TrialAndSculkSystem;
 import com.CharunCore.server.world.WorldManager;
 import com.CharunCore.server.world.entity.Entity;
 import com.CharunCore.server.world.entity.EntityManager;
@@ -154,6 +155,7 @@ public final class FarmHarness {
         FluidEngine.clearScheduledTicks();
         NetworkHandler.players.clear();
         ContainerStore.clearAll();
+        TrialAndSculkSystem.clearAll();
     }
 
     /** 刷怪塔/末影人塔测试需要打开自然刷怪(默认关闭, 避免污染其它测试)。 */
@@ -379,6 +381,7 @@ public final class FarmHarness {
         try {
             EntityManager.tick();
             SpawnerSystem.tick();
+            TrialAndSculkSystem.tick();
             // ★ 与 Main 主循环对齐：`runGuarded("EndDragonFight", EndDragonFight::tick)`。
             //   漏掉它会让 Boss 血条刷新与 `checkRespawn`（四水晶复活）在测试里**永远不跑**，
             //   导致"无法复活末影龙"这类问题在无头测试中无法复现/验证。

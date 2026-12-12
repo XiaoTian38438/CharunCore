@@ -13,7 +13,20 @@ public record PluginDescription(
         List<String> depends,
         List<String> softDepends,
         Map<String, Object> commandsSection,
-        Map<String, Object> permissionsSection) {
+        Map<String, Object> permissionsSection,
+        String description,
+        String website,
+        String prefix,
+        String load,
+        List<String> loadBefore) {
+
+    public PluginDescription(
+            String name, String version, String main, String apiVersion,
+            List<String> authors, List<String> depends, List<String> softDepends,
+            Map<String, Object> commandsSection, Map<String, Object> permissionsSection) {
+        this(name, version, main, apiVersion, authors, depends, softDepends,
+                commandsSection, permissionsSection, "", "", name, "POSTWORLD", List.of());
+    }
 
     @SuppressWarnings("unchecked")
     public static PluginDescription fromYaml(Map<String, Object> yml) {
@@ -31,11 +44,18 @@ public record PluginDescription(
         if (authorsField instanceof List<?> l) l.forEach(a -> authors.add(str(a)));
         List<String> depends = listOf(yml.get("depend"));
         List<String> soft = listOf(yml.get("softdepend"));
+        List<String> loadBefore = listOf(yml.get("loadbefore"));
         Map<String, Object> commands = yml.get("commands") instanceof Map<?, ?> m
                 ? (Map<String, Object>) m : Map.of();
         Map<String, Object> permissions = yml.get("permissions") instanceof Map<?, ?> p
                 ? (Map<String, Object>) p : Map.of();
-        return new PluginDescription(name, version, main, api, authors, depends, soft, commands, permissions);
+        String desc = str(yml.getOrDefault("description", ""));
+        String website = str(yml.getOrDefault("website", ""));
+        String prefix = str(yml.getOrDefault("prefix", name));
+        String load = str(yml.getOrDefault("load", "POSTWORLD")).toUpperCase();
+        return new PluginDescription(
+                name, version, main, api, authors, depends, soft, commands, permissions,
+                desc, website, prefix, load, loadBefore);
     }
 
     private static String str(Object o) {
@@ -44,7 +64,13 @@ public record PluginDescription(
 
     private static List<String> listOf(Object o) {
         List<String> result = new ArrayList<>();
-        if (o instanceof List<?> l) l.forEach(e -> result.add(String.valueOf(e)));
+        if (o instanceof List<?> l) {
+            l.forEach(e -> {
+                if (e != null) result.add(String.valueOf(e).trim());
+            });
+        } else if (o instanceof String s && !s.isBlank()) {
+            result.add(s.trim());
+        }
         return result;
     }
 }

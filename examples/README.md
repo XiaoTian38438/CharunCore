@@ -1,33 +1,34 @@
-# CharunCore 示例插件
+# CharunCore 示例插件 (Paper API 对标版)
 
-三个完整可编译的示例插件, 演示插件 API 的主要能力。
+共 6 个完整可编译打包的示例插件，演示 CharunCore 插件系统的完整能力。
 
 | 示例 | 演示内容 |
 |---|---|
-| `EssentialsGUI` | 自定义容器菜单(Inventory)、物品元数据(ItemMeta)、持久数据(PDC)、命令注册 |
-| `InfoBoard` | 计分板侧边栏(Scoreboard/Objective/Team)、队伍前缀、ServerTickEvent、调度器 |
-| `Guard` | 事件取消(爆炸/火烧/区域保护)、权限、Tab 补全、物品发放 |
+| `EssentialsGUI` | `getCommand().setExecutor()`、`Inventory` 容器菜单、`ItemMeta`、`PersistentDataContainer`、`Bukkit.getWorld()` |
+| `InfoBoard` | `Scoreboard` / `Objective` / `Team`、`PluginRunnable` 定时任务、`Bukkit` 门面 |
+| `Guard` | 事件优先级/取消（防爆/防火/出生点保护）、`YamlConfiguration`、权限子节点 `children`、`TabCompleter` |
+| `CharunEconomy` | **`ServicesManager` 服务注册** (`EconomyService`)、`OfflinePlayer` + PDC 余额持久化、击杀奖励、多命令权限与补全 |
+| `SkyShop` | **`depend` 依赖排序** + **`ServicesManager` 跨插件消费服务** (`EconomyService`)、动态商店 GUI、配置化商品表 |
+| `MechanicsPlus` | **熔炉燃料/烧炼事件** (`FurnaceBurnEvent`/`FurnaceSmeltEvent`)、作物生长、落叶、潜行切手冲刺、`Messenger` 通道、`Location/Block/Vector` |
 
-## 编译打包 (以 EssentialsGUI 为例)
+## 一键编译打包全部示例插件
 
-```powershell
-# 前提: 主项目已 mvn compile (需要 target/classes)
-javac -encoding UTF-8 -cp "target/classes" -d out examples\EssentialsGUI\EssentialsPlugin.java
-# 连同 plugin.yml 打包
-Compress-Archive -Path out\*, examples\EssentialsGUI\plugin.yml -DestinationPath EssentialsGUI.zip
-Move-Item EssentialsGUI.zip plugins\EssentialsGUI.jar -Force
-# 或者用 jar 命令
-jar cf plugins\EssentialsGUI.jar -C out . examples\EssentialsGUI\plugin.yml
+```bash
+# 前提: 主核心已编译到 target/classes
+bash examples/build-examples.sh
 ```
 
-放到 `plugins/` 目录后重启服务器或 `/reloadplugins` 即可加载。
+生成的 `.jar` 位于 `examples/dist/` 目录。将需要的 `.jar` 复制到服务器 `plugins/` 目录后，重启服务器或控制台执行 `/reloadplugins` 即可生效。
 
-## 使用
+## 命令与演示用法
 
-- **EssentialsGUI**: `/menu` 打开传送菜单(主世界/下界/末地按钮), `/sethome` `/home` 个人主页(跨重启保留)
-- **InfoBoard**: 进服自动显示侧边栏(在线/时间/天气), OP 头上带 `[管理]` 前缀
-- **Guard**: 默认全服防爆+防火蔓延, 出生点 32 格保护区(OP 持金斧豁免), `/guard radius <n>` 调整
+- **EssentialsGUI**: `/menu`（`/telemenu`）打开传送菜单，`/sethome` / `/home` 个人主页
+- **InfoBoard**: 进服自动显示侧边栏信息板，OP 头顶自动挂 `[管理]` 前缀
+- **Guard**: 默认全服防爆 + 防火蔓延 + 出生点 32 格保护，`/guard radius <n> | explosions | firespread`
+- **CharunEconomy**: `/balance`（`/bal`）、`/pay <玩家> <金额>`、`/eco <give|take|set> <玩家> <金额>`，击杀生物获得金币奖励
+- **SkyShop**: 依赖 `CharunEconomy`，`/shop`（`/market`）打开商店或 `/shop buy <物品>`，`/sell` 出售主手物品换取金币
+- **MechanicsPlus**: `/mech <furnace|dash|decay|scan>` 切换增强特性，潜行状态按 `F` 切手可向前风行冲刺
 
 ## API 文档
 
-见 `docs/PLUGIN_API.md` — 全量接口说明(门面/Inventory/ItemMeta/Scoreboard/PDC/实体/底层包/事件表/调度器/权限/命令)。
+完整接口参考见 [PLUGIN_API.md](../docs/PLUGIN_API.md)。

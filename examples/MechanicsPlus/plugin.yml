@@ -1,0 +1,16 @@
+name: MechanicsPlus
+version: 1.0.0
+main: com.example.mechanics.MechanicsPlusPlugin
+api-version: '1.21'
+author: CharunCore
+description: 世界事件与新特性演示插件 (熔炉翻倍/作物加速/潜行冲刺/Messenger/PluginRunnable)
+permissions:
+  mechanics.admin:
+    description: 切换 MechanicsPlus 功能开关
+    default: op
+commands:
+  mech:
+    description: 管理 MechanicsPlus 世界增强开关
+    usage: /<command> <furnace|dash|decay|scan>
+    permission: mechanics.admin
+    aliases: [mp]

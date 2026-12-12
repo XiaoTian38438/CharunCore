@@ -9,11 +9,14 @@ import com.CharunCore.server.plugin.api.BossBar;
 import com.CharunCore.server.plugin.api.Entities;
 import com.CharunCore.server.plugin.api.Entity;
 import com.CharunCore.server.plugin.api.Inventory;
+import com.CharunCore.server.plugin.api.OfflinePlayer;
 import com.CharunCore.server.plugin.api.Scoreboard;
 import com.CharunCore.server.plugin.api.World;
 import com.CharunCore.server.plugin.command.CommandSender;
 import com.CharunCore.server.plugin.event.EventManager;
+import com.CharunCore.server.plugin.messaging.Messenger;
 import com.CharunCore.server.plugin.scheduler.ServerScheduler;
+import com.CharunCore.server.plugin.service.ServicesManager;
 import com.CharunCore.server.world.DimensionType;
 import com.CharunCore.server.world.WorldManager;
 
@@ -30,6 +33,8 @@ public final class Server {
     private static final Server INSTANCE = new Server();
 
     private final PluginManager pluginManager = new PluginManager();
+    private final ServicesManager servicesManager = new ServicesManager();
+    private final Messenger messenger = new Messenger();
 
     private Server() {}
 
@@ -39,6 +44,14 @@ public final class Server {
 
     public PluginManager getPluginManager() {
         return pluginManager;
+    }
+
+    public ServicesManager getServicesManager() {
+        return servicesManager;
+    }
+
+    public Messenger getMessenger() {
+        return messenger;
     }
 
     public EventManager getEventManager() {
@@ -61,6 +74,14 @@ public final class Server {
 
     public NetworkHandler getPlayer(UUID uuid) {
         return NetworkHandler.players.get(uuid);
+    }
+
+    public OfflinePlayer getOfflinePlayer(String name) {
+        return OfflinePlayer.of(name);
+    }
+
+    public OfflinePlayer getOfflinePlayer(UUID uuid) {
+        return OfflinePlayer.of(uuid);
     }
 
     public int getOnlineCount() {
@@ -128,9 +149,15 @@ public final class Server {
 
     /** 以控制台身份执行一条命令 (等价 Bukkit.dispatchCommand(console, cmd))。 */
     public boolean dispatchCommand(String commandLine) {
+        return dispatchCommand(CONSOLE, commandLine);
+    }
+
+    /** 以指定发送者身份执行一条命令 (等价 Bukkit.dispatchCommand(sender, cmd))。 */
+    public boolean dispatchCommand(CommandSender sender, String commandLine) {
+        if (commandLine == null) return false;
         String cmd = commandLine.startsWith("/") ? commandLine.substring(1) : commandLine;
         if (cmd.isBlank()) return false;
-        if (pluginManager.dispatchCommand(CONSOLE, cmd)) return true;
+        if (pluginManager.dispatchCommand(sender == null ? CONSOLE : sender, cmd)) return true;
         ConsoleCommandHandler.execute(cmd);
         return true;
     }
@@ -231,6 +258,10 @@ public final class Server {
 
     /** 设置全服时间并广播(0=清晨, 6000=正午, 13000=入夜)。 */
     public void setDayTime(long dayTime) {
+        int oldTime = (int) Main.dayTime;
+        var timeEvt = EventManager.INSTANCE.fire(
+                new com.CharunCore.server.plugin.event.events.TimeChangeEvent(oldTime, (int) dayTime));
+        if (timeEvt.isCancelled()) return;
         Main.dayTime = dayTime;
         NetworkHandler.broadcastTime();
     }

@@ -128,7 +128,8 @@ public class ItemFrameEntity extends Entity {
         if (itemId > 0) {
             EntityManager.spawnItemDrop(x, y, z, itemId, itemCount, itemMeta());
         }
-        EntityManager.spawnItemDrop(x, y, z, BlockManager.getItemIdByName("item_frame"), 1);
+        String dropName = "glow_item_frame".equals(typeName) ? "glow_item_frame" : "item_frame";
+        EntityManager.spawnItemDrop(x, y, z, BlockManager.getItemIdByName(dropName), 1);
         remove();
     }
 

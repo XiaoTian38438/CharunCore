@@ -1,0 +1,22 @@
+items:
+  diamond:
+    slot: 11
+    material: diamond
+    amount: 1
+    buy: 80.0
+    sell: 20.0
+    display: '§b璀璨钻石'
+  iron_ingot:
+    slot: 13
+    material: iron_ingot
+    amount: 8
+    buy: 40.0
+    sell: 4.0
+    display: '§f精炼铁锭'
+  cooked_beef:
+    slot: 15
+    material: cooked_beef
+    amount: 16
+    buy: 24.0
+    sell: 1.0
+    display: '§6香烤牛排'

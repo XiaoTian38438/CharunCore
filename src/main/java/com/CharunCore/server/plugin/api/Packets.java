@@ -41,24 +41,22 @@ public final class Packets {
 
     // ── 常用底层操作快捷方法 ────────────────────────────────────
 
-    /** 服务端强制刷新一个方块显示 (0x09 block_update)。 */
+    /** 服务端强制刷新单个方块显示 (0x08 block_update)。 */
     public static void sendBlockChange(Player player, int x, int y, int z, int blockStateId) {
-        send(player, 0x09, pb -> {
+        send(player, 0x08, pb -> {
             pb.writeLong(((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | (y & 0xFFF));
             pb.writeVarInt(blockStateId);
         });
     }
 
-    /** 服务端强制刷新一段方块(区块内, 0x0B section_blocks_update)。 */
+    /** 服务端强制刷新一段方块(区块内, 0x52 section_blocks_update)。 */
     public static void sendMultiBlockChange(Player player, int chunkX, int chunkY, int chunkZ,
                                             long[] packedCoords, int[] states) {
-        send(player, 0x0B, pb -> {
+        send(player, 0x52, pb -> {
             pb.writeLong(((long) (chunkX & 0x3FFFFF) << 42) | ((long) (chunkZ & 0x3FFFFF) << 20) | (chunkY & 0xFFFFF));
             pb.writeVarInt(packedCoords.length);
-            pb.writeVarInt(0); // array size占位(无 palette 直接值数组)
             for (int i = 0; i < packedCoords.length; i++) {
-                pb.writeVarInt((int) (packedCoords[i] >> 12));
-                pb.writeVarInt(states[i]);
+                pb.writeVarLong(((long) states[i] << 12) | (packedCoords[i] & 0xFFFL));
             }
         });
     }

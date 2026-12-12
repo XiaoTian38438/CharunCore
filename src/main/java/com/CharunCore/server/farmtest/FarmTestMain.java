@@ -201,6 +201,7 @@ public final class FarmTestMain {
             run("support", TestSupport::run);
             run("play", TestPlaythrough::run);
             run("structrefactor", TestStructureRefactor::run);
+            run("bugfix2", TestBugfixBatch2::run);
             System.out.println("\n(更多农场测试陆续接入)");
         } else {
             for (String a : args) {
@@ -397,6 +398,8 @@ public final class FarmTestMain {
                     case "play" -> run("play", TestPlaythrough::run);
                     case "structrefactor" -> run("structrefactor", TestStructureRefactor::run);
                     case "structure-parity" -> run("structure-parity", StructureParityGate::run);
+                    case "bugfix2" -> run("bugfix2", TestBugfixBatch2::run);
+                    case "pluginsys" -> run("pluginsys", TestPluginSystem::run);
                 }
             }
         }

@@ -77,18 +77,15 @@ public final class Team {
     synchronized void addViewer(NetworkHandler v) {
         if (v.ctx == null || !v.ctx.channel().isActive()) return;
         if (viewers.add(v)) {
-            v.sendPacket(v.ctx, 0x6B, pb -> writeTeam(pb, 0));
-            for (String e : entries) {
-                final String fe = e;
-                v.sendPacket(v.ctx, 0x6B, pb -> writePlayers(pb, 3, fe));
-            }
+            final java.util.List<String> snapshot = new java.util.ArrayList<>(entries);
+            v.sendPacket(v.ctx, 0x6B, pb -> writeTeam(pb, 0, snapshot));
         }
     }
 
     private void update() {
         for (NetworkHandler v : viewers) {
             if (v.ctx == null || !v.ctx.channel().isActive()) continue;
-            v.sendPacket(v.ctx, 0x6B, pb -> writeTeam(pb, 2));
+            v.sendPacket(v.ctx, 0x6B, pb -> writeTeam(pb, 2, java.util.Collections.emptyList()));
         }
     }
 
@@ -119,7 +116,7 @@ public final class Team {
         };
     }
 
-    private void writeTeam(PacketBuffer pb, int method) {
+    private void writeTeam(PacketBuffer pb, int method, java.util.List<String> initialPlayers) {
         pb.writeString(name);
         pb.writeByte(method);
         if (method == 0 || method == 2) {
@@ -127,9 +124,13 @@ public final class Team {
             pb.writeByte((friendlyFire ? 0x01 : 0) | (seeFriendlyInvisibles ? 0x02 : 0));
             pb.writeVarInt(visId(nametagVisibility));
             pb.writeVarInt(collisionId(collisionRule));
-            pb.writeByte(color);
+            pb.writeVarInt(color);
             pb.writeAnonymousNbt(NbtMap.builder().putString("text", prefix).build());
             pb.writeAnonymousNbt(NbtMap.builder().putString("text", suffix).build());
+        }
+        if (method == 0) {
+            pb.writeVarInt(initialPlayers.size());
+            for (String e : initialPlayers) pb.writeString(e);
         }
     }
 

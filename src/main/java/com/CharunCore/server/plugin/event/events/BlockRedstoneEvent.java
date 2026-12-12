@@ -7,7 +7,7 @@ public final class BlockRedstoneEvent extends Event {
     private final int y;
     private final int z;
     private final int oldPower;
-    private final int newPower;
+    private int newPower;
 
     public BlockRedstoneEvent(int x, int y, int z, int oldPower, int newPower) { this.x=x; this.y=y; this.z=z; this.oldPower=oldPower; this.newPower=newPower; }
 
@@ -16,4 +16,8 @@ public final class BlockRedstoneEvent extends Event {
     public int getZ() { return z; }
     public int getOldPower() { return oldPower; }
     public int getNewPower() { return newPower; }
+    public void setNewPower(int newPower) { this.newPower = Math.max(0, Math.min(15, newPower)); }
+    public int getOldCurrent() { return oldPower; }
+    public int getNewCurrent() { return newPower; }
+    public void setNewCurrent(int newCurrent) { setNewPower(newCurrent); }
 }

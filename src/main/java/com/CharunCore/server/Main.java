@@ -209,6 +209,7 @@ public class Main {
                 // 容器不走), 且毒数据存盘后重启也复现(症状即"假死后遗症, 重启无效删档才好")。
                 runGuarded("EntityManager", EntityManager::tick);
                 runGuarded("SpawnerSystem", SpawnerSystem::tick);
+                runGuarded("TrialAndSculk", TrialAndSculkSystem::tick);
                 runGuarded("EndDragonFight", EndDragonFight::tick);
                 runGuarded("FluidEngine", FluidEngine::tick);
                 runGuarded("ContainerStore", ContainerStore::tick);
@@ -399,10 +400,12 @@ public class Main {
         }
     }
 
-    /** 由控制台 /stop 调用：关闭监听通道与所有线程池, 并退出 JVM。 */
+    /** 由控制台 /stop 调用：先刷盘玩家数据与全部脏区块，再关闭监听通道与线程池并退出。 */
     public static void stopServer() {
         System.out.println("[系统] 正在停止服务器...");
         RUNNING = false;
+        try { NetworkHandler.saveAllOnlinePlayers(); } catch (Throwable ignored) {}
+        try { WorldManager.saveAllLoadedChunks(); } catch (Throwable ignored) {}
         if (serverChannel != null) {
             try { serverChannel.close().sync(); } catch (Exception ignored) {}
             serverChannel = null;

@@ -28,6 +28,14 @@ public class Entity {
     public float getPitch() { return h.pitch; }
 
     public DimensionType getWorld() { return h.dim; }
+    public World getBukkitWorld() { return World.of(h.dim); }
+    public Location getLocation() { return new Location(World.of(h.dim), h.x, h.y, h.z, h.yaw, h.pitch); }
+    public Vector getVelocity() { return new Vector(h.vx, h.vy, h.vz); }
+    public void setVelocity(Vector v) { if (v != null) setVelocity(v.getX(), v.getY(), v.getZ()); }
+    public void teleport(Location loc) {
+        if (loc != null) teleport(loc.getX(), loc.getY(), loc.getZ());
+    }
+    public boolean isDead() { return !isValid(); }
 
     /** 是否仍存活于世界。 */
     public boolean isValid() { return EntityManager.getEntity(h.id) == h; }

@@ -152,8 +152,8 @@ public final class TestItemFrameComponents {
         p.ctx = null;
     }
 
-    // ── §D 空手取出: 掉落物带组件 ──────────────────────────────────────
-    private static void sectionD(int book) {
+    // ── §D 原版取出与旋转: 空手右键继续旋转, 第一次左键弹出物品(保留框) ────
+    private static void sectionD(int book) throws Exception {
         p.data.inventoryIds[36] = 0;
         p.data.inventoryCounts[36] = 0;
         ItemFrameEntity frame = null;
@@ -162,8 +162,23 @@ public final class TestItemFrameComponents {
         }
         h.expect("自检: 框内仍有书", frame != null);
         if (frame == null) return;
-        FarmHarness.interactEntity(p, frame.id, false);   // 空手 ⇒ 取出
+        int prevRot = frame.frameRotation;
+        FarmHarness.interactEntity(p, frame.id, false);   // 空手右键 ⇒ 旋转 +1(原版行为)
+        h.expect("★ 空手右键 → 旋转 +1", frame.frameRotation == (prevRot + 1) % 8);
+        h.expect("★ 空手右键不弹出物品", frame.itemId == book);
 
+        // 左键攻击(type=1): 弹出框内物品(带组件), 保留空展示框
+        Method handlePlay = NetworkHandler.class.getDeclaredMethod("handlePlay",
+            ChannelHandlerContext.class, PacketBuffer.class, int.class);
+        handlePlay.setAccessible(true);
+        ByteBuf buf = Unpooled.buffer();
+        PacketBuffer pb = new PacketBuffer(buf);
+        pb.writeVarInt(frame.id);
+        pb.writeVarInt(1);          // type = ATTACK
+        pb.writeBoolean(false);     // secondary
+        handlePlay.invoke(p, null, pb, 0x19);
+
+        h.expect("★ 左键取出后展示框仍在", EntityManager.getEntities().get(frame.id) != null);
         h.expect("★ 取出后框内清空", frame.itemId == 0 && frame.itemCount == 0);
         h.expect("★ 取出后框内组件清空",
             frame.itemCustomName == null && frame.itemEnchants == null);
@@ -178,28 +193,18 @@ public final class TestItemFrameComponents {
         }
     }
 
-    // ── §E 左键打掉: dropWithFrame 带组件 + 框自身掉落 ─────────────────
+    // ── §E 空框左键打掉: 再左键空框掉落框自身 ──────────────────────────
     private static void sectionE(int book) throws Exception {
         ItemFrameEntity frame = null;
         for (var e : EntityManager.getEntities().values()) {
-            if (e instanceof ItemFrameEntity f && f.itemId == 0) frame = f;   // §D 取空的那个
+            if (e instanceof ItemFrameEntity f && f.itemId == 0) frame = f;
         }
-        if (frame == null) {
-            for (var e : EntityManager.getEntities().values()) {
-                if (e instanceof ItemFrameEntity f) frame = f;
-            }
-        }
-        h.expect("自检: 找到展示框", frame != null);
+        h.expect("自检: 找到空展示框", frame != null);
         if (frame == null) return;
-        // 重新放入一本带组件的书
-        frame.setItem(book, 1, NetworkHandler.ItemMeta.of(
-            new java.util.HashMap<>(Map.of(BlockManager.getEnchantId("sharpness"), 5)),
-            null, "将掉之书", 0, -1, -1));
-        // 清掉 §D 取出时留下的掉落物, 否则后面按 itemId 匹配会张冠李戴
         for (ItemEntity it : new ArrayList<>(h.items())) EntityManager.removeEntity(it.id);
         int before = h.items().size();
 
-        // 左键攻击(type=1): 连同内含物品一起打掉
+        // 对空框左键(type=1): 破坏展示框自身
         Method handlePlay = NetworkHandler.class.getDeclaredMethod("handlePlay",
             ChannelHandlerContext.class, PacketBuffer.class, int.class);
         handlePlay.setAccessible(true);
@@ -210,17 +215,14 @@ public final class TestItemFrameComponents {
         pb.writeBoolean(false);     // secondary
         handlePlay.invoke(p, null, pb, 0x19);
 
-        h.expect("★ 攻击后展示框被移除",
+        h.expect("★ 空框左键后展示框被移除",
             EntityManager.getEntities().get(frame.id) == null);
         int frameItemId = BlockManager.getItemIdByName("item_frame");
-        boolean bookDropped = false, frameDropped = false;
-        String droppedName = null;
+        boolean frameDropped = false;
         for (ItemEntity it : h.items()) {
-            if (it.itemId == book) { bookDropped = true; droppedName = it.itemCustomName; }
             if (it.itemId == frameItemId) frameDropped = true;
         }
-        h.expect("★ 框内物品掉出且带自定义名", bookDropped && "将掉之书".equals(droppedName));
-        h.expect("★ 展示框自身也掉落", frameDropped);
+        h.expect("★ 展示框自身掉落", frameDropped);
         h.note("打掉前掉落物数 " + before + " → 后 " + h.items().size());
     }
 

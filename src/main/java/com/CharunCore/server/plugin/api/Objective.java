@@ -52,7 +52,7 @@ public final class Objective {
         for (NetworkHandler v : viewers) {
             if (v.ctx == null || !v.ctx.channel().isActive()) continue;
             final String fEntry = entry;
-            v.sendPacket(v.ctx, 0x29, pb -> {
+            v.sendPacket(v.ctx, 0x4D, pb -> {
                 pb.writeString(fEntry);
                 pb.writeBoolean(true);
                 pb.writeString(name);
@@ -138,7 +138,7 @@ public final class Objective {
         pb.writeByte(method);
         if (method == 0 || method == 2) {
             pb.writeAnonymousNbt(NbtMap.builder().putString("text", displayName).build());
-            pb.writeByte(renderType);
+            pb.writeVarInt(renderType);
             pb.writeBoolean(false); // numberFormat absent
         }
     }

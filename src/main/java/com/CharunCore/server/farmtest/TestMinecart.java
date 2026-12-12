@@ -76,7 +76,72 @@ public final class TestMinecart {
             + "，起点 z=" + (cz + 0.5) + "）", m.z > cz + 0.6);
         h.expect("C2 转向后 dirZ = +1（实测 " + m.dirZ + "）", m.dirZ == 1);
 
+        // ── D 协议回归：0x35 move_minecart_along_track 字节长度严格对标 MinecartStep(2×ROTATION_BYTE + float) ──
+        com.CharunCore.server.world.entity.EntityManager.addEntity(m);
+        com.CharunCore.server.network.NetworkHandler viewer = h.addPlayer(cx + 0.5, by + 1, cz + 0.5);
+        io.netty.channel.embedded.EmbeddedChannel ch = new io.netty.channel.embedded.EmbeddedChannel(
+                new io.netty.channel.ChannelInboundHandlerAdapter());
+        try {
+            java.lang.reflect.Field f = com.CharunCore.server.network.NetworkHandler.class.getDeclaredField("ctx");
+            f.setAccessible(true);
+            f.set(viewer, ch.pipeline().firstContext());
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+        java.lang.reflect.Method syncMethod;
+        try {
+            syncMethod = com.CharunCore.server.world.entity.EntityManager.class.getDeclaredMethod("syncTracking");
+            syncMethod.setAccessible(true);
+            m.x += 0.25;
+            m.yaw = 90.0f;
+            syncMethod.invoke(null);
+            // 排干初始 spawn 包后再推一格抓稳态 0x35
+            Object outMsg;
+            while ((outMsg = ch.readOutbound()) != null) {
+                if (outMsg instanceof io.netty.buffer.ByteBuf b) b.release();
+            }
+            m.x += 0.25;
+            syncMethod.invoke(null);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+        Object outMsg;
+        int stepPayloadBytes = -1;
+        while ((outMsg = ch.readOutbound()) != null) {
+            if (!(outMsg instanceof io.netty.buffer.ByteBuf buf)) continue;
+            try {
+                byte[] all = new byte[buf.readableBytes()];
+                buf.getBytes(buf.readerIndex(), all);
+                int[] pos = {0};
+                readVarInt(all, pos); // packet length
+                int pktId = readVarInt(all, pos);
+                if (pktId == 0x35) {
+                    int eid = readVarInt(all, pos);
+                    int cnt = readVarInt(all, pos);
+                    if (eid == m.id && cnt == 1) {
+                        stepPayloadBytes = all.length - pos[0];
+                    }
+                }
+            } finally {
+                buf.release();
+            }
+        }
+        // 1 个 MinecartStep = 3*double(24) + 3*double(24) + 2*byte(2) + float(4) = 54 字节 (旧版错写 2 个 float = 60 字节)
+        h.expect("D1 ★ 0x35 move_minecart_along_track 单个 MinecartStep 载荷正好 54 字节（无 6 字节溢出，实测="
+                + stepPayloadBytes + "）", stepPayloadBytes == 54);
+        FarmHarness.teardownAll();
         h.report("#24 minecart");
+    }
+
+    private static int readVarInt(byte[] a, int[] pos) {
+        int val = 0, shift = 0;
+        while (pos[0] < a.length) {
+            byte b = a[pos[0]++];
+            val |= (b & 0x7F) << shift;
+            if ((b & 0x80) == 0) break;
+            shift += 7;
+        }
+        return val;
     }
 
     /** 在 (bx,by,bz) 放一辆向东 0.3 速的矿车，跑 n tick，返回每 tick 后的 x（含初始值）。 */

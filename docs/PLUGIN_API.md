@@ -477,57 +477,60 @@ registerEvents(new MyListener());
 
 扩展新事件: 继承 `Event` → 在逻辑处 `EventManager.INSTANCE.fire(...)`。
 
-## 13. 调度器
+## 13. 调度器 (`ServerScheduler` / `PluginRunnable`)
 
 ```java
-ServerScheduler s = getScheduler();
-var ref = ServerScheduler.ref(this);
-long id = s.runTaskTimer(ref, task, delayTicks, periodTicks);  // 主线程周期
-s.runTaskLater(ref, task, delayTicks);                          // 主线程延迟
-s.runTask(ref, task);                                           // 主线程下一 tick
-s.runTaskAsync(ref, ioTask);                                    // 异步池, 勿直接改世界
-s.cancel(id);                                                   // 按 id 取消
-// 插件卸载自动取消其全部任务
+// 1. Paper 风格直接使用 PluginRunnable（推荐）
+new PluginRunnable() {
+    @Override public void run() {
+        if (done) cancel();
+    }
+}.runTaskTimer(this, 20L, 20L);
+
+// 2. 使用 ServerScheduler 直传 Plugin
+ServerScheduler.PluginTask task = getScheduler().runTaskLater(this, () -> ..., 40L);
+task.cancel();
+getScheduler().runTaskAsynchronously(this, () -> ...);
+// 插件卸载会自动取消所有同步/异步任务
 ```
 
 ## 14. 权限
 
-- 注册: `PermissionManager.register("myplugin.cmd", Default.OP)`；或 plugin.yml `permissions:` 块。
-- 运行时附件: `PermissionManager.setPermission(player, node, true/false)`，登出自动清理。
-- 判定顺序: Lv5 全通过 > 附件显式值 > 注册默认值 > 未注册节点要求 OP。
-- 命令权限: PluginCommand 构造可传 permission(自动校验), 或 executor 内 `sender.hasPermission(node)`。
+- 注册: `PermissionManager.register("myplugin.cmd", Default.OP, getName(), childrenMap)`；或 `plugin.yml` `permissions:` 块（保留节点完整名称，支持 `children:` 继承）。
+- 运行时附件: `PermissionManager.setPermission(player, node, true/false)`，支持 `*` 与 `prefix.*` 通配符。
+- 判定顺序: Lv5 全通过 > 附件显式/通配符值 > `children` 父节点继承 > 注册默认值 (`EVERYONE`/`OP`/`NOT_OP`/`NOBODY`)。
 
 ## 15. 命令与补全
 
+`plugin.yml` 中 `commands:` 声明后会自动生成 `PluginCommand` 实例（含 `permission`/`usage`/`aliases`），并下发至客户端命令树（支持按权限过滤及带参 Tab）：
+
 ```java
-registerCommand("spawn", "回出生点", new CommandExecutor() {
-    @Override public boolean onCommand(CommandSender s, String label, String[] args) {
-        if (!s.isPlayer()) return true;
-        ((Player) s).teleport(0, 100, 0);
-        return true;
-    }
-    @Override public java.util.List<String> onTabComplete(CommandSender s, String label, String[] args) {
-        return List.of("help");
-    }
-}, "sp");
+var cmd = getCommand("guard");
+cmd.setExecutor((sender, label, args) -> { ... return true; });
+cmd.setTabCompleter((sender, command, alias, args) -> List.of("radius", "explosions"));
 ```
 
-路由: 玩家 `/cmd`、控制台 `cmd` 均优先派发插件命令; 注册后 Brigadier 树自动刷新(Tab 可见)。
-命令执行时传入的 sender 即 `plugin.api.Player`。
+## 16. 配置 (`YamlConfiguration`)
 
-## 16. 配置
+`getConfig()` 返回 `YamlConfiguration`（兼 `Map<String, Object>` 接口）：
 
-`saveDefaultConfig()` 从 jar 释放 config.yml; `getConfig()` 返回嵌套 Map/List/标量; `reloadConfig()/saveConfig()`。
-YAML 子集: 嵌套 map/列表/引号标量/注释/类型自动识别。
+```java
+saveDefaultConfig();
+reloadConfig();
+int radius = getConfig().getInt("spawn-radius", 32);
+List<String> tags = getConfig().getStringList("shop.tags");
+getConfig().set("shop.rate", 1.5);
+saveConfig();
+```
 
 ---
 
-## 17. 与 Paper 的差异(现状)
+## 17. Paper 对标高级能力 (`Bukkit` / 空间模型 / 服务 / 通道 / 离线玩家)
 
-- 文本为 String(§ 颜色码), 无 Adventure Component。
-- ItemMeta 全部组件(displayName/enchants/damage/lore/unbreakable/glint)全链路持久:
-  玩家背包 + 箱子/木桶/潜影盒/末影箱/熔炉/漏斗/发射器/酿造台(BE NBT components) + 光标/掉落物搬运。
-  例外: 铁砧/锻造台/切石机/砂轮/附魔台等离散槽位处理时 lore/unbreakable/glint 会丢失(仍保留附魔/改名/耐久)。
-- 自定义 Inventory 不支持强制放置光标物品的高阶操作(QUICK_CRAFT 拖拽走原生逻辑)。
-- 事件 60+ 类已全部接线(见总表); 未接线事件触发时会静默跳过。
-- PDC 值以 String 序列化, 类型为便利封装; 随玩家 .dat 的 CharunCorePluginData 复合标签落盘。
+- **`Bukkit` 静态入口**：`Bukkit.getPlayer(...)`、`Bukkit.getOfflinePlayer(...)`、`Bukkit.getServicesManager()`、`Bukkit.getMessenger()`、`Bukkit.getScheduler()`、`Bukkit.getWorlds()`。
+- **空间模型**：`Location`（含 `World`、`x/y/z/yaw/pitch`、`distance`、`getDirection`、`getBlock`）、`Vector`、`Block`（`getType`、`setType`、`isSolid`、`breakNaturally`、`getRelative`、`getLightLevel`）。
+- **`OfflinePlayer`**：支持离线读写 `getPersistentDataContainer()` 与 `saveData()`、`isOp`/`setOp`、`isBanned`。
+- **`ServicesManager` & `PluginClassLoader`**：支持插件跨 JAR 类共享与按 `ServicePriority` 注册/消费接口服务（见 `examples/CharunEconomy` 与 `examples/SkyShop`）。
+- **`Messenger` 插件消息通道**：支持 `registerOutgoingPluginChannel` / `registerIncomingPluginChannel` / `player.sendPluginMessage(...)`（接入 Play `0x15`/`0x18 custom_payload`）。
+- **全量事件**：全部 60+ 内置事件均已真实接入服务端管线并支持 `Event` 基类继承监听，外加 `AsyncPlayerPreLoginEvent`、`PlayerSwapHandItemsEvent`、`EntityBreedEvent`、`PluginEnableEvent`、`PluginDisableEvent`。
+- **示例插件 (`examples/`)**：`EssentialsGUI`、`InfoBoard`、`Guard`、`CharunEconomy`、`SkyShop`、`MechanicsPlus`，运行 `bash examples/build-examples.sh` 可打包全部示例至 `examples/dist/*.jar`。

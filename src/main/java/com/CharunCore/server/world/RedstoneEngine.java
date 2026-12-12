@@ -107,6 +107,7 @@ public class RedstoneEngine {
         // 本批涉及的红石线集合: BFS 后做多轮收敛重算(单次通过不保证 power 收敛,
         // 拆电源后长线衰减不彻底会残留"微弱信号"且落盘后重进仍在)。
         java.util.Set<Long> wirePositions = new java.util.HashSet<>();
+        java.util.Map<Long, Integer> wireOldPowers = new java.util.HashMap<>();
         // #23 修复: 铁轨链也参与收敛重算。BFS 单次通过可能先处理链上轨、后处理相邻电源
         // (红石线), 导致轨读到旧 power -> 整链算成 false 只激活源相邻 1 根。收敛轮保证电源就绪后再定。
         java.util.Set<Long> railPositions = new java.util.HashSet<>();
@@ -116,7 +117,9 @@ public class RedstoneEngine {
         // 先更新该位置自身（如果是红石线，计算 power + 形状）
         int selfState = getState(x, y, z);
         if ("redstone_wire".equals(BlockStateHelper.getName(selfState))) {
-            wirePositions.add(posKey(x, y, z));
+            long sk = posKey(x, y, z);
+            wirePositions.add(sk);
+            wireOldPowers.putIfAbsent(sk, parseWirePower(selfState));
             int newState = selfState;
             int power = calcWirePower(x, y, z);
             String curP = BlockStateHelper.getProp(selfState, "power");
@@ -142,8 +145,13 @@ public class RedstoneEngine {
             registerTracked(ctxDim(), x, y, z, "daylight_detector");
             int sig = daylightSignal(selfState);
             String curP = BlockStateHelper.getProp(selfState, "power");
-            if (curP == null || !curP.equals(String.valueOf(sig))) {
-                int ns = BlockStateHelper.withProp(selfState, "power", String.valueOf(sig));
+            int oldP = 0;
+            try { if (curP != null) oldP = Integer.parseInt(curP); } catch (NumberFormatException ignored) {}
+            if (curP == null || oldP != sig) {
+                var rsEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                        new com.CharunCore.server.plugin.event.events.BlockRedstoneEvent(x, y, z, oldP, sig));
+                int finalPower = rsEvt.isCancelled() ? oldP : rsEvt.getNewPower();
+                int ns = BlockStateHelper.withProp(selfState, "power", String.valueOf(finalPower));
                 putState(x, y, z, ns);
                 NetworkHandler.broadcastBlockChange(ctxDim(), x, y, z, ns);
             }
@@ -205,7 +213,9 @@ public class RedstoneEngine {
 
                 if ("redstone_wire".equals(name)) {
                     // 收集线位置供 BFS 后收敛重算
-                    wirePositions.add(posKey(nb[0], nb[1], nb[2]));
+                    long wk = posKey(nb[0], nb[1], nb[2]);
+                    wirePositions.add(wk);
+                    wireOldPowers.putIfAbsent(wk, parseWirePower(ns));
                     // 计算该wire应有的功率
                     int power = calcWirePower(nb[0], nb[1], nb[2]);
                     String cur_p = BlockStateHelper.getProp(ns, "power");
@@ -430,6 +440,7 @@ public class RedstoneEngine {
                     long dk = posKey(hx, vy, hz);
                     if (visited.add(dk)) {
                         wirePositions.add(dk);
+                        wireOldPowers.putIfAbsent(dk, parseWirePower(vState));
                         queue.add(new int[]{hx, vy, hz, depth - 1});
                     }
                 }
@@ -455,6 +466,27 @@ public class RedstoneEngine {
                     }
                 }
                 if (!anyChange) break;
+            }
+            var rsListeners = com.CharunCore.server.plugin.event.EventManager.INSTANCE.snapshot()
+                    .get(com.CharunCore.server.plugin.event.events.BlockRedstoneEvent.class);
+            if (rsListeners != null && !rsListeners.isEmpty()) {
+                for (Long wk : wirePositions) {
+                    int wx = keyX(wk), wy = keyY(wk), wz = keyZ(wk);
+                    int ws = getState(wx, wy, wz);
+                    if (!"redstone_wire".equals(BlockStateHelper.getName(ws))) continue;
+                    int oldP = wireOldPowers.getOrDefault(wk, 0);
+                    int newP = parseWirePower(ws);
+                    if (oldP != newP) {
+                        var rsEvt = com.CharunCore.server.plugin.event.EventManager.INSTANCE.fire(
+                                new com.CharunCore.server.plugin.event.events.BlockRedstoneEvent(wx, wy, wz, oldP, newP));
+                        int finalP = rsEvt.isCancelled() ? oldP : rsEvt.getNewPower();
+                        if (finalP != newP) {
+                            int ns2 = BlockStateHelper.withProp(ws, "power", String.valueOf(finalP));
+                            putState(wx, wy, wz, ns2);
+                            NetworkHandler.broadcastBlockChange(ctxDim(), wx, wy, wz, ns2);
+                        }
+                    }
+                }
             }
             // #23 修复: 铁轨链收敛。与红石线同理, 单轮 BFS 可能让链上轨读到未就绪的电源 power,
             // 整链被算 false。反复重算所有链上轨直到稳定(原版铁轨链最长 8+1+8=17 格)。
@@ -2882,5 +2914,11 @@ public class RedstoneEngine {
         int capped = Math.min(count, maxWeight);
         // 原版: ceil(capped/maxWeight * 15)
         return (capped * 15 + maxWeight - 1) / maxWeight;
+    }
+
+    private static int parseWirePower(int state) {
+        String p = BlockStateHelper.getProp(state, "power");
+        if (p == null) return 0;
+        try { return Integer.parseInt(p); } catch (NumberFormatException ignored) { return 0; }
     }
 }

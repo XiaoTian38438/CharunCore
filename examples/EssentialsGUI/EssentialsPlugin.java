@@ -1,50 +1,50 @@
 package com.example.essentials;
 
+import com.CharunCore.server.plugin.Bukkit;
 import com.CharunCore.server.plugin.Plugin;
 import com.CharunCore.server.plugin.api.Inventory;
 import com.CharunCore.server.plugin.api.InventoryClickContext;
 import com.CharunCore.server.plugin.api.ItemMeta;
 import com.CharunCore.server.plugin.api.ItemStack;
-import com.CharunCore.server.plugin.api.Player;
 import com.CharunCore.server.plugin.api.PersistentDataContainer;
+import com.CharunCore.server.plugin.api.Player;
 import com.CharunCore.server.plugin.api.World;
-import com.CharunCore.server.plugin.command.CommandExecutor;
-import com.CharunCore.server.plugin.command.CommandSender;
-import com.CharunCore.server.plugin.event.EventListener;
 import com.CharunCore.server.plugin.event.EventHandler;
+import com.CharunCore.server.plugin.event.EventListener;
 import com.CharunCore.server.plugin.event.events.PlayerJoinEvent;
 
-import java.util.List;
-
 /**
- * 示例: 传送菜单 GUI + 个人主页 (PDC 持久化)。
- * 演示 Inventory / ItemMeta / PersistentDataContainer / 命令 / 事件。
+ * 示例: 传送菜单 GUI + 个人主页 (对标 Paper getCommand + Inventory + PDC)。
  */
 public class EssentialsPlugin extends Plugin implements EventListener {
 
     @Override
     public void onEnable() {
-        registerEvents(this);
+        registerEvents(this, this);
 
-        registerCommand("menu", "打开传送菜单", (sender, label, args) -> {
-            if (!sender.isPlayer()) return true;
+        getCommand("menu").setExecutor((sender, label, args) -> {
+            if (!sender.isPlayer()) {
+                sender.sendMessage("控制台无法打开 GUI 菜单");
+                return true;
+            }
             openTeleportMenu((Player) sender);
             return true;
         });
 
-        registerCommand("sethome", "设置个人主页", (sender, label, args) -> {
+        getCommand("sethome").setExecutor((sender, label, args) -> {
             if (!sender.isPlayer()) return true;
             Player p = (Player) sender;
             PersistentDataContainer pdc = p.getPersistentDataContainer();
-            pdc.setString("essentials.home.x", String.valueOf((int) p.getX()));
-            pdc.setString("essentials.home.y", String.valueOf((int) p.getY()));
-            pdc.setString("essentials.home.z", String.valueOf((int) p.getZ()));
+            pdc.setInt("essentials.home.x", p.getLocation().getBlockX());
+            pdc.setInt("essentials.home.y", p.getLocation().getBlockY());
+            pdc.setInt("essentials.home.z", p.getLocation().getBlockZ());
             pdc.setString("essentials.home.dim", p.getWorld().key);
-            p.sendMessage("§a主页已设置 (" + (int) p.getX() + ", " + (int) p.getY() + ", " + (int) p.getZ() + ")");
+            p.sendMessage("§a主页已设置 (" + p.getLocation().getBlockX() + ", "
+                    + p.getLocation().getBlockY() + ", " + p.getLocation().getBlockZ() + ")");
             return true;
         });
 
-        registerCommand("home", "回到个人主页", (sender, label, args) -> {
+        getCommand("home").setExecutor((sender, label, args) -> {
             if (!sender.isPlayer()) return true;
             Player p = (Player) sender;
             PersistentDataContainer pdc = p.getPersistentDataContainer();
@@ -55,10 +55,7 @@ public class EssentialsPlugin extends Plugin implements EventListener {
             int x = pdc.getInt("essentials.home.x", 0);
             int y = pdc.getInt("essentials.home.y", 64);
             int z = pdc.getInt("essentials.home.z", 0);
-            World w = "minecraft:the_nether".equals(pdc.getString("essentials.home.dim", ""))
-                    ? World.nether()
-                    : "minecraft:the_end".equals(pdc.getString("essentials.home.dim", ""))
-                    ? World.theEnd() : World.overworld();
+            World w = Bukkit.getWorld(pdc.getString("essentials.home.dim", "overworld"));
             p.teleport(w, x + 0.5, y + 1, z + 0.5);
             p.sendMessage("§a已传送回主页");
             return true;
@@ -67,10 +64,8 @@ public class EssentialsPlugin extends Plugin implements EventListener {
         getLogger().info("EssentialsGUI 已启用");
     }
 
-    /** 传送菜单: 27 格 GUI, 装饰玻璃 + 传送按钮。 */
     private void openTeleportMenu(Player p) {
-        Inventory menu = Server().createInventory(27, "§8传送菜单");
-
+        Inventory menu = getServer().createInventory(27, "§8传送菜单");
         menu.fill(Inventory.decor("gray_stained_glass_pane", " "));
 
         menu.setItem(11, ItemStack.of("grass_block", 1)
@@ -88,12 +83,11 @@ public class EssentialsPlugin extends Plugin implements EventListener {
 
         menu.onClick((InventoryClickContext ctx) -> {
             Player pl = ctx.getPlayer();
-            if (!ctx.inMenuArea()) return;          // 点在玩家背包区, 放行原生逻辑
-            ctx.setCancelled(true);                 // 菜单格不可拿走
-            int slot = ctx.getSlot();
-            switch (slot) {
+            if (!ctx.inMenuArea()) return;
+            ctx.setCancelled(true);
+            switch (ctx.getSlot()) {
                 case 11 -> {
-                    pl.teleport(World.overworld(), 0.5, World.overworld().getHighestBlockYAt(0, 0) + 1.0, 0.5);
+                    pl.teleport(World.overworld().getSpawnLocation());
                     pl.sendMessage("§a已传送到主世界出生点");
                     pl.closeInventory();
                 }
@@ -125,13 +119,4 @@ public class EssentialsPlugin extends Plugin implements EventListener {
         pdc.setInt("essentials.visits", visits);
         p.sendActionBar("§7欢迎回来, 第 " + visits + " 次进入服务器");
     }
-
-    /** Server 门面引用。 */
-    private com.CharunCore.server.plugin.Server Server() {
-        return com.CharunCore.server.plugin.Server.get();
-    }
-
-    /** 提供给 CommandExecutor 的 List import 使用。 */
-    @SuppressWarnings("unused")
-    private static List<String> unused() { return List.of(); }
 }

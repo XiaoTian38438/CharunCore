@@ -42,7 +42,28 @@ public final class World {
         return dim;
     }
 
+    public String getName() {
+        return dim.key;
+    }
+
     // ── 方块 ────────────────────────────────────────────────────
+
+    public Block getBlockAt(int x, int y, int z) {
+        return new Block(this, x, y, z);
+    }
+
+    public Block getBlockAt(Location loc) {
+        return new Block(this, loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
+    }
+
+    public Location getSpawnLocation() {
+        double[] sp = WorldManager.getSpawnPoint();
+        return new Location(this, sp[0], sp[1], sp[2]);
+    }
+
+    public void setSpawnLocation(int x, int y, int z) {
+        WorldManager.setSpawnPoint(x, y, z);
+    }
 
     public String getBlockName(int x, int y, int z) {
         return BlockStateHelper.getName(
@@ -121,6 +142,23 @@ public final class World {
         NetworkHandler.broadcastSoundAt(dim, x, y, z, sound, volume, pitch);
     }
 
+    public void spawnParticle(String particle, double x, double y, double z, int count,
+                              double offsetX, double offsetY, double offsetZ, double speed) {
+        for (NetworkHandler h : NetworkHandler.players.values()) {
+            if (h.currentDim == dim && h.ctx != null && h.ctx.channel().isActive()) {
+                h.sendParticle(particle, x, y, z, count, offsetX, offsetY, offsetZ, speed);
+            }
+        }
+    }
+
+    public List<Entity> getEntitiesByType(String typeName) {
+        List<Entity> out = new ArrayList<>();
+        for (Entity e : getEntities()) {
+            if (e.getType().equalsIgnoreCase(typeName)) out.add(e);
+        }
+        return out;
+    }
+
     /** 召雷(生成闪电 + 3 格内伤害点燃)。 */
     public void strikeLightning(double x, double y, double z) {
         NetworkHandler.strikeLightning(dim, x, y, z);
@@ -150,8 +188,7 @@ public final class World {
     // ── 区块 ────────────────────────────────────────────────────
 
     public boolean isChunkLoaded(int chunkX, int chunkZ) {
-        return WorldManager.isChunkCached(dim, ((long) chunkX << 32) ^ (chunkZ & 0xFFFFFFFFL))
-                || WorldManager.getChunk(dim, chunkX, chunkZ) != null;
+        return WorldManager.isChunkCached(dim, ((long) chunkX << 32) ^ (chunkZ & 0xFFFFFFFFL));
     }
 
     /** 同步预生成区块(主线程阻塞)。 */

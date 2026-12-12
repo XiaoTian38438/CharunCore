@@ -22,19 +22,36 @@ public final class MojangProfileService {
             .build();
 
     private static final Map<String, CacheEntry> CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, ResolvedProfile> LAST_KNOWN = new ConcurrentHashMap<>();
     private static final long CACHE_TTL_MS = 10 * 60 * 1000L;
+    private static final long NEGATIVE_CACHE_TTL_MS = 10_000L;
+    private static final java.io.File USERCACHE_FILE = new java.io.File("world/usercache.json");
 
     private record CacheEntry(long fetchedAt, Optional<ResolvedProfile> profile) {}
 
+    static {
+        loadUserCache();
+    }
+
     private MojangProfileService() {}
+
+    /** 返回最近一次成功解析的正版档案(内存 + world/usercache.json 持久化兜底, 防止 API 超时回退离线 UUID)。 */
+    public static Optional<ResolvedProfile> cachedProfile(String name) {
+        if (name == null || name.isEmpty()) return Optional.empty();
+        return Optional.ofNullable(LAST_KNOWN.get(name.toLowerCase()));
+    }
 
     public static CompletableFuture<Optional<ResolvedProfile>> lookup(String name) {
         if (name == null || name.isEmpty() || name.length() > 16) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
-        CacheEntry cached = CACHE.get(name.toLowerCase());
-        if (cached != null && System.currentTimeMillis() - cached.fetchedAt() < CACHE_TTL_MS) {
-            return CompletableFuture.completedFuture(cached.profile());
+        String key = name.toLowerCase();
+        CacheEntry cached = CACHE.get(key);
+        if (cached != null) {
+            long ttl = cached.profile().isPresent() ? CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
+            if (System.currentTimeMillis() - cached.fetchedAt() < ttl) {
+                return CompletableFuture.completedFuture(cached.profile());
+            }
         }
         return httpGet("https://api.mojang.com/users/profiles/minecraft/" + name)
                 .orTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
@@ -54,10 +71,78 @@ public final class MojangProfileService {
                     }
                 })
                 .thenApply(profile -> {
-                    CACHE.put(name.toLowerCase(), new CacheEntry(System.currentTimeMillis(), profile));
-                    return profile;
+                    if (profile.isPresent()) {
+                        ResolvedProfile rp = profile.get();
+                        CACHE.put(key, new CacheEntry(System.currentTimeMillis(), profile));
+                        LAST_KNOWN.put(key, rp);
+                        saveUserCache();
+                        return profile;
+                    }
+                    // API 失败/限流时绝不用空结果覆盖已知正版 UUID; 短缓存空结果并回退 LAST_KNOWN
+                    ResolvedProfile fallback = LAST_KNOWN.get(key);
+                    if (fallback != null) {
+                        return Optional.of(fallback);
+                    }
+                    CACHE.put(key, new CacheEntry(System.currentTimeMillis(), Optional.empty()));
+                    return Optional.<ResolvedProfile>empty();
                 })
-                .exceptionally(t -> Optional.empty());
+                .exceptionally(t -> Optional.ofNullable(LAST_KNOWN.get(key)));
+    }
+
+    private static synchronized void loadUserCache() {
+        try {
+            if (!USERCACHE_FILE.isFile()) return;
+            String raw = java.nio.file.Files.readString(USERCACHE_FILE.toPath(), java.nio.charset.StandardCharsets.UTF_8);
+            com.google.gson.JsonArray arr = com.google.gson.JsonParser.parseString(raw).getAsJsonArray();
+            for (com.google.gson.JsonElement el : arr) {
+                if (!el.isJsonObject()) continue;
+                com.google.gson.JsonObject o = el.getAsJsonObject();
+                String name = o.has("name") ? o.get("name").getAsString() : null;
+                String uuidStr = o.has("uuid") ? o.get("uuid").getAsString() : null;
+                if (name == null || uuidStr == null) continue;
+                java.util.UUID uuid = java.util.UUID.fromString(uuidStr);
+                List<ProfileProperty> props = new java.util.ArrayList<>();
+                if (o.has("properties") && o.get("properties").isJsonArray()) {
+                    for (com.google.gson.JsonElement pel : o.getAsJsonArray("properties")) {
+                        com.google.gson.JsonObject po = pel.getAsJsonObject();
+                        props.add(new ProfileProperty(
+                            po.get("name").getAsString(),
+                            po.get("value").getAsString(),
+                            po.has("signature") && !po.get("signature").isJsonNull()
+                                ? po.get("signature").getAsString() : null));
+                    }
+                }
+                LAST_KNOWN.put(name.toLowerCase(), new ResolvedProfile(uuid, name, props));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static synchronized void saveUserCache() {
+        try {
+            java.io.File parent = USERCACHE_FILE.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+            for (ResolvedProfile rp : LAST_KNOWN.values()) {
+                com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+                o.addProperty("name", rp.name());
+                o.addProperty("uuid", rp.uuid().toString());
+                com.google.gson.JsonArray parr = new com.google.gson.JsonArray();
+                if (rp.properties() != null) {
+                    for (ProfileProperty pp : rp.properties()) {
+                        com.google.gson.JsonObject po = new com.google.gson.JsonObject();
+                        po.addProperty("name", pp.name());
+                        po.addProperty("value", pp.value());
+                        if (pp.signature() != null) po.addProperty("signature", pp.signature());
+                        parr.add(po);
+                    }
+                }
+                o.add("properties", parr);
+                arr.add(o);
+            }
+            java.nio.file.Files.writeString(USERCACHE_FILE.toPath(),
+                new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(arr),
+                java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception ignored) {}
     }
 
     public static CompletableFuture<List<ProfileProperty>> fetchTextures(java.util.UUID uuid) {

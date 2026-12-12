@@ -7,7 +7,7 @@ public final class FurnaceSmeltEvent extends Event {
     private final int y;
     private final int z;
     private final String source;
-    private final String result;
+    private String result;
 
     public FurnaceSmeltEvent(int x, int y, int z, String source, String result) { this.x=x; this.y=y; this.z=z; this.source=source; this.result=result; }
 
@@ -16,4 +16,5 @@ public final class FurnaceSmeltEvent extends Event {
     public int getZ() { return z; }
     public String getSource() { return source; }
     public String getResult() { return result; }
+    public void setResult(String result) { if (result != null) this.result = result; }
 }
