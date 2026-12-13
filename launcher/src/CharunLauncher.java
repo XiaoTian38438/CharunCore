@@ -62,7 +62,7 @@ public final class CharunLauncher {
     private static final String UA = "CharunLauncher/1.2";
     /** 启动器自身应当使用的控制台输出编码（UTF-8 / GBK…）。 */
     private static String consoleEncoding = "UTF-8";
-    private static String consoleDiag = "未初始化";
+    private static String consoleDiag = "not initialized";
 
     public static void main(String[] args) {
         ensureUtf8Console();
@@ -72,7 +72,9 @@ public final class CharunLauncher {
             System.out.println("running JVM: " + System.getProperty("java.version")
                     + " (" + System.getProperty("java.home") + ")");
             System.out.println("console     : " + consoleDiag);
-            System.out.println("中文探针    : 配置 数据 世界 服务器（这行正常就说明编码对了）");
+            System.out.println("encoding    : " + consoleEncoding
+                    + "  (all launcher text below/above is ASCII on purpose)");
+            System.out.println("hint        : if server log shows garbled CJK, run with CHARUN_CONSOLE=gbk");
             return;
         }
         try {
@@ -499,30 +501,64 @@ public final class CharunLauncher {
     private static boolean ensureUtf8Console() {
         if (!isWindows()) {
             consoleEncoding = "UTF-8";
-            consoleDiag = "非 Windows，按 UTF-8";
+            consoleDiag = "non-Windows, assume UTF-8";
             return true;
         }
         if (!nz(System.getenv("CHARUN_NO_CHCP")).isEmpty()) {
             consoleEncoding = nativeEncoding();
-            consoleDiag = "CHARUN_NO_CHCP=1，保持 " + consoleEncoding;
+            consoleDiag = "CHARUN_NO_CHCP=1, keep " + consoleEncoding;
             return "UTF-8".equalsIgnoreCase(consoleEncoding);
         }
+        String forced = nz(System.getenv("CHARUN_CONSOLE")).toLowerCase(Locale.ROOT);
+        if ("utf8".equals(forced) || "utf-8".equals(forced)) {
+            consoleEncoding = "UTF-8";
+            consoleDiag = "CHARUN_CONSOLE=utf8 (forced)";
+            setStdUtf8();
+            return true;
+        }
+        if ("gbk".equals(forced)) {
+            consoleEncoding = nativeEncoding();
+            consoleDiag = "CHARUN_CONSOLE=gbk (forced " + consoleEncoding + ")";
+            setStdNative();
+            return false;
+        }
+
+        // ① 真正切换：必须 **inheritIO** 共享父控制台，否则 chcp 可能作用在子进程新建的
+        //    console 上 —— 读回来是 65001，父控制台其实还是 936（这正是上一次假阳性的来源）。
+        try {
+            new ProcessBuilder("cmd", "/c", "chcp 65001 >nul").inheritIO().start().waitFor();
+        } catch (Exception ignored) { }
+
+        // ② 读回当前控制台代码页验证（同一个 console，读到什么就是父进程真实状态）
         String raw = runChcp();
         if (raw != null && raw.contains("65001")) {
             consoleEncoding = "UTF-8";
-            consoleDiag = "chcp 65001 成功（" + oneLine(raw) + "）";
-            try {
-                System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8"));
-                System.setErr(new PrintStream(new FileOutputStream(FileDescriptor.err), true, "UTF-8"));
-            } catch (Exception ignored) { }
+            consoleDiag = "chcp 65001 ok (" + oneLine(raw) + ")";
+            setStdUtf8();
             return true;
         }
-        // 切不过去：传统 cmd 用系统 ANSI(GBK)；伪控制台（ConPTY 等）多半本身就是 UTF-8
-        boolean realConsole = System.console() != null;
-        consoleEncoding = realConsole ? nativeEncoding() : "UTF-8";
-        consoleDiag = (raw == null ? "chcp 执行失败" : "chcp 仍为 " + oneLine(raw))
-                + "，按 " + consoleEncoding + " 输出（console=" + (realConsole ? "有" : "无") + "）";
+        // 切不过去：按系统 ANSI（GBK）输出，并把 System.out 也显式设成同一编码 ——
+        // JDK 18+ 的 file.encoding 恒为 UTF-8，不显式设置会和 GBK 控制台错位。
+        consoleEncoding = nativeEncoding();
+        consoleDiag = (raw == null ? "chcp failed" : "chcp still " + oneLine(raw))
+                + ", output as " + consoleEncoding + " (console="
+                + (System.console() != null ? "yes" : "no") + ")";
+        setStdNative();
         return "UTF-8".equalsIgnoreCase(consoleEncoding);
+    }
+
+    private static void setStdUtf8() {
+        try {
+            System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8"));
+            System.setErr(new PrintStream(new FileOutputStream(FileDescriptor.err), true, "UTF-8"));
+        } catch (Exception ignored) { }
+    }
+
+    private static void setStdNative() {
+        try {
+            System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.out), true, consoleEncoding));
+            System.setErr(new PrintStream(new FileOutputStream(FileDescriptor.err), true, consoleEncoding));
+        } catch (Exception ignored) { }
     }
 
     /** 执行 chcp 65001 并返回其输出（失败返回 null）。 */
