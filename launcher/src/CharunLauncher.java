@@ -1,4 +1,6 @@
 import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.FileDescriptor;
 import java.io.PrintStream;
 import java.io.BufferedOutputStream;
@@ -57,15 +59,20 @@ public final class CharunLauncher {
     };
 
     private static final long MIB = 1024L * 1024L;
-    private static final String UA = "CharunLauncher/1.1";
+    private static final String UA = "CharunLauncher/1.2";
+    /** 启动器自身应当使用的控制台输出编码（UTF-8 / GBK…）。 */
+    private static String consoleEncoding = "UTF-8";
+    private static String consoleDiag = "未初始化";
 
     public static void main(String[] args) {
         ensureUtf8Console();
         Options opt = Options.parse(args);
         if (opt.showVersion) {
-            System.out.println("CharunLauncher 1.1 (protocol 774 / MC 1.21.11)");
+            System.out.println("CharunLauncher 1.2 (protocol 774 / MC 1.21.11)");
             System.out.println("running JVM: " + System.getProperty("java.version")
                     + " (" + System.getProperty("java.home") + ")");
+            System.out.println("console     : " + consoleDiag);
+            System.out.println("中文探针    : 配置 数据 世界 服务器（这行正常就说明编码对了）");
             return;
         }
         try {
@@ -256,8 +263,18 @@ public final class CharunLauncher {
 
         System.out.println("[启动器] 使用 " + java);
         System.out.println("[启动器] 启动服务端...（工作目录 " + run + "）");
-        ProcessBuilder pb = new ProcessBuilder(cmd).directory(run.toFile()).inheritIO();
-        int code = pb.start().waitFor();
+        ProcessBuilder pb = new ProcessBuilder(cmd).directory(run.toFile());
+        // stdin 留给服务端（控制台命令照旧可用）；stdout/stderr 由启动器转码后再输出。
+        pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
+        pb.redirectErrorStream(true);
+        Process proc = pb.start();
+        Thread pump = new Thread(new Runnable() {
+            @Override public void run() { pump(proc.getInputStream()); }
+        }, "log-pump");
+        pump.setDaemon(true);
+        pump.start();
+        int code = proc.waitFor();
+        pump.join(2000);
         System.out.println("[启动器] 服务端退出，code=" + code);
         System.exit(code);
     }
@@ -479,17 +496,81 @@ public final class CharunLauncher {
      *
      * <p>只在**有真实控制台**时做（重定向到文件/管道的场景不做，避免影响批处理与日志）。
      */
-    private static void ensureUtf8Console() {
-        if (!isWindows() || System.console() == null) return;
-        if (!nz(System.getenv("CHARUN_NO_CHCP")).isEmpty()) return;
+    private static boolean ensureUtf8Console() {
+        if (!isWindows()) {
+            consoleEncoding = "UTF-8";
+            consoleDiag = "非 Windows，按 UTF-8";
+            return true;
+        }
+        if (!nz(System.getenv("CHARUN_NO_CHCP")).isEmpty()) {
+            consoleEncoding = nativeEncoding();
+            consoleDiag = "CHARUN_NO_CHCP=1，保持 " + consoleEncoding;
+            return "UTF-8".equalsIgnoreCase(consoleEncoding);
+        }
+        String raw = runChcp();
+        if (raw != null && raw.contains("65001")) {
+            consoleEncoding = "UTF-8";
+            consoleDiag = "chcp 65001 成功（" + oneLine(raw) + "）";
+            try {
+                System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8"));
+                System.setErr(new PrintStream(new FileOutputStream(FileDescriptor.err), true, "UTF-8"));
+            } catch (Exception ignored) { }
+            return true;
+        }
+        // 切不过去：传统 cmd 用系统 ANSI(GBK)；伪控制台（ConPTY 等）多半本身就是 UTF-8
+        boolean realConsole = System.console() != null;
+        consoleEncoding = realConsole ? nativeEncoding() : "UTF-8";
+        consoleDiag = (raw == null ? "chcp 执行失败" : "chcp 仍为 " + oneLine(raw))
+                + "，按 " + consoleEncoding + " 输出（console=" + (realConsole ? "有" : "无") + "）";
+        return "UTF-8".equalsIgnoreCase(consoleEncoding);
+    }
+
+    /** 执行 chcp 65001 并返回其输出（失败返回 null）。 */
+    private static String runChcp() {
         try {
-            Process p = new ProcessBuilder("cmd", "/c", "chcp 65001 >nul").inheritIO().start();
-            int rc = p.waitFor();
-            if (rc != 0) return;            // 切不过去就别改输出编码，免得两种编码都不对
-            System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8"));
-            System.setErr(new PrintStream(new FileOutputStream(FileDescriptor.err), true, "UTF-8"));
+            Process p = new ProcessBuilder("cmd", "/c", "chcp 65001")
+                    .redirectErrorStream(true).start();
+            StringBuilder sb = new StringBuilder();
+            BufferedReader r = new BufferedReader(
+                    new InputStreamReader(p.getInputStream(), nativeEncoding()));
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            p.waitFor();
+            return sb.toString().trim();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String oneLine(String s) {
+        String t = s.replace('\r', ' ').replace('\n', ' ').trim();
+        return t.length() > 60 ? t.substring(0, 60) + "…" : t;
+    }
+
+    private static String nativeEncoding() {
+        String n = System.getProperty("native.encoding");
+        if (n == null || n.isEmpty()) n = System.getProperty("sun.jnu.encoding");
+        if (n == null || n.isEmpty()) n = "GBK";
+        return n;
+    }
+
+    /**
+     * 把子进程输出按 **UTF-8** 解码，再用启动器的输出编码写到控制台。
+     *
+     * <p>这是不依赖 chcp 的兜底：无论控制台是 65001 还是 936，中文都能正确显示 ——
+     * 转码发生在启动器内部，不再指望控制台自己认对编码。
+     */
+    private static void pump(InputStream in) {
+        try {
+            BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"), 1 << 16);
+            String line;
+            while ((line = r.readLine()) != null) {
+                System.out.println(line);
+            }
         } catch (Exception ignored) {
-            // 切不过去就算了，至少不阻塞启动
+            // 服务端退出时流关闭会走到这里，正常
+        } finally {
+            System.out.flush();
         }
     }
 
