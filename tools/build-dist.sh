@@ -75,12 +75,15 @@ if [ -n "$BAD" ]; then
 fi
 
 # ── 资源目录（服务端按工作目录相对路径读取）──────────────────────────
-cp -r json block data "$OUT/"
+# dumped_registries/ 是**登录必需的**：RegistryHelper.sendAllDumpedRegistries 直接把这些
+# 预生成的 registry_data 包体发给客户端；缺了它客户端会在 "Registry Loading" 阶段
+# 报 "Registry must be non-empty"（cat_variant / painting_variant …）并断开。
+cp -r json block data dumped_registries "$OUT/"
 
 # ── 组装 zip ────────────────────────────────────────────────────────
 rm -f "$OUT/charuncore-dist.zip"
 (cd "$OUT" && "/c/Program Files/Java/jdk-21/bin/jar" --create --file charuncore-dist.zip \
-  charuncore-core.jar lib json block data)
+  charuncore-core.jar lib json block data dumped_registries)
 
 SHA=$(sha256sum "$OUT/charuncore-dist.zip" | cut -d' ' -f1)
 SIZE=$(stat -c%s "$OUT/charuncore-dist.zip")

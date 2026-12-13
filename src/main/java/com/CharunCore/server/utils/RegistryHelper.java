@@ -23,6 +23,14 @@ public class RegistryHelper {
         // ── 1. 发送预生成的 .bin registry 文件 ──
         File folder = new File("dumped_registries");
         File[] files = folder.listFiles((dir, name) -> name.startsWith("reg_") && name.endsWith(".bin"));
+        if (files == null || files.length == 0) {
+            // 缺这个目录时客户端会在 "Registry Loading" 阶段直接断开（Registry must be non-empty），
+            // 必须在服务端日志里说清楚，否则只会看到"客户端协议错误"。
+            System.err.println("[注册表] ★ 致命: 找不到 dumped_registries/*.bin（当前目录="
+                + new File(".").getAbsolutePath() + "）");
+            System.err.println("[注册表]   客户端会报 'Registry must be non-empty' 并断开；"
+                + "请确认运行目录里带有 dumped_registries/ 文件夹。");
+        }
         if (files != null) {
             for (File f : files) {
                 try {
