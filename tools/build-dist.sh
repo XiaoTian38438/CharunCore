@@ -52,7 +52,12 @@ done
 
 # ── 编译（不含 farmtest 测试代码；含 2 个 NMS 桩）──────────────────────
 SRC="$OUT/srcs.txt"
-{ find src/main/java -name "*.java" | grep -v "/farmtest/"; find .farmtest-wd/stubsrc -name "*.java"; } > "$SRC"
+# ★ 绝不能把 .farmtest-wd/stubsrc 编进发行包：
+#   它里面有 net/minecraft/SharedConstants 与 net/minecraft/server/Bootstrap 的**空实现桩**，
+#   jar 在 classpath 里排在 NMS 之前 ⇒ 运行期会盖掉真正的 Bootstrap.bootStrap()，
+#   注册表是空的 ⇒ 客户端连上来直接"网络协议错误"。
+#   （build_direct 用桩是因为它的 classpath 没有 NMS jar；这里 DEPS 里有，用不到桩。）
+find src/main/java -name "*.java" | grep -v "/farmtest/" > "$SRC"
 javac -nowarn -encoding UTF-8 -d "$OUT/classes" -cp "$(cat "$OUT/cp.txt")" @"$SRC" 2> "$OUT/javac.log" || {
   echo "编译失败，前 30 行错误："; head -30 "$OUT/javac.log"; exit 1;
 }
@@ -60,6 +65,14 @@ javac -nowarn -encoding UTF-8 -d "$OUT/classes" -cp "$(cat "$OUT/cp.txt")" @"$SR
 (cd src/main/resources 2>/dev/null && find . -type f -exec cp --parents {} "$OUT/classes/" \; ) || true
 
 (cd "$OUT/classes" && "/c/Program Files/Java/jdk-21/bin/jar" --create --file "$OUT/charuncore-core.jar" .)
+
+# 闸门：发行包里不允许出现 net/（那是 NMS 的命名空间，混进去就会盖掉原版类）
+BAD=$(cd "$OUT/classes" && find net -name "*.class" 2>/dev/null | head -5)
+if [ -n "$BAD" ]; then
+  echo "构建失败：发行包里混入了 NMS 命名空间的类，会覆盖原版："
+  echo "$BAD"
+  exit 1
+fi
 
 # ── 资源目录（服务端按工作目录相对路径读取）──────────────────────────
 cp -r json block data "$OUT/"
