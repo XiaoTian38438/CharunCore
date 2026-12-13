@@ -1,4 +1,6 @@
 @echo off
+rem console must be UTF-8: server logs are written as UTF-8
+chcp 65001 >nul
 rem ===========================================================================
 rem  CharunCore launcher script (example)
 rem

@@ -1,4 +1,6 @@
 import java.io.BufferedInputStream;
+import java.io.FileDescriptor;
+import java.io.PrintStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -58,6 +60,7 @@ public final class CharunLauncher {
     private static final String UA = "CharunLauncher/1.1";
 
     public static void main(String[] args) {
+        ensureUtf8Console();
         Options opt = Options.parse(args);
         if (opt.showVersion) {
             System.out.println("CharunLauncher 1.1 (protocol 774 / MC 1.21.11)");
@@ -466,6 +469,29 @@ public final class CharunLauncher {
     }
 
     // ------------------------------------------------------------------ 文件
+
+    /**
+     * Windows 控制台默认代码页是 936(GBK)，而服务端日志（Mojang log4j 控制台 appender）
+     * 输出的是 **UTF-8** 字节 ⇒ 中文会变成"閰嶇疆"这种乱码。
+     *
+     * <p>所以在启动任何东西之前，先把当前控制台切到 65001(UTF-8)，并把启动器自己的
+     * System.out/err 也换成 UTF-8 —— 否则 Java 8 的启动器会按 GBK 输出，和 65001 控制台又不一致。
+     *
+     * <p>只在**有真实控制台**时做（重定向到文件/管道的场景不做，避免影响批处理与日志）。
+     */
+    private static void ensureUtf8Console() {
+        if (!isWindows() || System.console() == null) return;
+        if (!nz(System.getenv("CHARUN_NO_CHCP")).isEmpty()) return;
+        try {
+            Process p = new ProcessBuilder("cmd", "/c", "chcp 65001 >nul").inheritIO().start();
+            int rc = p.waitFor();
+            if (rc != 0) return;            // 切不过去就别改输出编码，免得两种编码都不对
+            System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8"));
+            System.setErr(new PrintStream(new FileOutputStream(FileDescriptor.err), true, "UTF-8"));
+        } catch (Exception ignored) {
+            // 切不过去就算了，至少不阻塞启动
+        }
+    }
 
     private static Path jarDir() throws Exception {
         URI uri = CharunLauncher.class.getProtectionDomain().getCodeSource().getLocation().toURI();
